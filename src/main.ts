@@ -1,8 +1,7 @@
-import Phaser from 'phaser';
 import type { Difficulty } from './ai/skirmish';
 import { SoundEngine } from './audio/sound';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
-import { GameScene } from './render/GameScene';
+import { GameSession } from './render/GameSession';
 import {
   clearSave,
   DEFAULT_NICKNAME,
@@ -17,7 +16,7 @@ import { armTwoTap } from './ui/confirm';
 import './ui/hud.css';
 
 const sound = new SoundEngine();
-let activeGame: Phaser.Game | null = null;
+let activeSession: GameSession | null = null;
 let selectedDifficulty: Difficulty = 'normal';
 
 function launch(options: {
@@ -31,34 +30,31 @@ function launch(options: {
 }): void {
   sound.unlock();
   document.getElementById('menu')?.classList.add('hidden');
-  activeGame?.destroy(true);
-  const scene = new GameScene({
+  activeSession?.destroy();
+  activeSession = null;
+
+  const container = document.getElementById('game');
+  if (!container) throw new Error('Missing #game container');
+
+  const urlParams = new URLSearchParams(location.search);
+  const stressParam = Number(urlParams.get('stress') ?? '0');
+  const stressUnits = Number.isFinite(stressParam) && stressParam > 0 ? Math.min(480, Math.floor(stressParam)) : 0;
+
+  const session = new GameSession(container, {
     ...options,
     sound,
+    showPerf: urlParams.get('perf') === '1',
+    showcase: urlParams.get('showcase') === '1',
+    stressUnits,
     onReturnToMenu: () => {
-      activeGame?.destroy(true);
-      activeGame = null;
+      activeSession?.destroy();
+      activeSession = null;
       document.getElementById('menu')?.classList.remove('hidden');
       showMenu();
     },
   });
-  activeGame = new Phaser.Game({
-    type: Phaser.AUTO,
-    parent: 'game',
-    backgroundColor: '#1b2a1b',
-    pixelArt: true,
-    roundPixels: true,
-    scale: {
-      mode: Phaser.Scale.RESIZE,
-      width: '100%',
-      height: '100%',
-    },
-    input: {
-      // Mouse plus enough touch points for pinch-zoom.
-      activePointers: 3,
-    },
-    scene: [scene],
-  });
+  activeSession = session;
+  session.start();
 }
 
 function wireDifficultyButtons(): void {

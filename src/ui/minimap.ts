@@ -95,8 +95,12 @@ export class Minimap {
     }
   }
 
-  /** Draw terrain, buildings, units and the camera frame (in tile units). */
-  render(view: { x: number; y: number; width: number; height: number }): void {
+  /** Draw terrain, buildings, units and the camera frame (tile rect or rotated isometric quad). */
+  render(
+    view:
+      | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+      | { readonly quad: ReadonlyArray<{ readonly tx: number; readonly ty: number }> },
+  ): void {
     const ctx = this.ctx;
     ctx.putImageData(this.base, 0, 0);
     for (const b of this.world.buildings) {
@@ -117,12 +121,22 @@ export class Minimap {
       ctx.fillRect(x, y, 1, 1);
     }
     ctx.strokeStyle = '#fff176';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(
-      Math.floor(view.x) + 0.5,
-      Math.floor(view.y) + 0.5,
-      Math.max(2, Math.floor(view.width)),
-      Math.max(2, Math.floor(view.height)),
-    );
+    ctx.lineWidth = 1.25;
+    if ('quad' in view && view.quad.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(view.quad[0]!.tx, view.quad[0]!.ty);
+      for (let i = 1; i < view.quad.length; i++) {
+        ctx.lineTo(view.quad[i]!.tx, view.quad[i]!.ty);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    } else if ('x' in view) {
+      ctx.strokeRect(
+        Math.floor(view.x) + 0.5,
+        Math.floor(view.y) + 0.5,
+        Math.max(2, Math.floor(view.width)),
+        Math.max(2, Math.floor(view.height)),
+      );
+    }
   }
 }

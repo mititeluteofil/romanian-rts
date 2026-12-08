@@ -61,8 +61,8 @@ Building a native APK via `./android/gradlew assembleDebug` requires:
 - `src/sim/` — Deterministic integer simulation (`World`, `GameMap`, A* `pathfinding`, `Rng` mulberry32 + FNV-1a checksums). No `Math.random()`, `Date`, or rendering imports.
 - `src/ai/` — Scripted `SkirmishAi` issuing commands through the same `World.issue()` interface as the player.
 - `src/data/` — Principality definitions, buildings, eras, and Romania map geometry.
-- `src/render/` — Phaser 4 scene (`GameScene`) and procedural pixel-art canvas textures (`textures.ts`).
-- `src/input/` — Unified pointer/touch/keyboard `CameraControls` with pinch-zoom.
-- `src/ui/` — DOM HUD overlay (`Hud`) and live `Minimap`.
+- `src/render/` — Angled 2D isometric renderer (`IsoRenderer`, `GameSession`, Carpathian `elevation`, art-ready `SpriteRegistry`, and procedural 2.5D fallback `isoSprites`).
+- `src/input/` — Unified isometric pointer/touch/keyboard `IsoCameraControls` with pinch-zoom and cursor-anchored wheel zoom.
+- `src/ui/` — DOM HUD overlay (`Hud`) and live `Minimap` with rotated isometric viewport quad.
 - `src/audio/` — Procedural Web Audio `SoundEngine` and `VoiceLineHook`.
 - `src/save.ts` — `localStorage` persistence (`SaveGame`).
