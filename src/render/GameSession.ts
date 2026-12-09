@@ -47,6 +47,9 @@ export interface GameOptions {
   readonly mapScale?: number;
   readonly includeOltenia?: boolean;
   readonly commandSink?: CommandSink;
+  /** Online match: shared seed, no pause/speed/saves, and these factions are humans (no AI). */
+  readonly online?: { readonly seed: number; readonly humanFactions: readonly FactionId[] };
+  /** Optional saved game to resume instead of starting from 1600. */
   readonly save?: SaveGame;
   readonly sound?: SoundEngine;
   readonly onReturnToMenu?: () => void;
@@ -89,6 +92,11 @@ export class GameSession {
   private readonly mapScale: number;
   private readonly includeOltenia: boolean;
   private readonly commandSink?: CommandSink;
+  private readonly online?: GameOptions['online'];
+  /** performance.now() when the lockstep first had to wait for other players, or null. */
+  private stalledSince: number | null = null;
+  /** performance.now() until which a network notice owns the toast (the stall hint stays out of its way). */
+  private noticeUntil = 0;
   private readonly food: string;
   private readonly drinks: boolean;
   private readonly initialSave?: SaveGame;
@@ -147,6 +155,7 @@ export class GameSession {
     this.mapScale = options.mapScale ?? 1;
     this.includeOltenia = options.includeOltenia ?? (options.player === 'oltenia' || this.mapScale > 1);
     this.commandSink = options.commandSink;
+    this.online = options.online;
     this.initialSave = options.save;
     this.sfx = options.sound ?? new SoundEngine();
     this.onReturnToMenu = options.onReturnToMenu;
@@ -167,13 +176,14 @@ export class GameSession {
       this.taxed = save.taxed;
     } else {
       this.world = new World({
-        seed: 1600,
+        seed: this.online?.seed ?? 1600,
         mapScale: this.mapScale,
         includeOltenia: this.includeOltenia,
       });
       const activeFactions = this.world.includeOltenia ? PLAYABLE_FACTION_IDS : FACTION_IDS;
+      const humans = new Set<FactionId>([this.player, ...(this.online?.humanFactions ?? [])]);
       this.ais = activeFactions
-        .filter((f) => f !== this.player)
+        .filter((f) => !humans.has(f))
         .map((f) => new SkirmishAi(f, { attacks: !this.peaceful, difficulty: this.difficulty }));
     }
 
@@ -231,6 +241,7 @@ export class GameSession {
     this.hud.setPaused(this.paused);
     this.hud.setSpeed(this.speed);
     this.hud.setMuted(this.sfx.isMuted());
+    if (this.online) this.hud.setOnline(true);
     this.hud.setBoxSelect(false);
 
     this.container.replaceChildren();
@@ -317,7 +328,11 @@ export class GameSession {
 
     const now = performance.now();
     this.hud.toast(
-      save ? 'Partidă reluată.' : 'Atinge un țăran, apoi o pădure, ca să taie lemne.',
+      save
+        ? 'Partidă reluată.'
+        : this.online
+          ? `Partidă online: tu ești ${FACTIONS[this.player].name}. Atinge un țăran, apoi o pădure.`
+          : 'Atinge un țăran, apoi o pădure, ca să taie lemne.',
       now,
       save ? 3000 : undefined,
     );
@@ -347,6 +362,28 @@ export class GameSession {
     this.minimap.destroy();
     this.renderer.destroy();
     this.container.replaceChildren();
+  }
+
+  /** Online: say so when the relay has kept us waiting for other players a while. */
+  private trackStall(stalled: boolean, time: number): void {
+    if (!this.online) return;
+    if (!stalled) {
+      this.stalledSince = null;
+      return;
+    }
+    if (this.stalledSince === null) this.stalledSince = time;
+    // Short-lived and refreshed while waiting, so it fades on its own once turns flow again.
+    else if (time - this.stalledSince > 1500 && time >= this.noticeUntil) {
+      this.hud.toast('Așteptăm ceilalți jucători…', time, 700);
+    }
+  }
+
+  /** Show a message from outside the session (e.g. the network layer). */
+  notify(text: string, ms = 6000): void {
+    if (!this.hud) return;
+    const now = performance.now();
+    this.noticeUntil = now + ms;
+    this.hud.toast(text, now, ms);
   }
 
   private populateShowcase(): void {
@@ -453,8 +490,12 @@ export class GameSession {
     if (!this.paused) {
       const stepMs = delta * this.speed;
       this.accumulator = Math.min(this.accumulator + stepMs, TICK_MS * 10);
+      let stalled = false;
       while (this.accumulator >= TICK_MS) {
-        if (this.commandSink && !this.commandSink.beforeStep(this.world)) break;
+        if (this.commandSink && !this.commandSink.beforeStep(this.world)) {
+          stalled = true;
+          break;
+        }
         this.world.step();
         this.commandSink?.afterStep(this.world);
         if (this.world.tick % AI_THINK_EVERY === 0) {
@@ -466,6 +507,7 @@ export class GameSession {
         this.accumulator -= TICK_MS;
       }
       for (const event of this.world.drainEvents()) this.handleEvent(event, now);
+      this.trackStall(stalled, now);
     }
 
     const alpha = this.accumulator / TICK_MS;
@@ -838,17 +880,20 @@ export class GameSession {
   }
 
   private togglePause(): void {
+    if (this.online) return; // Everyone shares one clock in lockstep.
     this.paused = !this.paused;
     this.hud.setPaused(this.paused);
   }
 
   private cycleSpeed(): void {
+    if (this.online) return;
     this.speedIndex = (this.speedIndex + 1) % SPEEDS.length;
     this.hud.setSpeed(this.speed);
   }
 
   private persistSave(): boolean {
     if (this.abandoned) return false;
+    if (this.online) return false; // Online matches cannot be resumed alone.
     return saveGame({
       version: 1,
       savedAt: Date.now(),
