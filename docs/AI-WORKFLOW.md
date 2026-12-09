@@ -50,29 +50,20 @@ The skill enforces:
 
 ---
 
-## 3. Running with Cloud Agents (Jules, Gemini CLI, GitHub Actions)
+## 3. Running Remotely / From Your Phone (Antigravity & GitHub Actions)
 
-### What works with your Gemini subscription today
-| Agent / Tool | Where it runs | Reads `AGENTS.md`? | Reads `.agents/skills/` & `hooks.json`? | Can run `verify` + local `test:e2e`? | Can deploy `romanian-rts-e2e`? |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Antigravity (local)** | Your PC | Yes | Yes (full hooks + skills + Cloudflare MCP) | Yes | Yes (via local Wrangler OAuth) |
-| **Gemini CLI (local)** | Your PC | Yes | Skills/rules yes | Yes | Yes (via local Wrangler OAuth) |
-| **Jules (async GitHub agent)** | Google Cloud VM | **Yes** (native `AGENTS.md` support) | Not auto-triggered, but you can tell Jules in the prompt to follow `.agents/skills/feature-pipeline/SKILL.md` | Yes (needs setup script in Jules settings) | Not by default (no Wrangler login in VM) |
+### Using your Gemini subscription from your phone
+- **Google Antigravity (Remote Control / Remote Agents)**: Google consolidated its standalone async coding agent (**Jules**, read-only since Nov 11, 2026 and shutting down Dec 31, 2026) into **Google Antigravity**. With **Remote Control / Remote Agents** enabled in Antigravity, you can open `antigravity.google.com` on your phone (or install it as a PWA / companion app), prompt agents on `romanian-rts`, kick off `feature-pipeline` / `bug-to-test`, and review commits & PRs on the go — all backed by your Google AI Pro/Ultra subscription and reading `AGENTS.md` + `.agents/skills/`.
+- **Terminal SSH fallback**: You can also run the `agy` CLI on your home PC or a cloud VM (e.g. GitHub Codespaces) and connect from a mobile SSH app (Termius / Blink / Termux).
 
-### Extra GitHub / Jules config if you want Jules to orchestrate PRs end-to-end
-You **do not** need any extra GitHub config to create PRs locally today. If you want **Jules** to autonomously pick up issues/tasks and run the full pipeline:
+### Where should automated E2E tests run in the cloud? (GitHub Actions vs. Cloudflare Containers)
+- **GitHub Actions (Recommended — Free)**: Public repos get unlimited free `ubuntu-latest` minutes (private repos get 2,000 free min/month). Easily runs `npm run verify` (`~6s`), local `npm run test:e2e` (Chromium), and — if you add a PR workflow — `npm run deploy:e2e` + `npm run test:e2e:cf`.
+- **Cloudflare Containers (Requires Workers Paid Plan)**: Cloudflare Containers are **not available on the Workers Free plan** — they require the **Workers Paid plan ($5/month base)** plus usage beyond included allowances (25 GiB-hours RAM, 375 vCPU-min/mo). Running headless Chromium + Vitest inside GitHub Actions keeps your Cloudflare account 100% on the Free tier while still testing against the live `romanian-rts-e2e` Cloudflare Worker + `MatchRoom` Durable Object.
 
-1. **Jules Environment Setup Script** (in Jules repository settings on `jules.google.com`):
-   ```bash
-   npm ci && npx playwright install chromium --with-deps
-   ```
-   This lets Jules run `npm run verify` and `npm run test:e2e` inside its sandbox VM before opening a PR.
-2. **Don't put a broad Cloudflare API token inside the Jules VM.**
-   - Why? Jules doesn't run Antigravity's `.agents/hooks.json`, so an unrestricted Cloudflare token inside the VM wouldn't have the local `guard-deploy.mjs` block.
-   - **Recommended pattern instead**: Let Jules run `npm run verify` + local `npm run test:e2e` and open the PR, and let **GitHub Actions** run the live Cloudflare E2E check on PRs using a dedicated, least-privilege workflow (`.github/workflows/e2e-pr.yml`) that **only** runs `npm run deploy:e2e`, `npm run smoke:e2e`, and `npm run test:e2e:cf`!
-3. **Optional quick CI upgrade** (`.github/workflows/deploy.yml`):
-   - Add `npm run test:perf:sim` right after `npm test` (takes `< 1s`, zero browser deps) so every PR — whether from you, Antigravity, or Jules — automatically enforces simulation & lockstep perf budgets.
-   - Optionally add `npx playwright install chromium --with-deps && npm run test:e2e` on PRs.
+### Optional GitHub CI upgrades
+You **do not** need extra GitHub config to create PRs today. Two optional improvements when you want full cloud automation on PRs:
+1. **Add `npm run test:perf:sim` to `.github/workflows/deploy.yml`** (takes `< 1s`, zero browser deps) so every PR automatically enforces simulation & lockstep perf budgets.
+2. **Add a PR-only E2E workflow (`.github/workflows/e2e-pr.yml`)** that runs `npm run deploy:e2e`, `npm run smoke:e2e`, and `npm run test:e2e:cf` against `romanian-rts-e2e` using GitHub Secrets — never give an unguarded remote VM an unrestricted production Cloudflare token.
 
 ---
 
