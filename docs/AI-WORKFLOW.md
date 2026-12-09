@@ -15,7 +15,7 @@ A practical reference for how the AI workflow runs, **where** each step executes
 | **5. Local Browser E2E** | `npm run test:e2e` | **Local headless Chromium (Playwright)** against `vite preview` serving `./dist` | No |
 | **6. Isolated Edge Deploy** | `npm run deploy:e2e` | **Cloudflare Edge** → separate Worker **`romanian-rts-e2e`** (`https://romanian-rts-e2e.mititelu-teofil.workers.dev`) with its own `MatchRoom` Durable Object | **No** (live `romanian-rts` untouched; blocked mechanically by `.agents/hooks.json`) |
 | **7. Live Edge Smoke + 2-Player E2E** | `npm run smoke:e2e` & `npm run test:e2e:cf` | **Local Node / Chromium** driving the **live Cloudflare `romanian-rts-e2e`** edge Worker & WebSocket Durable Object | **No** (`playwright.config.ts` & scripts refuse to target `romanian-rts.*`) |
-| **8. GitHub PR Checks** | `.github/workflows/deploy.yml` | **GitHub Actions (`ubuntu-latest`)** on every PR (`typecheck`, `test`, `build`, `wrangler deploy --dry-run`) | **No** (only deploys on push/merge to `milestone-1-scaffold`) |
+| **8. GitHub PR Checks** | `.github/workflows/deploy.yml` | **GitHub Actions (`ubuntu-latest`)** on every PR (`typecheck`, `test`, `test:perf:sim`, `build`, `wrangler deploy --dry-run`) | **No** (only deploys on push/merge to `milestone-1-scaffold`) |
 | **9. Live Production Deploy** | Merge PR into `milestone-1-scaffold` | **GitHub Actions** → live Worker **`romanian-rts`** (`https://romanian-rts.mititelu-teofil.workers.dev`) | **Yes** — friends get the new build! |
 
 ---
@@ -61,9 +61,9 @@ The skill enforces:
 - **Cloudflare Containers (Requires Workers Paid Plan)**: Cloudflare Containers are **not available on the Workers Free plan** — they require the **Workers Paid plan ($5/month base)** plus usage beyond included allowances (25 GiB-hours RAM, 375 vCPU-min/mo). Running headless Chromium + Vitest inside GitHub Actions keeps your Cloudflare account 100% on the Free tier while still testing against the live `romanian-rts-e2e` Cloudflare Worker + `MatchRoom` Durable Object.
 
 ### Optional GitHub CI upgrades
-You **do not** need extra GitHub config to create PRs today. Two optional improvements when you want full cloud automation on PRs:
-1. **Add `npm run test:perf:sim` to `.github/workflows/deploy.yml`** (takes `< 1s`, zero browser deps) so every PR automatically enforces simulation & lockstep perf budgets.
-2. **Add a PR-only E2E workflow (`.github/workflows/e2e-pr.yml`)** that runs `npm run deploy:e2e`, `npm run smoke:e2e`, and `npm run test:e2e:cf` against `romanian-rts-e2e` using GitHub Secrets — never give an unguarded remote VM an unrestricted production Cloudflare token.
+You **do not** need extra GitHub config to create PRs today (`deploy.yml` already runs `typecheck`, `test`, `test:perf:sim`, `build`, and `wrangler deploy --dry-run` on every PR). If you later start merging UI PRs directly from mobile without running Playwright locally:
+1. **Add local Playwright E2E to `.github/workflows/deploy.yml`** (`npx playwright install chromium --with-deps && npm run test:e2e`).
+2. **Add a PR-only live E2E workflow (`.github/workflows/e2e-pr.yml`)** with a `concurrency:` lock that runs `npm run deploy:e2e`, `npm run smoke:e2e`, and `npm run test:e2e:cf` against `romanian-rts-e2e` using GitHub Secrets — never give an unguarded remote VM an unrestricted production Cloudflare token.
 
 ---
 
