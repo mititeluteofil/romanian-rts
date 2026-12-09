@@ -232,9 +232,11 @@ export class Hud {
     bubble.expiresAt = now + BUBBLE_MS;
   }
 
-  /** Reposition bubbles, expire old ones and the toast; call once per frame. */
+  /** Reposition bubbles (clamped inside viewport margins), expire old ones and the toast. */
   update(now: number, screenPosition: (key: string) => { x: number; y: number } | undefined): void {
     if (now > this.toastUntil) this.hideToast();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     for (const [key, bubble] of this.bubbles) {
       const pos = now < bubble.expiresAt ? screenPosition(key) : undefined;
       if (!pos) {
@@ -242,7 +244,10 @@ export class Hud {
         this.bubbles.delete(key);
         continue;
       }
-      bubble.el.style.transform = `translate(calc(${pos.x.toFixed(1)}px - 50%), calc(${pos.y.toFixed(1)}px - 100% - 10px))`;
+      const halfW = Math.min(vw * 0.45, Math.max(40, bubble.el.offsetWidth / 2));
+      const clampedX = Math.max(halfW + 8, Math.min(vw - halfW - 8, pos.x));
+      const clampedY = Math.max(48, Math.min(vh - 16, pos.y));
+      bubble.el.style.transform = `translate(calc(${clampedX.toFixed(1)}px - 50%), calc(${clampedY.toFixed(1)}px - 100% - 10px))`;
     }
   }
 }

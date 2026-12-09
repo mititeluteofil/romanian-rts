@@ -31,7 +31,6 @@ body {
 
 #game canvas {
   display: block;
-  image-rendering: pixelated;
 }
 
 #hud {
@@ -340,9 +339,12 @@ body {
 #debug {
   position: absolute;
   left: calc(6px + env(safe-area-inset-left));
-  bottom: calc(2px + env(safe-area-inset-bottom));
+  bottom: calc(3px + env(safe-area-inset-bottom));
+  padding: 1px 6px;
+  background: rgba(20, 24, 18, 0.72);
+  border-radius: 3px;
   font-size: 9px;
-  opacity: 0.4;
+  opacity: 0.78;
 }
 
 .bubble {
@@ -578,6 +580,24 @@ body {
   background: #7a5a16;
   border-color: var(--edge);
   color: #ffe082;
+}
+
+@media (max-width: 480px) {
+  #actions {
+    gap: 4px;
+    max-height: 28vh;
+  }
+
+  #actions button {
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 11px;
+    border-bottom-width: 3px;
+  }
+
+  #actions button small {
+    font-size: 10px;
+  }
 }
 
 #hud-controls button.hidden {

@@ -1,9 +1,8 @@
-import Phaser from 'phaser';
 import type { Difficulty } from './ai/skirmish';
 import { SoundEngine } from './audio/sound';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
 import type { CommandSink } from './net/lockstep';
-import { GameScene } from './render/GameScene';
+import { GameSession } from './render/GameSession';
 import {
   clearSave,
   DEFAULT_NICKNAME,
@@ -19,7 +18,7 @@ import { initMultiplayer } from './ui/multiplayer';
 import './ui/hud.css';
 
 const sound = new SoundEngine();
-let activeGame: Phaser.Game | null = null;
+let activeSession: GameSession | null = null;
 let activeExit: (() => void) | null = null;
 let selectedDifficulty: Difficulty = 'normal';
 
@@ -35,41 +34,37 @@ function launch(options: {
   online?: { seed: number; humanFactions: readonly FactionId[] };
   /** Called once when this game is left for the menu. */
   onExit?: () => void;
-}): GameScene {
+}): GameSession {
   sound.unlock();
   document.getElementById('menu')?.classList.add('hidden');
   exitGame();
-  const { onExit, ...sceneOptions } = options;
+
+  const container = document.getElementById('game');
+  if (!container) throw new Error('Missing #game container');
+
+  const urlParams = new URLSearchParams(location.search);
+  const stressParam = Number(urlParams.get('stress') ?? '0');
+  const stressUnits = Number.isFinite(stressParam) && stressParam > 0 ? Math.min(480, Math.floor(stressParam)) : 0;
+
+  const { onExit, ...sessionOptions } = options;
   activeExit = onExit ?? null;
-  const scene = new GameScene({
-    ...sceneOptions,
+  const session = new GameSession(container, {
+    ...sessionOptions,
     sound,
+    showPerf: urlParams.get('perf') === '1',
+    showcase: urlParams.get('showcase') === '1',
+    stressUnits,
     onReturnToMenu: returnToMenu,
   });
-  activeGame = new Phaser.Game({
-    type: Phaser.AUTO,
-    parent: 'game',
-    backgroundColor: '#1b2a1b',
-    pixelArt: true,
-    roundPixels: true,
-    scale: {
-      mode: Phaser.Scale.RESIZE,
-      width: '100%',
-      height: '100%',
-    },
-    input: {
-      // Mouse plus enough touch points for pinch-zoom.
-      activePointers: 3,
-    },
-    scene: [scene],
-  });
-  return scene;
+  activeSession = session;
+  session.start();
+  return session;
 }
 
 /** Destroy the running game (if any) and run its exit hook. */
 function exitGame(): void {
-  activeGame?.destroy(true);
-  activeGame = null;
+  activeSession?.destroy();
+  activeSession = null;
   const exit = activeExit;
   activeExit = null;
   exit?.();

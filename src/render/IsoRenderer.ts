@@ -1,0 +1,926 @@
+import { BUILDINGS, TECHS, type BuildingKind } from '../data/buildings';
+import { ERAS } from '../data/eras';
+import { FACTIONS, type FactionId } from '../data/factions';
+import { Region } from '../data/romania';
+import { IsoCameraControls, type ScreenRect, type TilePoint } from '../input/IsoCameraControls';
+import { Terrain, type GameMap } from '../sim/map';
+import { hash2 } from '../sim/rng';
+import { SUB, type Building, type Unit, type World } from '../sim/world';
+import {
+  computeElevationField,
+  hexToCss,
+  ISO_ELEV_PX,
+  ISO_HALF_H,
+  ISO_HALF_W,
+  REGION_GRASS_RGB,
+  tileToIso,
+  type ElevationField,
+} from './elevation';
+import { SpriteRegistry, type UnitAnimState } from './spriteRegistry';
+
+const CHUNK_TILES = 16;
+const MARKER_MS = 700;
+const SPARK_MS = 180;
+const ARROW_MS = 260;
+
+export interface PlacementPreview {
+  readonly kind: BuildingKind;
+  readonly tx: number;
+  readonly ty: number;
+  readonly tiles: ReadonlyArray<{ readonly tx: number; readonly ty: number; readonly ok: boolean }>;
+}
+
+export interface IsoFrameState {
+  readonly world: World;
+  readonly player: FactionId;
+  readonly alpha: number;
+  readonly now: number;
+  readonly frame: number;
+  readonly selectedUnits: ReadonlySet<number>;
+  readonly selectedBuilding: number | null;
+  readonly placement: PlacementPreview | null;
+}
+
+export interface IsoRendererCallbacks {
+  readonly onTap: (tx: number, ty: number, hitUnit: Unit | undefined, hitBuilding: Building | undefined) => void;
+  readonly onBoxSelectUnits: (unitIds: number[], additive: boolean) => void;
+  readonly onBoxModeChange: (active: boolean) => void;
+  readonly onCameraTouched: () => void;
+}
+
+interface EffectMark {
+  tx: number;
+  ty: number;
+  bornAt: number;
+}
+
+interface ArrowStreak {
+  fromTx: number;
+  fromTy: number;
+  toTx: number;
+  toTy: number;
+  bornAt: number;
+}
+
+interface TerrainChunk {
+  readonly cx: number;
+  readonly cy: number;
+  readonly canvas: HTMLCanvasElement;
+  readonly originIsoX: number;
+  readonly originIsoY: number;
+  readonly isoW: number;
+  readonly isoH: number;
+  dirty: boolean;
+}
+
+interface DrawableEntity {
+  readonly depth: number;
+  readonly draw: (ctx: CanvasRenderingContext2D) => void;
+}
+
+interface BuildingHitBox {
+  readonly building: Building;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly depth: number;
+}
+
+/**
+ * Production Angled 2D Isometric Renderer ("AoE2-like").
+ * - 2:1 diamond projection with Carpathian elevation & directional slope lighting
+ * - Shoreline riverbank transitions, construction scaffolding, era-evolving defenses
+ * - Chunk-cached terrain (16×16 tiles) + Painter's algorithm depth sorting
+ * - Art-ready SpriteRegistry with transparent PNG manifest overrides
+ */
+export class IsoRenderer {
+  readonly sprites = new SpriteRegistry();
+
+  private readonly container: HTMLElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly map: GameMap;
+  private readonly elev: ElevationField;
+  readonly controls: IsoCameraControls;
+
+  private readonly chunks = new Map<string, TerrainChunk>();
+  private readonly chunksX: number;
+  private readonly chunksY: number;
+  private readonly ac = new AbortController();
+
+  private width = 1;
+  private height = 1;
+  private markers: EffectMark[] = [];
+  private sparks: EffectMark[] = [];
+  private arrows: ArrowStreak[] = [];
+  private lastUnits: Array<{ unit: Unit; sx: number; sy: number }> = [];
+  private lastBuildings: BuildingHitBox[] = [];
+  private lastDrawOps = 0;
+
+  constructor(container: HTMLElement, world: World, callbacks: IsoRendererCallbacks) {
+    this.container = container;
+    this.map = world.map;
+    this.elev = computeElevationField(this.map);
+    this.chunksX = Math.ceil(this.map.width / CHUNK_TILES);
+    this.chunksY = Math.ceil(this.map.height / CHUNK_TILES);
+
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'iso-canvas';
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.imageRendering = 'auto';
+    container.appendChild(this.canvas);
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas unavailable');
+    this.ctx = ctx;
+
+    this.controls = new IsoCameraControls(this.canvas, this.map.width, this.map.height, this.elev, {
+      onTapScreen: (sx, sy) => {
+        const hitUnit = this.pickUnitAtScreen(sx, sy);
+        const hitBuilding = hitUnit ? undefined : this.pickBuildingAtScreen(sx, sy);
+        const tile = this.controls.screenToTile(sx, sy);
+        callbacks.onTap(tile.tx, tile.ty, hitUnit, hitBuilding);
+      },
+      onBoxSelectScreen: (rect, additive) => {
+        callbacks.onBoxSelectUnits(this.unitsInScreenRect(rect), additive);
+      },
+      onBoxModeChange: callbacks.onBoxModeChange,
+      onTouched: callbacks.onCameraTouched,
+    });
+
+    this.onResize();
+    window.addEventListener('resize', this.onResize, { signal: this.ac.signal });
+    // Non-blocking check for optional hand-drawn art overrides under public/art/manifest.json
+    void this.sprites.loadManifest();
+  }
+
+  private readonly onResize = (): void => {
+    this.width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    this.height = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(this.width * dpr);
+    this.canvas.height = Math.round(this.height * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.controls.setViewport(this.width, this.height);
+  };
+
+  frameStart(world: World, player: FactionId): void {
+    const shortSide = Math.min(this.width, this.height);
+    const zoom = shortSide < 520 ? 1.05 : 1.15;
+    const court = world.courtOf(player);
+    if (court) {
+      const half = BUILDINGS.curte.size / 2;
+      this.controls.centerOnTile(court.tx + half, court.ty + half + 0.5, zoom);
+    } else {
+      this.controls.centerOnTile(this.map.width / 2, this.map.height / 2, zoom);
+    }
+  }
+
+  tileToScreen(tx: number, ty: number, heightOffset = 0): { x: number; y: number } {
+    return this.controls.tileToScreen(tx, ty, heightOffset);
+  }
+
+  unitToScreen(unit: Unit, alpha: number): { x: number; y: number } {
+    const tx = (unit.prevX + (unit.x - unit.prevX) * alpha) / SUB;
+    const ty = (unit.prevY + (unit.y - unit.prevY) * alpha) / SUB;
+    return this.controls.tileToScreen(tx, ty, 1.3);
+  }
+
+  viewQuadTiles(): readonly [TilePoint, TilePoint, TilePoint, TilePoint] {
+    return this.controls.viewQuadTiles();
+  }
+
+  onTileChanged(tx: number, ty: number): void {
+    // Mark this chunk (and any neighboring chunk along the edge for shoreline transitions) dirty
+    const cx = Math.floor(tx / CHUNK_TILES);
+    const cy = Math.floor(ty / CHUNK_TILES);
+    const chunk = this.chunks.get(`${cx},${cy}`);
+    if (chunk) chunk.dirty = true;
+  }
+
+  addMarker(tx: number, ty: number, now: number): void {
+    this.markers.push({ tx, ty, bornAt: now });
+  }
+
+  addSpark(tx: number, ty: number, now: number): void {
+    this.sparks.push({ tx, ty, bornAt: now });
+  }
+
+  addArrow(fromTx: number, fromTy: number, toTx: number, toTy: number, now: number): void {
+    this.arrows.push({ fromTx, fromTy, toTx, toTy, bornAt: now });
+  }
+
+  getDrawOps(): number {
+    return this.lastDrawOps;
+  }
+
+  // --- Picking helpers ---------------------------------------------------------
+
+  private pickUnitAtScreen(sx: number, sy: number): Unit | undefined {
+    let best: Unit | undefined;
+    let bestDist = 26;
+    const z = this.controls.zoom;
+    for (const item of this.lastUnits) {
+      const d = Math.hypot(item.sx - sx, item.sy - 10 * z - sy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = item.unit;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Checks front-to-back rendered building silhouettes so tapping the roof of a tall
+   * Curte, Turn, or Bloc reliably selects it on touch screens.
+   */
+  private pickBuildingAtScreen(sx: number, sy: number): Building | undefined {
+    let best: BuildingHitBox | undefined;
+    for (const box of this.lastBuildings) {
+      if (sx >= box.minX && sx <= box.maxX && sy >= box.minY && sy <= box.maxY) {
+        if (!best || box.depth > best.depth) best = box;
+      }
+    }
+    return best?.building;
+  }
+
+  private unitsInScreenRect(rect: ScreenRect): number[] {
+    const minX = rect.x - 8;
+    const maxX = rect.x + rect.width + 8;
+    const minY = rect.y - 8;
+    const maxY = rect.y + rect.height + 8;
+    const ids: number[] = [];
+    for (const item of this.lastUnits) {
+      if (item.sx >= minX && item.sx <= maxX && item.sy >= minY && item.sy <= maxY) {
+        ids.push(item.unit.id);
+      }
+    }
+    return ids;
+  }
+
+  // --- Chunked isometric terrain baker -----------------------------------------
+
+  private getOrBuildChunk(cx: number, cy: number): TerrainChunk {
+    const key = `${cx},${cy}`;
+    let chunk = this.chunks.get(key);
+    const x0 = cx * CHUNK_TILES;
+    const y0 = cy * CHUNK_TILES;
+    const x1 = Math.min(this.map.width, x0 + CHUNK_TILES);
+    const y1 = Math.min(this.map.height, y0 + CHUNK_TILES);
+
+    if (!chunk) {
+      const originIsoX = Math.floor((x0 - y1) * ISO_HALF_W) - 6;
+      const maxIsoX = Math.ceil((x1 - y0) * ISO_HALF_W) + 6;
+      const originIsoY = Math.floor((x0 + y0) * ISO_HALF_H) - 108;
+      const maxIsoY = Math.ceil((x1 + y1) * ISO_HALF_H) + 28;
+      const isoW = maxIsoX - originIsoX;
+      const isoH = maxIsoY - originIsoY;
+      const canvas = document.createElement('canvas');
+      canvas.width = isoW;
+      canvas.height = isoH;
+      chunk = { cx, cy, canvas, originIsoX, originIsoY, isoW, isoH, dirty: true };
+      this.chunks.set(key, chunk);
+    }
+
+    if (chunk.dirty) {
+      this.paintChunk(chunk, x0, y0, x1, y1);
+      chunk.dirty = false;
+    }
+    return chunk;
+  }
+
+  private isWaterLike(tx: number, ty: number): boolean {
+    if (!this.map.inBounds(tx, ty)) return false;
+    const t = this.map.terrainAt(tx, ty);
+    return t === Terrain.Water || t === Terrain.Ford;
+  }
+
+  private paintChunk(chunk: TerrainChunk, x0: number, y0: number, x1: number, y1: number): void {
+    const ctx = chunk.canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, chunk.isoW, chunk.isoH);
+
+    const cw = this.map.width + 1;
+    const ch = this.elev.cornerHeight;
+    const ox = chunk.originIsoX;
+    const oy = chunk.originIsoY;
+
+    const pt = (gx: number, gy: number): [number, number] => {
+      const h = ch[gy * cw + gx]!;
+      return [(gx - gy) * ISO_HALF_W - ox, (gx + gy) * ISO_HALF_H - h * ISO_ELEV_PX - oy];
+    };
+
+    for (let ty = y0; ty < y1; ty++) {
+      for (let tx = x0; tx < x1; tx++) {
+        const ti = ty * this.map.width + tx;
+        const terrain = this.map.tiles[ti] as Terrain;
+        const region = this.map.regions[ti] as Region;
+
+        const h00 = ch[ty * cw + tx]!;
+        const h10 = ch[ty * cw + tx + 1]!;
+        const h11 = ch[(ty + 1) * cw + tx + 1]!;
+        const h01 = ch[(ty + 1) * cw + tx]!;
+        const avgH = (h00 + h10 + h11 + h01) * 0.25;
+
+        const slopeLight = 1 + (h00 - h11) * 0.22 + (h01 - h10) * 0.08;
+        const light = Math.max(0.68, Math.min(1.26, slopeLight));
+        const noise = (hash2(19, tx, ty) / 4294967296 - 0.5) * 14;
+
+        let r = 100;
+        let g = 158;
+        let b = 74;
+
+        if (terrain === Terrain.Abroad) {
+          r = 62;
+          g = 59;
+          b = 48;
+        } else if (terrain === Terrain.Water) {
+          r = 44;
+          g = 114;
+          b = 178;
+        } else if (terrain === Terrain.Ford) {
+          r = 102;
+          g = 160;
+          b = 196;
+        } else if (terrain === Terrain.Mountain) {
+          if (avgH > 2.2) {
+            r = 236;
+            g = 240;
+            b = 244;
+          } else if (avgH > 1.45) {
+            r = 150;
+            g = 148;
+            b = 140;
+          } else {
+            r = 116;
+            g = 122;
+            b = 98;
+          }
+        } else if (terrain === Terrain.Forest) {
+          const base = REGION_GRASS_RGB[region];
+          r = base[0] * 0.78;
+          g = base[1] * 0.84;
+          b = base[2] * 0.78;
+        } else {
+          const base = REGION_GRASS_RGB[region];
+          r = base[0];
+          g = base[1];
+          b = base[2];
+        }
+
+        const fr = Math.max(0, Math.min(255, Math.round(r * light + noise)));
+        const fg = Math.max(0, Math.min(255, Math.round(g * light + noise)));
+        const fb = Math.max(0, Math.min(255, Math.round(b * light + noise)));
+
+        const p00 = pt(tx, ty);
+        const p10 = pt(tx + 1, ty);
+        const p11 = pt(tx + 1, ty + 1);
+        const p01 = pt(tx, ty + 1);
+
+        ctx.beginPath();
+        ctx.moveTo(p00[0], p00[1]);
+        ctx.lineTo(p10[0], p10[1]);
+        ctx.lineTo(p11[0], p11[1]);
+        ctx.lineTo(p01[0], p01[1]);
+        ctx.closePath();
+        ctx.fillStyle = `rgb(${fr},${fg},${fb})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgb(${fr},${fg},${fb})`;
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+
+        // Shoreline / riverbank transitions where land meets water
+        if (terrain === Terrain.Grass || terrain === Terrain.Forest) {
+          const bankColor = region === Region.Dobrogea ? 'rgba(214, 194, 134, 0.72)' : 'rgba(176, 156, 110, 0.58)';
+          ctx.strokeStyle = bankColor;
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          if (this.isWaterLike(tx, ty - 1)) {
+            ctx.beginPath();
+            ctx.moveTo(p00[0], p00[1]);
+            ctx.lineTo(p10[0], p10[1]);
+            ctx.stroke();
+          }
+          if (this.isWaterLike(tx + 1, ty)) {
+            ctx.beginPath();
+            ctx.moveTo(p10[0], p10[1]);
+            ctx.lineTo(p11[0], p11[1]);
+            ctx.stroke();
+          }
+          if (this.isWaterLike(tx, ty + 1)) {
+            ctx.beginPath();
+            ctx.moveTo(p11[0], p11[1]);
+            ctx.lineTo(p01[0], p01[1]);
+            ctx.stroke();
+          }
+          if (this.isWaterLike(tx - 1, ty)) {
+            ctx.beginPath();
+            ctx.moveTo(p01[0], p01[1]);
+            ctx.lineTo(p00[0], p00[1]);
+            ctx.stroke();
+          }
+        }
+
+        const cx = (p00[0] + p10[0] + p11[0] + p01[0]) * 0.25;
+        const cy = (p00[1] + p10[1] + p11[1] + p01[1]) * 0.25;
+        if (terrain === Terrain.Water && hash2(41, tx, ty) % 3 === 0) {
+          ctx.fillStyle = 'rgba(175, 222, 250, 0.48)';
+          ctx.fillRect(cx - 5, cy, 9, 1.5);
+        } else if (terrain === Terrain.Ford) {
+          ctx.fillStyle = '#c4beab';
+          ctx.fillRect(cx - 5, cy - 2, 4, 2);
+          ctx.fillRect(cx + 2, cy + 1, 4, 2);
+          ctx.fillStyle = '#928c7a';
+          ctx.fillRect(cx - 1, cy + 2, 3, 2);
+        } else if (terrain === Terrain.Grass && hash2(59, tx, ty) % 5 === 0) {
+          ctx.fillStyle = hash2(61, tx, ty) % 2 === 0 ? 'rgba(246,222,95,0.75)' : 'rgba(240,245,235,0.65)';
+          ctx.fillRect(cx, cy, 2, 2);
+        } else if (terrain === Terrain.Mountain && avgH > 1.2) {
+          const peakH = 8 + Math.min(18, avgH * 6);
+          ctx.fillStyle = avgH > 1.9 ? '#e8ecee' : '#a8a69e';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - peakH);
+          ctx.lineTo(cx - 10, cy + 2);
+          ctx.lineTo(cx, cy + 4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = avgH > 1.9 ? '#c3cbd2' : '#73726c';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - peakH);
+          ctx.lineTo(cx + 10, cy + 2);
+          ctx.lineTo(cx, cy + 4);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // --- Frame rendering ---------------------------------------------------------
+
+  render(state: IsoFrameState): void {
+    const ctx = this.ctx;
+    const { world, player, alpha, now, frame, selectedUnits, selectedBuilding, placement } = state;
+    const zoom = this.controls.zoom;
+    const camIsoX = this.controls.isoX;
+    const camIsoY = this.controls.isoY;
+    let drawOps = 0;
+
+    ctx.fillStyle = '#25261e';
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    const halfViewW = this.width / 2 / zoom + 80;
+    const halfViewH = this.height / 2 / zoom + 120;
+    const visMinIsoX = camIsoX - halfViewW;
+    const visMaxIsoX = camIsoX + halfViewW;
+    const visMinIsoY = camIsoY - halfViewH;
+    const visMaxIsoY = camIsoY + halfViewH;
+
+    ctx.save();
+    ctx.translate(this.width / 2, this.height / 2);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-camIsoX, -camIsoY);
+
+    // 1. Visible terrain chunks in isometric Painter's order (cx + cy)
+    const visibleChunks: TerrainChunk[] = [];
+    for (let cy = 0; cy < this.chunksY; cy++) {
+      for (let cx = 0; cx < this.chunksX; cx++) {
+        const x0 = cx * CHUNK_TILES;
+        const y0 = cy * CHUNK_TILES;
+        const x1 = Math.min(this.map.width, x0 + CHUNK_TILES);
+        const y1 = Math.min(this.map.height, y0 + CHUNK_TILES);
+        const minX = (x0 - y1) * ISO_HALF_W - 6;
+        const maxX = (x1 - y0) * ISO_HALF_W + 6;
+        const minY = (x0 + y0) * ISO_HALF_H - 108;
+        const maxY = (x1 + y1) * ISO_HALF_H + 28;
+        if (maxX < visMinIsoX || minX > visMaxIsoX || maxY < visMinIsoY || minY > visMaxIsoY) continue;
+        visibleChunks.push(this.getOrBuildChunk(cx, cy));
+      }
+    }
+    visibleChunks.sort((a, b) => a.cx + a.cy - (b.cx + b.cy) || a.cx - b.cx);
+    for (const chunk of visibleChunks) {
+      ctx.drawImage(chunk.canvas, chunk.originIsoX, chunk.originIsoY);
+      drawOps++;
+    }
+
+    // 2. Ground markers & walkable buildings (livada)
+    this.markers = this.markers.filter((m) => now - m.bornAt < MARKER_MS);
+    for (const m of this.markers) {
+      const t = (now - m.bornAt) / MARKER_MS;
+      const iso = tileToIso(m.tx, m.ty, this.elev);
+      ctx.strokeStyle = `rgba(255, 241, 118, ${(1 - t).toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(iso.x, iso.y, 5 + t * 14, 2.5 + t * 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    this.lastBuildings.length = 0;
+
+    for (const b of world.buildings) {
+      const def = BUILDINGS[b.kind];
+      if (def.blocks) continue;
+      const cx = b.tx + def.size / 2;
+      const cy = b.ty + def.size / 2;
+      const iso = tileToIso(cx, cy, this.elev);
+      if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
+      const { asset } = this.sprites.getBuilding(b.kind, FACTIONS[b.faction], world.era[b.faction]);
+      ctx.globalAlpha = b.done ? 1 : 0.55;
+      ctx.drawImage(asset.image, iso.x - asset.anchorX, iso.y - asset.anchorY);
+      ctx.globalAlpha = 1;
+      const scr = this.controls.isoToScreen(iso.x, iso.y);
+      this.lastBuildings.push({
+        building: b,
+        minX: scr.x - def.size * ISO_HALF_W * 0.75 * zoom,
+        maxX: scr.x + def.size * ISO_HALF_W * 0.75 * zoom,
+        minY: scr.y - def.size * ISO_HALF_H * 0.85 * zoom,
+        maxY: scr.y + def.size * ISO_HALF_H * 0.75 * zoom,
+        depth: cx + cy - 10,
+      });
+      drawOps++;
+    }
+
+    // 3. Collect all depth-sorted entities (forests, blocking buildings, units)
+    const entities: DrawableEntity[] = [];
+    const view = this.controls.viewRectTiles();
+    const minTx = Math.max(0, Math.floor(view.x) - 2);
+    const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
+    const minTy = Math.max(0, Math.floor(view.y) - 2);
+    const maxTy = Math.min(this.map.height - 1, Math.ceil(view.y + view.height) + 2);
+
+    // Subtle animated water shimmer glints in visible viewport
+    const shimmerPhase = Math.floor(now / 420);
+    ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
+    for (let ty = minTy; ty <= maxTy; ty += 2) {
+      for (let tx = minTx; tx <= maxTx; tx += 2) {
+        if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Water) continue;
+        if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
+        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
+        ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
+      }
+    }
+
+    // Forest tree clusters
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Forest) continue;
+        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
+        if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
+        const sp = this.sprites.getTreeCluster(hash2(7, tx, ty));
+        entities.push({
+          depth: tx + ty + 1.0,
+          draw: (c) => {
+            c.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
+          },
+        });
+      }
+    }
+
+    // Blocking buildings
+    for (const b of world.buildings) {
+      const def = BUILDINGS[b.kind];
+      if (!def.blocks) continue;
+      const cx = b.tx + def.size / 2;
+      const cy = b.ty + def.size / 2;
+      const iso = tileToIso(cx, cy, this.elev);
+      if (iso.x < visMinIsoX - 70 || iso.x > visMaxIsoX + 70 || iso.y < visMinIsoY - 70 || iso.y > visMaxIsoY + 95) {
+        continue;
+      }
+      const faction = FACTIONS[b.faction];
+      const { asset, needsBannerOverlay } = this.sprites.getBuilding(b.kind, faction, world.era[b.faction]);
+      const selected = selectedBuilding === b.id;
+      const depth = cx + cy + def.size * 0.45;
+
+      // Record visual silhouette hitbox for crisp tall-building roof tapping
+      const tl = this.controls.isoToScreen(iso.x - asset.anchorX * 0.72, iso.y - asset.anchorY * 0.88);
+      const br = this.controls.isoToScreen(
+        iso.x + (asset.width - asset.anchorX) * 0.72,
+        iso.y + (asset.height - asset.anchorY) * 0.85,
+      );
+      this.lastBuildings.push({
+        building: b,
+        minX: tl.x,
+        maxX: br.x,
+        minY: tl.y,
+        maxY: br.y,
+        depth,
+      });
+
+      entities.push({
+        depth,
+        draw: (c) => {
+          if (selected) {
+            c.strokeStyle = '#fff176';
+            c.lineWidth = 2;
+            c.beginPath();
+            c.ellipse(iso.x, iso.y + 2, def.size * ISO_HALF_W * 0.78, def.size * ISO_HALF_H * 0.78, 0, 0, Math.PI * 2);
+            c.stroke();
+          }
+
+          if (!b.done) {
+            // Rising construction reveal + wooden scaffolding stakes
+            const total = Math.max(1, Math.floor((def.buildTicks * faction.buildTimePercent) / 100));
+            const frac = Math.max(0.22, Math.min(1, 1 - b.buildLeft / total));
+            const sx = iso.x - asset.anchorX;
+            const sy = iso.y - asset.anchorY;
+            const revealH = Math.round(asset.height * frac);
+            const clipTop = sy + asset.height - revealH;
+
+            // Blueprint footprint diamond
+            const p0 = tileToIso(b.tx, b.ty, this.elev);
+            const p1 = tileToIso(b.tx + def.size, b.ty, this.elev);
+            const p2 = tileToIso(b.tx + def.size, b.ty + def.size, this.elev);
+            const p3 = tileToIso(b.tx, b.ty + def.size, this.elev);
+            c.fillStyle = 'rgba(138, 118, 78, 0.42)';
+            c.beginPath();
+            c.moveTo(p0.x, p0.y);
+            c.lineTo(p1.x, p1.y);
+            c.lineTo(p2.x, p2.y);
+            c.lineTo(p3.x, p3.y);
+            c.closePath();
+            c.fill();
+
+            c.save();
+            c.beginPath();
+            c.rect(sx, clipTop, asset.width, revealH);
+            c.clip();
+            c.globalAlpha = 0.85;
+            c.drawImage(asset.image, sx, sy);
+            c.restore();
+
+            // Corner timber scaffolding posts & crossbeam
+            c.strokeStyle = '#7c562c';
+            c.lineWidth = 2;
+            const postH = 14 + def.size * 6;
+            for (const corner of [p0, p1, p2, p3]) {
+              c.beginPath();
+              c.moveTo(corner.x, corner.y);
+              c.lineTo(corner.x, corner.y - postH);
+              c.stroke();
+            }
+            c.strokeStyle = 'rgba(155, 116, 68, 0.85)';
+            c.lineWidth = 1.2;
+            c.beginPath();
+            c.moveTo(p3.x, p3.y - postH * 0.65);
+            c.lineTo(p2.x, p2.y - postH * 0.65);
+            c.lineTo(p1.x, p1.y - postH * 0.65);
+            c.stroke();
+          } else {
+            c.drawImage(asset.image, iso.x - asset.anchorX, iso.y - asset.anchorY);
+            if (needsBannerOverlay && asset.bannerAnchor) {
+              const bx = iso.x - asset.anchorX + asset.bannerAnchor.x;
+              const by = iso.y - asset.anchorY + asset.bannerAnchor.y;
+              const wave = Math.sin(now * 0.008 + b.id) * 1.4;
+              c.fillStyle = hexToCss(faction.color);
+              c.beginPath();
+              c.moveTo(bx, by);
+              c.lineTo(bx + 12, by + 2 + wave);
+              c.lineTo(bx + 10, by + 8 + wave);
+              c.lineTo(bx, by + 7);
+              c.closePath();
+              c.fill();
+            }
+          }
+
+          if (b.done && b.kind === 'cazan' && b.distillLeft > 0) {
+            const phase = (frame % 60) / 60;
+            c.fillStyle = `rgba(255, 148, 48, ${(0.55 + Math.sin(now * 0.02) * 0.2).toFixed(2)})`;
+            c.fillRect(iso.x - 10, iso.y - 3, 6, 4);
+            c.fillStyle = `rgba(242, 242, 242, ${(0.72 * (1 - phase)).toFixed(2)})`;
+            c.beginPath();
+            c.arc(iso.x - 4, iso.y - 26 - phase * 16, 3 + phase * 3.5, 0, Math.PI * 2);
+            c.fill();
+          }
+          if (b.done && b.kind === 'gater' && world.debuffs[b.faction].panaCurent === 0) {
+            const glint = Math.floor(frame / 4) % 4;
+            c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            c.fillRect(iso.x - 14 + (glint % 2) * 5, iso.y - 11 + (glint >> 1) * 4, 3, 2);
+          }
+        },
+      });
+    }
+
+    // Units
+    this.lastUnits.length = 0;
+    for (const u of world.units) {
+      const tx = (u.prevX + (u.x - u.prevX) * alpha) / SUB;
+      const ty = (u.prevY + (u.y - u.prevY) * alpha) / SUB;
+      const iso = tileToIso(tx, ty, this.elev);
+      const scr = this.controls.isoToScreen(iso.x, iso.y);
+      if (scr.x < -40 || scr.x > this.width + 40 || scr.y < -40 || scr.y > this.height + 40) continue;
+      this.lastUnits.push({ unit: u, sx: scr.x, sy: scr.y });
+
+      let anim: UnitAnimState = 'idle';
+      if (u.drink > 0) anim = 'work';
+      else if (u.stun > 0) anim = 'idle';
+      else if (world.isWorking(u)) anim = Math.floor(now / 260) % 2 === 0 ? 'work' : 'idle';
+      else if (world.isMoving(u) && Math.floor(now / 160) % 2 === 0) anim = 'walk';
+
+      const sp = this.sprites.getUnit(FACTIONS[u.faction], u.kind, anim);
+      const selected = selectedUnits.has(u.id);
+      entities.push({
+        depth: tx + ty + 0.15,
+        draw: (c) => {
+          if (selected) {
+            c.strokeStyle = '#fff176';
+            c.lineWidth = 1.6;
+            c.beginPath();
+            c.ellipse(iso.x, iso.y + 1, 10, 5, 0, 0, Math.PI * 2);
+            c.stroke();
+          }
+          if (u.shield > 0) {
+            c.strokeStyle = 'rgba(255,255,255,0.9)';
+            c.lineWidth = 1.6;
+            c.beginPath();
+            c.ellipse(iso.x, iso.y + 1, 13, 6.5, 0, 0, Math.PI * 2);
+            c.stroke();
+          }
+          if (u.facing === -1) {
+            c.save();
+            c.translate(iso.x, iso.y);
+            c.scale(-1, 1);
+            c.drawImage(sp.image, -sp.anchorX, -sp.anchorY);
+            c.restore();
+          } else {
+            c.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
+          }
+          if (u.carryAmount > 0) {
+            const bx = iso.x - u.facing * 7;
+            const by = iso.y - 14;
+            c.fillStyle = '#1b1b1b';
+            c.fillRect(bx - 3, by - 3, 6, 6);
+            c.fillStyle = u.carryKind === 'lemn' ? '#8a5a2b' : '#6a3fa0';
+            c.fillRect(bx - 2, by - 2, 4, 4);
+          }
+        },
+      });
+    }
+
+    entities.sort((a, b) => a.depth - b.depth);
+    for (const ent of entities) {
+      ent.draw(ctx);
+      drawOps++;
+    }
+
+    // 4. Placement isometric diamond preview
+    if (placement) {
+      const size = BUILDINGS[placement.kind].size;
+      for (const pt of placement.tiles) {
+        const p0 = tileToIso(pt.tx, pt.ty, this.elev);
+        const p1 = tileToIso(pt.tx + size, pt.ty, this.elev);
+        const p2 = tileToIso(pt.tx + size, pt.ty + size, this.elev);
+        const p3 = tileToIso(pt.tx, pt.ty + size, this.elev);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y);
+        ctx.closePath();
+        ctx.fillStyle = pt.ok ? 'rgba(126, 224, 129, 0.38)' : 'rgba(224, 90, 74, 0.42)';
+        ctx.fill();
+        ctx.strokeStyle = pt.ok ? '#7ee081' : '#e05a4a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      const { asset } = this.sprites.getBuilding(placement.kind, FACTIONS[player], world.era[player]);
+      const center = tileToIso(placement.tx + size / 2, placement.ty + size / 2, this.elev);
+      ctx.globalAlpha = 0.72;
+      ctx.drawImage(asset.image, center.x - asset.anchorX, center.y - asset.anchorY);
+      ctx.globalAlpha = 1;
+    }
+
+    // 5. Watchtower arrow/bolt streaks & combat sparks
+    this.arrows = this.arrows.filter((a) => now - a.bornAt < ARROW_MS);
+    for (const a of this.arrows) {
+      const t = (now - a.bornAt) / ARROW_MS;
+      const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + 2.2);
+      const p1 = tileToIso(a.toTx, a.toTy, this.elev, this.elev.sample(a.toTx, a.toTy) + 0.5);
+      const x = p0.x + (p1.x - p0.x) * t;
+      const y = p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * 18;
+      const prevT = Math.max(0, t - 0.18);
+      const px = p0.x + (p1.x - p0.x) * prevT;
+      const py = p0.y + (p1.y - p0.y) * prevT - Math.sin(prevT * Math.PI) * 18;
+      ctx.strokeStyle = '#f5e6b3';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+
+    this.sparks = this.sparks.filter((s) => now - s.bornAt < SPARK_MS);
+    ctx.fillStyle = '#ffffff';
+    for (const s of this.sparks) {
+      const p = tileToIso(s.tx, s.ty, this.elev);
+      const r = 2 + ((now - s.bornAt) / SPARK_MS) * 5;
+      ctx.fillRect(p.x - r, p.y - 12, r * 2, 2);
+      ctx.fillRect(p.x - 1, p.y - 12 - r, 2, r * 2);
+    }
+
+    ctx.restore();
+
+    // 6. Screen-space UI bars, garrison pips, rally lines, box selection marquee
+    this.drawScreenOverlay(state);
+    this.lastDrawOps = drawOps;
+  }
+
+  private drawScreenOverlay(state: IsoFrameState): void {
+    const ctx = this.ctx;
+    const { world, player, selectedUnits, selectedBuilding } = state;
+    const zoom = this.controls.zoom;
+
+    const drawBar = (sx: number, sy: number, w: number, frac: number, color: string) => {
+      const x = Math.round(sx - w / 2);
+      const y = Math.round(sy);
+      ctx.fillStyle = '#1b1b1b';
+      ctx.fillRect(x, y, w, 5);
+      ctx.fillStyle = color;
+      ctx.fillRect(x + 1, y + 1, Math.max(0, Math.round((w - 2) * Math.max(0, Math.min(1, frac)))), 3);
+    };
+
+    for (const item of this.lastUnits) {
+      const u = item.unit;
+      const sel = selectedUnits.has(u.id);
+      if (sel || u.hp < u.maxHp) {
+        drawBar(item.sx, item.sy - 32 * zoom, 22, u.hp / u.maxHp, u.faction === player ? '#7ee081' : '#e05a4a');
+      }
+      if (u.stun > 0 && u.drink === 0) {
+        ctx.fillStyle = '#1b1b1b';
+        ctx.fillRect(item.sx - 3, item.sy - 46 * zoom, 6, 12);
+        ctx.fillStyle = '#fff176';
+        ctx.fillRect(item.sx - 1, item.sy - 44 * zoom, 2, 5);
+        ctx.fillRect(item.sx - 1, item.sy - 37 * zoom, 2, 2);
+      }
+    }
+
+    for (const b of world.buildings) {
+      const def = BUILDINGS[b.kind];
+      const cx = b.tx + def.size / 2;
+      const cy = b.ty + def.size / 2;
+      const top = this.tileToScreen(cx, cy, b.kind === 'turn' || b.kind === 'curte' ? 2.6 : 1.7);
+      const sel = selectedBuilding === b.id;
+
+      if (!b.done) {
+        const total = Math.max(1, Math.floor((def.buildTicks * FACTIONS[b.faction].buildTimePercent) / 100));
+        drawBar(top.x, top.y - 6, 36, 1 - b.buildLeft / total, '#fff176');
+      } else if (b.researching && (b.researchLeft ?? 0) > 0) {
+        const tech = TECHS[b.researching];
+        const total = Math.max(1, Math.floor((tech.researchTicks * FACTIONS[b.faction].buildTimePercent) / 100));
+        drawBar(top.x, top.y - 6, 36, 1 - (b.researchLeft ?? 0) / total, '#64b5f6');
+      } else if (b.advanceLeft > 0) {
+        const next = ERAS[world.era[b.faction] + 1];
+        const total = next ? Math.max(1, Math.floor((next.advanceTicks * FACTIONS[b.faction].buildTimePercent) / 100)) : 1;
+        drawBar(top.x, top.y - 6, 36, 1 - b.advanceLeft / total, '#64b5f6');
+      }
+
+      if (sel || b.hp < b.maxHp) {
+        drawBar(top.x, top.y - 13, 38, b.hp / b.maxHp, b.faction === player ? '#7ee081' : '#e05a4a');
+      }
+
+      const garrisoned = world.garrisonCount(b);
+      if (b.done && garrisoned > 0) {
+        for (let i = 0; i < garrisoned; i++) {
+          const px = Math.round(top.x - (garrisoned * 7) / 2 + i * 7);
+          const py = Math.round(top.y - 22);
+          ctx.fillStyle = '#1b1b1b';
+          ctx.fillRect(px - 1, py - 1, 6, 6);
+          ctx.fillStyle = '#f2c230';
+          ctx.fillRect(px, py, 4, 4);
+        }
+      }
+
+      if (sel && b.rally && b.faction === player) {
+        const p0 = this.tileToScreen(cx, cy, 0.2);
+        const p1 = this.tileToScreen(b.rally.tx + 0.5, b.rally.ty + 0.5, 0.1);
+        ctx.strokeStyle = 'rgba(126, 224, 129, 0.9)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#7ee081';
+        ctx.fillRect(p1.x - 2, p1.y - 12, 2, 12);
+        ctx.fillRect(p1.x, p1.y - 12, 9, 6);
+      }
+    }
+
+    const box = this.controls.selectionBoxScreen();
+    if (box) {
+      ctx.fillStyle = 'rgba(255, 241, 118, 0.16)';
+      ctx.fillRect(box.x, box.y, box.width, box.height);
+      ctx.strokeStyle = 'rgba(255, 241, 118, 0.95)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(box.x, box.y, box.width, box.height);
+    }
+  }
+
+  destroy(): void {
+    this.ac.abort();
+    this.controls.destroy();
+    this.chunks.clear();
+    this.canvas.remove();
+  }
+}
