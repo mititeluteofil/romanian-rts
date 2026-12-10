@@ -20,7 +20,7 @@ Pick the lowest layer that faithfully reproduces the issue:
 ## Step 2: Write a Deterministic Reproducer FIRST (Mandatory RED)
 1. Eliminate all flakiness:
    - Pin the RNG seed (e.g., `1600`), map config, exact tick count, and `World.issue()` command sequence.
-   - For Playwright specs, pin viewport size, URL params (`?e2e=1&seed=1600`), and assert on structured state (never arbitrary `waitForTimeout`).
+   - For Playwright specs, pin viewport size, supported URL params (`?perf=1` to expose `window.__unirea`, plus optional `&faction=ardeal&peace=1`), and assert on structured state (never arbitrary `waitForTimeout`).
 2. Include a 1-line comment above the test describing the real user-visible symptom.
 3. Run the new test **before changing production code** and confirm it **FAILS (RED)** for the exact reported reason.
    - If it passes unexpectedly, tighten the reproduction until it reliably fails.

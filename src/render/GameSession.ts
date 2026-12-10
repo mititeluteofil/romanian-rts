@@ -355,7 +355,7 @@ export class GameSession {
           paused: this.paused,
           speed: SPEEDS[this.speedIndex] ?? 1,
           online: Boolean(this.online),
-          seed: this.online?.seed ?? 1600,
+          seed: this.online?.seed ?? this.initialSave?.world.seed ?? 1600,
           desynced: Boolean((this.commandSink as { desynced?: boolean } | undefined)?.desynced),
           perf: this.lastPerf,
         }),

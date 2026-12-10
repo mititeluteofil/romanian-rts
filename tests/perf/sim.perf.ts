@@ -17,6 +17,9 @@ interface TimingStats {
 }
 
 function summarize(durations: readonly number[]): TimingStats {
+  if (durations.length === 0) {
+    return { samples: 0, totalMs: 0, meanMs: 0, p95Ms: 0, maxMs: 0 };
+  }
   const sorted = [...durations].sort((a, b) => a - b);
   const totalMs = sorted.reduce((acc, v) => acc + v, 0);
   const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));

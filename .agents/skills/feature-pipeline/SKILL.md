@@ -27,7 +27,7 @@ Follow these 5 stages in order. Do not skip verification gates.
 
 ## Stage 3: Build & Verify (Local Gate)
 1. Run the full local verification gate:
-   - `npm run verify` (or if not yet configured: `npm run typecheck && npm test && npm run build`).
+   - `npm run verify` (`typecheck && test && test:perf:sim && build`).
 2. Every typecheck, unit test, regression test, sim/lockstep perf budget, and production build must pass with zero errors.
 
 ## Stage 4: E2E & Performance Verification

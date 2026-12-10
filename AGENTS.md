@@ -18,10 +18,10 @@ Project-specific rules, architecture invariants, and living lessons for AI agent
    - New factions, eras, buildings, or map places must satisfy the cross-cutting Vitest invariants in `tests/sim.test.ts` (e.g., passable town tiles, valid footprints, reachable paths).
 
 ## Deployment & Environment Safety
-- **Live Worker protection**: The default Worker `romanian-rts` (deployed by GitHub Actions on push to `main` or `milestone-1-scaffold`) is live for friends.
+- **Live Worker protection**: The default Worker `romanian-rts` (deployed by GitHub Actions on push/merge to `milestone-1-scaffold`) is live for friends.
   - **NEVER** run `wrangler deploy` without `--env e2e`.
   - Always use `npm run deploy:e2e` to deploy to the isolated **`romanian-rts-e2e`** Worker (`https://romanian-rts-e2e.mititelu-teofil.workers.dev`).
-  - `.agents/hooks.json` enforces this mechanically (hard-denies non-e2e `wrangler` deploys and requires explicit confirmation on pushes to `main` / `milestone-1-scaffold`).
+  - `.agents/hooks.json` enforces this mechanically (hard-denies non-e2e `wrangler` deploys and requires explicit confirmation on pushes to `milestone-1-scaffold` or `main` as defense-in-depth).
 - **Windows shell note**: If PowerShell blocks `npm.ps1` / `npx.ps1`, invoke `npm.cmd` / `npx.cmd` or `node`.
 
 ## Verification Commands
