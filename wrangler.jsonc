@@ -30,5 +30,32 @@
       "tag": "v1",
       "new_sqlite_classes": ["MatchRoom"]
     }
-  ]
+  ],
+  "env": {
+    "e2e": {
+      // Isolated Worker + Durable Objects namespace for AI workflow E2E & perf runs.
+      // Leaves the live `romanian-rts` Worker untouched for friends.
+      "name": "romanian-rts-e2e",
+      "workers_dev": true,
+      "observability": {
+        "enabled": true,
+        "traces": {
+          "enabled": true
+        }
+      },
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "not_found_handling": "single-page-application"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "MATCH_ROOM",
+            "class_name": "MatchRoom"
+          }
+        ]
+      }
+    }
+  }
 }

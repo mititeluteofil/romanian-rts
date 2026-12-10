@@ -345,6 +345,20 @@ export class GameSession {
         session: this,
         sound: this.sfx,
         getPerf: () => this.lastPerf,
+        getState: () => ({
+          tick: this.world.tick,
+          checksum: this.world.checksum(),
+          player: this.player,
+          units: this.world.units.length,
+          buildings: this.world.buildings.length,
+          stock: { ...this.world.stock[this.player] },
+          paused: this.paused,
+          speed: SPEEDS[this.speedIndex] ?? 1,
+          online: Boolean(this.online),
+          seed: this.online?.seed ?? 1600,
+          desynced: Boolean((this.commandSink as { desynced?: boolean } | undefined)?.desynced),
+          perf: this.lastPerf,
+        }),
         spawnStress: (count: number) => this.spawnStressUnits(count),
       };
     }
@@ -362,6 +376,10 @@ export class GameSession {
     this.minimap.destroy();
     this.renderer.destroy();
     this.container.replaceChildren();
+    const globalObj = window as unknown as { __unirea?: { session?: GameSession } };
+    if (globalObj.__unirea?.session === this) {
+      delete globalObj.__unirea;
+    }
   }
 
   /** Online: say so when the relay has kept us waiting for other players a while. */

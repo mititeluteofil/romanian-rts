@@ -5,4 +5,5 @@ dist/
 .vite/
 .wrangler/
 worker-dist/
-.wrangler/
+test-results/
+playwright-report/
