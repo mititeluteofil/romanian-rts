@@ -609,6 +609,16 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
 
     // Research non-debuff Faith tech and verify it announces as self-research (not sent to a rival).
     await page.locator('#actions button[data-action="research:clopot_alarma"]').click();
+    await expect
+      .poll(async () =>
+        page.evaluate((cid) => {
+          const api = (window as unknown as {
+            __unirea: { world: { getBuilding: (id: number) => { researching?: string | null } | undefined } };
+          }).__unirea;
+          return api.world.getBuilding(cid)?.researching ?? null;
+        }, churchId),
+      )
+      .toBe('clopot_alarma');
     await page.evaluate((cid) => {
       const api = (window as unknown as {
         __unirea: {
@@ -656,7 +666,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         for (let x = Math.max(4, court.tx - 6); x < Math.min(api.world.map.width - 12, court.tx + 10); x++) {
           if (api.world.map.isPassable(x, y) && api.world.map.isPassable(x + 8, y)) {
             const occupied = api.world.units.some(
-              (u) => Math.hypot(u.x / 256 - (x + 8), u.y / 256 - y) < 3,
+              (u) => Math.hypot(u.x / 256 - (x + 8), u.y / 256 - y) < 6,
             );
             if (!occupied) {
               sx = x;

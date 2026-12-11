@@ -136,7 +136,7 @@ Extend `TechDef` in `src/data/buildings.ts` with `readonly costCredinta?: number
 
 **Per-Principality Signature Faith Techs (`building: 'biserica'`, `only: FactionId`, Era 1–2, `45–60 Credință`):**
 1. **`voronet_albastru`** (Moldova, Era 1, `45 Credință`): Churches generate an extra `+20%` Faith and the *Albastru de Voroneț* gather burst lasts `30s` instead of `20s`.
-2. **`camera_impacarii`** (Ardeal, Era 1, `45 Credință`): *Camera împăcării* also heals garrisoned peasants and grants nearby fighters `+15%` max HP aura around the Fortified Church.
+2. **`camera_impacarii`** (Ardeal, Era 1, `45 Credință`): *Camera împăcării* also heals garrisoned peasants and grants nearby fighters `-15%` incoming damage reduction (`-15% daune primite`) around the Fortified Church.
 3. **`acatist_prioritar`** (Țara Românească, Era 1, `50 Credință`): Enemy skimming radius expands `6 → 8` tiles and every successful `Dă șpagă` grants **`+15 Credință`** (keeping the single-currency bribe flow clean).
 4. **`slujba_iute`** (Oltenia, Era 1, `50 Credință`): Priest conversion cooldown drops `12s → 8s` and converted enemies immediately receive a `10s` *Iureș* speed/damage surge.
 5. **`pelerinaj_mare`** (Dobrogea, Era 1, `45 Credință`): *Turism de pelerinaj* doubles passive Pește output (`+2` per pulse) and Priests heal `+2 HP` extra per pulse.

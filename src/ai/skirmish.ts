@@ -389,20 +389,20 @@ export class SkirmishAi {
       const rallyFighters = fighters.filter((u) => u.order.type === 'idle');
       if (rallyFighters.length > 0) {
         world.issue({ type: 'attack', faction, unitIds: rallyFighters.map((u) => u.id), targetId: faithTarget.id });
-      }
-      const escortPriests = priests.filter(
-        (u) =>
-          u.order.type === 'idle' &&
-          distSq(u.x, u.y, (faithTarget.tx + 1) * SUB, (faithTarget.ty + 1) * SUB) > (6 * SUB) * (6 * SUB),
-      );
-      if (escortPriests.length > 0) {
-        world.issue({
-          type: 'attackMove',
-          faction,
-          unitIds: escortPriests.map((u) => u.id),
-          tx: faithTarget.tx,
-          ty: faithTarget.ty,
-        });
+        const escortPriests = priests.filter(
+          (u) =>
+            u.order.type === 'idle' &&
+            distSq(u.x, u.y, (faithTarget.tx + 1) * SUB, (faithTarget.ty + 1) * SUB) > (6 * SUB) * (6 * SUB),
+        );
+        if (escortPriests.length > 0) {
+          world.issue({
+            type: 'attackMove',
+            faction,
+            unitIds: escortPriests.map((u) => u.id),
+            tx: faithTarget.tx,
+            ty: faithTarget.ty,
+          });
+        }
       }
       return;
     }

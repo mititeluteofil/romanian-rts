@@ -478,7 +478,7 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     costPrune: 0,
     costCredinta: 45,
     researchTicks: 80,
-    description: 'Camera împăcării vindecă și țăranii adăpostiți, iar oștenii din preajma bisericii au +15% viață maximă.',
+    description: 'Camera împăcării vindecă și țăranii adăpostiți, iar oștenii din preajma bisericii au -15% daune primite.',
   },
   acatist_prioritar: {
     id: 'acatist_prioritar',

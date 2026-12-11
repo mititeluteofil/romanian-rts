@@ -877,10 +877,11 @@ export class GameSession {
         const tx = event.x / SUB;
         const ty = event.y / SUB;
         this.renderer.addSpark(tx, ty, time);
-        // Show an arrow streak when a nearby watchtower or garrisoned court is within range
+        // Show an arrow streak when a nearby watchtower, garrisoned court, or garrisoned church is within range
         for (const b of this.world.buildings) {
           if (!b.done) continue;
-          const shoots = b.kind === 'turn' || (b.kind === 'curte' && this.world.garrisonCount(b) > 0);
+          const shoots =
+            b.kind === 'turn' || ((b.kind === 'curte' || b.kind === 'biserica') && this.world.garrisonCount(b) > 0);
           if (!shoots) continue;
           const def = BUILDINGS[b.kind];
           const bx = b.tx + def.size / 2;
@@ -898,11 +899,11 @@ export class GameSession {
         this.selectedUnits.delete(event.unitId);
         const tx = event.x / SUB;
         const ty = event.y / SUB;
-        const line = pick(FACTIONS[event.faction].lines.die);
+        const line = pick(this.unitLines(event.faction, event.kind).die);
         this.hud.say(`p${tx.toFixed(2)},${ty.toFixed(2)}`, line, time);
         if (event.faction === this.player || this.nearView(tx, ty)) {
           this.sfx.play('die');
-          this.sfx.voice({ faction: event.faction, kind: 'die', text: line });
+          this.sfx.voice({ faction: event.faction, unitKind: event.kind, kind: 'die', text: line });
         }
         break;
       }
@@ -1038,10 +1039,12 @@ export class GameSession {
           });
           this.hud.toast(line, time);
         } else if (event.reason === 'faith') {
-          this.lost = true;
+          if (!this.lost) {
+            this.lost = true;
+            this.sfx.play('lose');
+            this.sfx.voice({ faction: this.player, kind: 'lose', text: FACTIONS[this.player].loseLine });
+          }
           const msg = `${FACTIONS[event.faction].name} a câștigat prin Credință!`;
-          this.sfx.play('lose');
-          this.sfx.voice({ faction: this.player, kind: 'lose', text: FACTIONS[this.player].loseLine });
           this.hud.toast(msg, time);
         }
         break;
@@ -1063,19 +1066,17 @@ export class GameSession {
     this.chantingUnitIds = active;
   }
 
+  private unitLines(faction: FactionId, kind?: UnitKind): Readonly<Record<LineKind, readonly string[]>> {
+    if (kind === 'preot') return PRIEST_LINES;
+    if (kind === 'smecher') return SMECHER_LINES;
+    if (kind === 'stegar') return STEGAR_LINES;
+    if (kind === 'iscoada') return ISCOADA_LINES;
+    return FACTIONS[faction].lines;
+  }
+
   private speak(unit: Unit | undefined, kind: LineKind, time: number): void {
     if (!unit) return;
-    const lines =
-      unit.kind === 'preot'
-        ? PRIEST_LINES
-        : unit.kind === 'smecher'
-          ? SMECHER_LINES
-          : unit.kind === 'stegar'
-            ? STEGAR_LINES
-            : unit.kind === 'iscoada'
-              ? ISCOADA_LINES
-              : FACTIONS[unit.faction].lines;
-    const text = pick(lines[kind]);
+    const text = pick(this.unitLines(unit.faction, unit.kind)[kind]);
     this.hud.say(`u${unit.id}`, text, time);
     if (unit.faction === this.player || this.nearView(unit.x / SUB, unit.y / SUB)) {
       this.sfx.voice({ faction: unit.faction, unitKind: unit.kind, kind, text });
@@ -1934,7 +1935,7 @@ export class GameSession {
       buttons.push({
         id: 'garrison:nearest',
         label: 'La adăpost!',
-        detail: 'Turn / Curte',
+        detail: CHURCHES[player].garrisonCap > 0 ? 'Turn / Curte / Biserică' : 'Turn / Curte',
         enabled: hasShelter,
       });
     }

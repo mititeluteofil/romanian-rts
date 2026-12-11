@@ -1790,14 +1790,14 @@ describe('churches and faith data', () => {
 });
 
 describe('churches, faith economy and faith victory', () => {
-  function churchArena(options: { peaceful?: boolean; haraci?: boolean } = {}): World {
+  function churchArena(options: { peaceful?: boolean; haraci?: boolean; seed?: number } = {}): World {
     const map = mapFromRows([
       '..............ff',
       '..............ff',
       ...Array.from({ length: 18 }, () => '.'.repeat(40)),
       '~'.repeat(40),
     ].map((r) => (r.length < 40 ? r + '.'.repeat(40 - r.length) : r)));
-    const world = new World({ seed: 1600, map, haraci: options.haraci ?? false, peaceful: options.peaceful });
+    const world = new World({ seed: options.seed ?? 1600, map, haraci: options.haraci ?? false, peaceful: options.peaceful });
     world.placeBuilding('curte', 'ardeal', 1, 2, true);
     world.placeBuilding('curte', 'moldova', 35, 2, true);
     world.placeBuilding('curte', 'tara', 1, 15, true);
@@ -2042,18 +2042,16 @@ describe('churches, faith economy and faith victory', () => {
     expect(world.stock.tara.credinta).toBe(beforeNoTech + 3 + 3 + 1);
 
     // acatist_prioritar grants +15 Credință on successful bribes
-    world.stock.tara.prune = 200;
-    const site = world.placeBuilding('livada', 'tara', 6, 15, false);
-    const credBeforeBribe = world.stock.tara.credinta;
-    world.issue({ type: 'bribe', faction: 'tara', buildingId: site.id });
-    world.step();
-    const bribeEv = world.drainEvents().find((e) => e.type === 'bribe');
-    expect(bribeEv?.type === 'bribe').toBe(true);
-    if (bribeEv?.type === 'bribe' && bribeEv.worked) {
-      expect(world.stock.tara.credinta).toBe(credBeforeBribe + 15);
-    } else {
-      expect(world.stock.tara.credinta).toBe(credBeforeBribe);
-    }
+    const bribeWorld = churchArena({ seed: 1 });
+    bribeWorld.researched.tara.push('acatist_prioritar');
+    bribeWorld.stock.tara.prune = 200;
+    const site = bribeWorld.placeBuilding('livada', 'tara', 6, 15, false);
+    const credBeforeBribe = bribeWorld.stock.tara.credinta;
+    bribeWorld.issue({ type: 'bribe', faction: 'tara', buildingId: site.id });
+    bribeWorld.step();
+    const bribeEv = bribeWorld.drainEvents().find((e) => e.type === 'bribe');
+    expect(bribeEv?.type === 'bribe' && bribeEv.worked).toBe(true);
+    expect(bribeWorld.stock.tara.credinta).toBe(credBeforeBribe + 15);
     expect(church.done).toBe(true);
   });
 
@@ -2423,8 +2421,12 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     expect(spawnedPriest).toBeDefined();
     expect(church.queue).toEqual(['preot']);
     expect(world.stock.ardeal.credinta).toBe(10); // 5 + 5 passive Church Faith over 101 ticks
+    world.drainEvents();
     spawnedPriest.hp = 0;
     world.step(); // removes dead 1st Priest; 2nd still in queue
+    expect(
+      world.drainEvents().some((e) => e.type === 'died' && e.unitId === spawnedPriest.id && e.kind === 'preot'),
+    ).toBe(true);
     world.issue({ type: 'cancelQueue', faction: 'ardeal', buildingId: church.id });
     world.step();
     expect(church.queue).toEqual([]);
@@ -2622,6 +2624,7 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     expect(mPriest.faction).toBe('oltenia');
     expect(oPriest.convertCooldown).toBe(80);
     expect(mPriest.blessedTicks).toBeGreaterThanOrEqual(99);
+    expect(mPriest.speedBoost).toBeGreaterThanOrEqual(99);
   });
 
   it('AI faith awareness: builds biserica in Era 1+, trains priests safely, and rallies vs faithCountdown only when attacks=true', () => {
@@ -2658,6 +2661,20 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
       mFighters.some((u) => u.order.type === 'attack' && u.order.target === aChurch.id),
     ).toBe(true);
     expect(mPriest.order.type).not.toBe('attack');
+
+    // Lone Priest with NO idle fighters stays put instead of suiciding across the map
+    const loneArena = priestArena();
+    loneArena.placeBuilding('biserica', 'ardeal', 6, 2, true);
+    loneArena.stock.ardeal.credinta = FAITH_VICTORY_GOAL;
+    const loneAi = new SkirmishAi('moldova', { attacks: true });
+    const lonePriest = loneArena.spawnUnit('moldova', 31, 6, 'preot');
+    loneArena.step();
+    expect(loneArena.faithCountdown.ardeal).toBe(FAITH_VICTORY_TICKS);
+    for (let i = 0; i < 30; i++) {
+      loneArena.step();
+      if (loneArena.tick % AI_THINK_EVERY === 0) loneAi.think(loneArena);
+    }
+    expect(lonePriest.order.type).toBe('idle');
 
     // Quiet AI (attacks: false) NEVER attacks rival Churches even when faithCountdown > 0
     const quietArena = priestArena();

@@ -404,7 +404,7 @@ export type SimEvent =
   | { readonly type: 'summer'; readonly visitors: number }
   | { readonly type: 'eliminated'; readonly faction: FactionId }
   | { readonly type: 'hit'; readonly x: number; readonly y: number }
-  | { readonly type: 'died'; readonly unitId: number; readonly faction: FactionId; readonly x: number; readonly y: number }
+  | { readonly type: 'died'; readonly unitId: number; readonly faction: FactionId; readonly x: number; readonly y: number; readonly kind?: UnitKind }
   | { readonly type: 'destroyed'; readonly buildingId: number; readonly faction: FactionId }
   | { readonly type: 'era'; readonly faction: FactionId; readonly era: number }
   | { readonly type: 'bribe'; readonly faction: FactionId; readonly buildingId: number; readonly worked: boolean }
@@ -2255,6 +2255,7 @@ export class World {
       target.expires = 0;
       if (this.hasTech(unit.faction, 'slujba_iute')) {
         target.blessedTicks = Math.max(target.blessedTicks, 100);
+        target.speedBoost = Math.max(target.speedBoost, 100);
       }
       for (const other of this.units) {
         if (other.faction !== unit.faction) continue;
@@ -2453,7 +2454,7 @@ export class World {
       const unit = this.units[i]!;
       if (unit.hp > 0) continue;
       if (unit.expires === -1) this.events.push({ type: 'left', unitId: unit.id });
-      else this.events.push({ type: 'died', unitId: unit.id, faction: unit.faction, x: unit.x, y: unit.y });
+      else this.events.push({ type: 'died', unitId: unit.id, faction: unit.faction, x: unit.x, y: unit.y, kind: unit.kind });
       this.units.splice(i, 1);
     }
     const fallen: FactionId[] = [];
