@@ -122,4 +122,113 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     expect(Number.isFinite(state!.perf.avgFrameMs)).toBe(true);
     expect(errors).toEqual([]);
   });
+
+  test('opens floating categorized radial build menu, previews locked eras, and dismisses cleanly on outside click', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=moldova&peace=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Moldova');
+
+    const idleBtn = page.locator('#btn-idle');
+    await expect(idleBtn).toBeEnabled();
+    await idleBtn.click();
+
+    const buildBtn = page.locator('#actions button', { hasText: 'Construiește…' });
+    await expect(buildBtn).toBeVisible();
+
+    // Verify HUD layout: bottom-left minimap and bottom-right actions stay inside viewport without overlapping.
+    const minimapBox = await page.locator('#minimap').boundingBox();
+    const actionsBox = await page.locator('#actions').boundingBox();
+    expect(minimapBox).not.toBeNull();
+    expect(actionsBox).not.toBeNull();
+    expect(minimapBox!.x).toBeGreaterThanOrEqual(0);
+    expect(minimapBox!.y).toBeGreaterThan(400);
+    expect(actionsBox!.x).toBeGreaterThan(minimapBox!.x + minimapBox!.width);
+    expect(actionsBox!.x + actionsBox!.width).toBeLessThanOrEqual(1280);
+    expect(actionsBox!.y + actionsBox!.height).toBeLessThanOrEqual(720);
+
+    // Step 1: Open via Construiește… button and verify visible categories & bounds.
+    await buildBtn.click();
+    const radialMenu = page.locator('#radial-menu');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+
+    const catEcon = radialMenu.locator('[data-radial-cat="economie"]');
+    const catMil = radialMenu.locator('[data-radial-cat="militar"]');
+    const catDef = radialMenu.locator('[data-radial-cat="aparare"]');
+    await expect(catEcon).toBeVisible();
+    await expect(catMil).toBeVisible();
+    await expect(catDef).toBeVisible();
+    await expect(radialMenu.locator('[data-radial-cat="cultura"]')).toHaveCount(0);
+
+    const step1Nodes = radialMenu.locator('.radial-node');
+    const step1Count = await step1Nodes.count();
+    expect(step1Count).toBe(3);
+    for (let i = 0; i < step1Count; i++) {
+      const nodeBox = await step1Nodes.nth(i).boundingBox();
+      expect(nodeBox).not.toBeNull();
+      expect(nodeBox!.x).toBeGreaterThanOrEqual(0);
+      expect(nodeBox!.y).toBeGreaterThanOrEqual(0);
+      expect(nodeBox!.x + nodeBox!.width).toBeLessThanOrEqual(1280);
+      expect(nodeBox!.y + nodeBox!.height).toBeLessThanOrEqual(720);
+    }
+
+    // Step 2: Drill into Economie, verify unlocked, locked future-era, and hidden faction-only buildings.
+    await catEcon.click();
+    const livadaBtn = radialMenu.locator('[data-radial-build="livada"][data-locked="false"]');
+    const gaterBtn = radialMenu.locator('[data-radial-build="gater"][data-locked="true"]');
+    await expect(livadaBtn).toBeVisible();
+    await expect(gaterBtn).toBeVisible();
+    await expect(gaterBtn).toBeDisabled();
+    await expect(radialMenu.locator('[data-radial-build="cherhana"]')).toHaveCount(0);
+
+    const step2Nodes = radialMenu.locator('.radial-node');
+    const step2Count = await step2Nodes.count();
+    expect(step2Count).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < step2Count; i++) {
+      const nodeBox = await step2Nodes.nth(i).boundingBox();
+      expect(nodeBox).not.toBeNull();
+      expect(nodeBox!.x).toBeGreaterThanOrEqual(0);
+      expect(nodeBox!.y).toBeGreaterThanOrEqual(0);
+      expect(nodeBox!.x + nodeBox!.width).toBeLessThanOrEqual(1280);
+      expect(nodeBox!.y + nodeBox!.height).toBeLessThanOrEqual(720);
+    }
+
+    // Escape steps back to Step 1, then second Escape closes the wheel.
+    await page.keyboard.press('Escape');
+    await expect(catEcon).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(radialMenu).toHaveClass(/hidden/);
+
+    // KeyC opens radial; clicking outside dismisses without issuing a move/gather order.
+    await page.keyboard.press('KeyC');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+    await expect(catEcon).toBeVisible();
+
+    const idleBefore = await idleBtn.textContent();
+    expect(idleBefore).toMatch(/Liberi:\s*[1-9]/);
+    await page.mouse.click(640, 120);
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await page.waitForTimeout(250);
+    await expect(idleBtn).toHaveText(idleBefore!);
+
+    // KeyC -> Economie -> Casă enters placement mode cleanly.
+    await page.keyboard.press('KeyC');
+    await expect(catEcon).toBeVisible();
+    await catEcon.click();
+    const casaBtn = radialMenu.locator('[data-radial-build="casa"]');
+    await expect(casaBtn).toBeVisible();
+    await casaBtn.click();
+
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await expect(page.locator('#actions')).toContainText('Construiește aici');
+    expect(errors).toEqual([]);
+  });
 });
