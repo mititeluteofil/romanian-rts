@@ -338,6 +338,9 @@ export class GameSession {
           this.toggleBoxSelect();
         } else if (e.code === 'KeyC') {
           if (
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
             !e.repeat &&
             !this.paused &&
             !this.lost &&
@@ -943,8 +946,11 @@ export class GameSession {
     } else {
       this.radialOpen = true;
       this.radialCategory = null;
-      this.attackMoveMode = false;
-      this.rallyMode = false;
+      if (this.attackMoveMode || this.rallyMode) {
+        this.attackMoveMode = false;
+        this.rallyMode = false;
+        this.hud.hideToast();
+      }
     }
   }
 

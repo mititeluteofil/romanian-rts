@@ -565,8 +565,8 @@ body {
     background 130ms ease-out;
 }
 
-.radial-node:hover:not(:disabled),
-.radial-node:focus-visible {
+.radial-node:hover:not(:disabled):not([aria-disabled="true"]),
+.radial-node:focus-visible:not(:disabled):not([aria-disabled="true"]) {
   transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.08);
   border-color: var(--gold);
   background: rgba(34, 42, 26, 0.96);
@@ -575,6 +575,16 @@ body {
     0 8px 20px rgba(0, 0, 0, 0.58);
   z-index: 2;
   outline: none;
+}
+
+.radial-node[aria-disabled="true"]:focus-visible {
+  outline: 2px solid rgba(242, 194, 48, 0.72);
+  outline-offset: 2px;
+  z-index: 2;
+}
+
+.radial-node[aria-disabled="true"] {
+  cursor: default;
 }
 
 .radial-node.locked {
@@ -680,7 +690,7 @@ body {
   position: absolute;
   left: 0;
   bottom: calc(var(--ring-r, 76px) + 46px);
-  transform: translateX(-50%);
+  transform: translateX(calc(-50% + var(--tooltip-dx, 0px)));
   width: max-content;
   max-width: min(84vw, 380px);
   padding: 7px 12px;
@@ -697,6 +707,11 @@ body {
   white-space: normal;
   pointer-events: none;
   z-index: 5;
+}
+
+.radial-tooltip.below {
+  bottom: auto;
+  top: calc(var(--ring-r, 76px) + 46px);
 }
 
 .radial-tooltip.hidden {

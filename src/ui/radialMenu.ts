@@ -48,6 +48,9 @@ const DEFAULT_BOTTOM_SAFE = 96;
 const MIN_RING_RADIUS = 76;
 const EDGE_PADDING = 16;
 const OFF_SCREEN_MARGIN = 40;
+const TOOLTIP_EDGE_MARGIN = 12;
+const TOOLTIP_TOP_RESERVE = 96;
+const TOOLTIP_BELOW_THRESHOLD = 8;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function clamp(value: number, min: number, max: number): number {
@@ -181,8 +184,9 @@ export class RadialBuildMenu {
   private stateKey = '';
   private open = false;
   private lastAnchor: { x: number; y: number } | null = null;
-  private lastViewportWidth = 1280;
-  private lastViewportHeight = 720;
+  private lastViewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+  private lastViewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 720;
+  private lastLayout: RadialLayoutResult | null = null;
   private lastTransformKey = '';
   private lastNodeLayoutKey = '';
 
@@ -232,7 +236,7 @@ export class RadialBuildMenu {
           return;
         }
         event.stopPropagation();
-        if (button.disabled) return;
+        if (button.disabled || button.getAttribute('aria-disabled') === 'true') return;
 
         const cat = button.dataset.radialCat as BuildingCategory | undefined;
         if (cat) {
@@ -343,12 +347,42 @@ export class RadialBuildMenu {
         ? `Deblocat în ${item.eraLabel}`
         : 'Blocat'
       : item.costLabel;
-    this.tooltipEl.textContent = `${item.name} · ${detail} — ${item.description}`;
+    const nextText = `${item.name} · ${detail} — ${item.description}`;
+    if (this.tooltipEl.textContent !== nextText) {
+      this.tooltipEl.textContent = nextText;
+    }
     this.tooltipEl.classList.remove('hidden');
+    this.updateTooltipPosition();
+  }
+
+  private updateTooltipPosition(): void {
+    if (this.tooltipEl.classList.contains('hidden')) return;
+    const layout =
+      this.lastLayout ??
+      computeRadialLayout({
+        anchor: this.lastAnchor,
+        itemCount: this.nodeEls.length,
+        viewportWidth: this.lastViewportWidth,
+        viewportHeight: this.lastViewportHeight,
+      });
+    const vw = this.lastViewportWidth;
+    const rawWidth = this.tooltipEl.offsetWidth;
+    const tooltipWidth = rawWidth > 0 ? rawWidth : Math.min(vw * 0.84, 380);
+    const halfWidth = tooltipWidth / 2;
+    const minCenter = TOOLTIP_EDGE_MARGIN + halfWidth;
+    const maxCenter = vw - TOOLTIP_EDGE_MARGIN - halfWidth;
+    const clampedCenter = minCenter > maxCenter ? vw / 2 : clamp(layout.cx, minCenter, maxCenter);
+    const tooltipDx = clampedCenter - layout.cx;
+    const placeBelow = layout.cy - layout.ringRadius - TOOLTIP_TOP_RESERVE < TOOLTIP_BELOW_THRESHOLD;
+
+    this.tooltipEl.style.setProperty('--tooltip-dx', `${tooltipDx.toFixed(1)}px`);
+    this.tooltipEl.classList.toggle('below', placeBelow);
   }
 
   private hideTooltip(): void {
     this.tooltipEl.classList.add('hidden');
+    this.tooltipEl.classList.remove('below');
+    this.tooltipEl.style.removeProperty('--tooltip-dx');
     this.tooltipEl.textContent = '';
   }
 
@@ -364,6 +398,7 @@ export class RadialBuildMenu {
     if (!state.open) {
       this.nodeEls = [];
       this.itemByKind.clear();
+      this.lastLayout = null;
       this.lastNodeLayoutKey = '';
       this.hideTooltip();
       this.anchorEl.replaceChildren(this.ringEl, this.tooltipEl);
@@ -416,7 +451,9 @@ export class RadialBuildMenu {
 
         btn.dataset.radialBuild = item.kind;
         btn.dataset.locked = item.locked ? 'true' : 'false';
-        btn.disabled = item.locked || !item.enabled;
+        if (item.locked || !item.enabled) {
+          btn.setAttribute('aria-disabled', 'true');
+        }
         btn.setAttribute('aria-label', item.name);
 
         if (item.thumbnailUrl) {
@@ -433,7 +470,7 @@ export class RadialBuildMenu {
 
         const cost = document.createElement('span');
         cost.className = 'radial-cost';
-        cost.textContent = item.locked ? (item.eraLabel ?? '') : item.costLabel;
+        cost.textContent = item.costLabel;
 
         btn.append(label, cost);
         nextNodes.push(btn);
@@ -465,6 +502,7 @@ export class RadialBuildMenu {
       viewportWidth: this.lastViewportWidth,
       viewportHeight: this.lastViewportHeight,
     });
+    this.lastLayout = layout;
 
     const transformKey = `${layout.cx.toFixed(1)},${layout.cy.toFixed(1)},${layout.ringRadius}`;
     if (transformKey !== this.lastTransformKey) {
@@ -483,6 +521,10 @@ export class RadialBuildMenu {
         nodeEl.style.setProperty('--dy', `${offset.dy}px`);
       }
     }
+
+    if (!this.tooltipEl.classList.contains('hidden')) {
+      this.updateTooltipPosition();
+    }
   }
 
   isOpen(): boolean {
@@ -494,6 +536,7 @@ export class RadialBuildMenu {
     this.nodeEls = [];
     this.itemByKind.clear();
     this.open = false;
+    this.lastLayout = null;
     this.stateKey = '';
     this.root.replaceChildren();
     this.root.classList.add('hidden');

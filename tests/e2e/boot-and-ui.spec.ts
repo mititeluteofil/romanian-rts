@@ -187,7 +187,51 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(livadaBtn).toBeVisible();
     await expect(gaterBtn).toBeVisible();
     await expect(gaterBtn).toBeDisabled();
+    await expect(gaterBtn.locator('.radial-cost')).toHaveText('Ep.2');
     await expect(radialMenu.locator('[data-radial-build="cherhana"]')).toHaveCount(0);
+
+    // Locked building reveals tooltip on both hover and keyboard focus, staying inside viewport.
+    const tooltip = radialMenu.locator('.radial-tooltip');
+    await gaterBtn.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('România Mare');
+    const tooltipBox = await tooltip.boundingBox();
+    expect(tooltipBox).not.toBeNull();
+    expect(tooltipBox!.x).toBeGreaterThanOrEqual(0);
+    expect(tooltipBox!.y).toBeGreaterThanOrEqual(0);
+    expect(tooltipBox!.x + tooltipBox!.width).toBeLessThanOrEqual(1280);
+    expect(tooltipBox!.y + tooltipBox!.height).toBeLessThanOrEqual(720);
+
+    await gaterBtn.focus();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('România Mare');
+
+    // Clicking an aria-disabled locked building neither closes the radial nor enters placement mode.
+    await gaterBtn.dispatchEvent('click');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+    await expect(page.locator('#actions')).not.toContainText('Construiește aici');
+
+    // At least one visible building thumbnail is a loaded PNG data URL.
+    await expect
+      .poll(async () =>
+        radialMenu.locator('img.radial-thumb').evaluateAll((imgs) =>
+          imgs.filter((node) => {
+            const img = node as HTMLImageElement;
+            const style = window.getComputedStyle(img);
+            const rect = img.getBoundingClientRect();
+            return (
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              rect.width > 0 &&
+              rect.height > 0 &&
+              (img.getAttribute('src') ?? '').startsWith('data:image/png') &&
+              img.complete &&
+              img.naturalWidth > 0
+            );
+          }).length,
+        ),
+      )
+      .toBeGreaterThan(0);
 
     const step2Nodes = radialMenu.locator('.radial-node');
     const step2Count = await step2Nodes.count();
@@ -201,10 +245,38 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       expect(nodeBox!.y + nodeBox!.height).toBeLessThanOrEqual(720);
     }
 
+    // Pan radial anchor to the left viewport edge and verify tooltip stays clamped inside [0, 1280] x [0, 720].
+    const initialRingBox = await radialMenu.locator('.radial-ring').boundingBox();
+    expect(initialRingBox).not.toBeNull();
+    const initialCenterX = initialRingBox!.x + initialRingBox!.width / 2;
+    const panDragStartX = 1180;
+    const panLeftDelta = Math.min(panDragStartX - 200, Math.max(0, initialCenterX - 60));
+    if (panLeftDelta >= 20) {
+      await page.mouse.move(panDragStartX, 300);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(panDragStartX - panLeftDelta, 300, { steps: 10 });
+      await page.mouse.up({ button: 'right' });
+      const movedRingBox = await radialMenu.locator('.radial-ring').boundingBox();
+      expect(movedRingBox).not.toBeNull();
+      expect(movedRingBox!.x).toBeLessThan(initialRingBox!.x);
+    }
+    await gaterBtn.hover();
+    await expect(tooltip).toBeVisible();
+    const edgeTooltipBox = await tooltip.boundingBox();
+    expect(edgeTooltipBox).not.toBeNull();
+    expect(edgeTooltipBox!.x).toBeGreaterThanOrEqual(0);
+    expect(edgeTooltipBox!.y).toBeGreaterThanOrEqual(0);
+    expect(edgeTooltipBox!.x + edgeTooltipBox!.width).toBeLessThanOrEqual(1280);
+    expect(edgeTooltipBox!.y + edgeTooltipBox!.height).toBeLessThanOrEqual(720);
+
     // Escape steps back to Step 1, then second Escape closes the wheel.
     await page.keyboard.press('Escape');
     await expect(catEcon).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(radialMenu).toHaveClass(/hidden/);
+
+    // Ctrl+C must not hijack clipboard shortcut to open radial.
+    await page.keyboard.press('Control+KeyC');
     await expect(radialMenu).toHaveClass(/hidden/);
 
     // KeyC opens radial; clicking outside dismisses without issuing a move/gather order.
@@ -214,7 +286,11 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
 
     const idleBefore = await idleBtn.textContent();
     expect(idleBefore).toMatch(/Liberi:\s*[1-9]/);
-    await page.mouse.click(640, 120);
+    const ringBox = await radialMenu.locator('.radial-ring').boundingBox();
+    expect(ringBox).not.toBeNull();
+    const outsideX = ringBox!.x > 160 ? ringBox!.x - 60 : ringBox!.x + ringBox!.width + 60;
+    const outsideY = Math.max(200, Math.min(520, ringBox!.y + ringBox!.height / 2));
+    await page.mouse.click(outsideX, outsideY);
     await expect(radialMenu).toHaveClass(/hidden/);
     await page.waitForTimeout(250);
     await expect(idleBtn).toHaveText(idleBefore!);
