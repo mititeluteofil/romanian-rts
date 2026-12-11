@@ -19,7 +19,10 @@
     <div id="game"></div>
     <div id="hud">
       <div id="topbar">
-        <span id="hud-title"></span>
+        <div id="hud-identity">
+          <span id="hud-faction-dot" aria-hidden="true"></span>
+          <span id="hud-title"></span>
+        </div>
         <div id="hud-right">
           <span id="hud-stock"></span>
           <div id="hud-controls">
@@ -34,6 +37,7 @@
         </div>
       </div>
       <div id="info">
+        <div id="hud-region"></div>
         <div id="hud-objective"></div>
         <div id="hud-selection"></div>
       </div>
@@ -47,6 +51,7 @@
         </div>
       </div>
       <div id="bubbles"></div>
+      <div id="radial-menu" class="hidden" role="menu" aria-label="Meniu construcții"></div>
       <div id="pause-banner" class="hidden">
         <span>PAUZĂ</span>
         <div id="pause-actions">
