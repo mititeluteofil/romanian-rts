@@ -1,4 +1,6 @@
+import type { BuildingCategory, BuildingKind } from '../data/buildings';
 import { armTwoTap } from './confirm';
+import { RadialBuildMenu, type RadialMenuState } from './radialMenu';
 
 const BUBBLE_MS = 2200;
 
@@ -25,6 +27,10 @@ export interface HaraciPrompt {
 
 export interface HudCallbacks {
   readonly onAction: (id: string) => void;
+  readonly onRadialCategory: (cat: BuildingCategory) => void;
+  readonly onRadialBuild: (kind: BuildingKind) => void;
+  readonly onRadialBack: () => void;
+  readonly onRadialClose: () => void;
   readonly onHaraci: (pay: boolean) => void;
   readonly onBoxSelect: () => void;
   readonly onIdlePeasant: () => void;
@@ -49,8 +55,10 @@ function byId<T extends HTMLElement>(id: string): T {
  */
 export class Hud {
   readonly minimapCanvas = byId<HTMLCanvasElement>('minimap');
+  private readonly factionDot = byId<HTMLSpanElement>('hud-faction-dot');
   private readonly title = byId<HTMLSpanElement>('hud-title');
   private readonly stock = byId<HTMLSpanElement>('hud-stock');
+  private readonly region = byId<HTMLDivElement>('hud-region');
   private readonly objective = byId<HTMLDivElement>('hud-objective');
   private readonly selection = byId<HTMLDivElement>('hud-selection');
   private readonly toastEl = byId<HTMLDivElement>('toast');
@@ -72,6 +80,7 @@ export class Hud {
   private readonly haraciTimer = byId<HTMLDivElement>('haraci-timer');
   private readonly haraciYesBtn = byId<HTMLButtonElement>('btn-haraci-yes');
   private readonly haraciNoBtn = byId<HTMLButtonElement>('btn-haraci-no');
+  private readonly radial: RadialBuildMenu;
   private readonly bubbles = new Map<string, Bubble>();
   private readonly ac = new AbortController();
   private actionsKey = '';
@@ -79,6 +88,12 @@ export class Hud {
 
   constructor(callbacks: HudCallbacks) {
     const signal = this.ac.signal;
+    this.radial = new RadialBuildMenu(byId('radial-menu'), {
+      onSelectCategory: (cat) => callbacks.onRadialCategory(cat),
+      onSelectBuilding: (kind) => callbacks.onRadialBuild(kind),
+      onBack: () => callbacks.onRadialBack(),
+      onClose: () => callbacks.onRadialClose(),
+    });
     this.actions.addEventListener(
       'click',
       (event) => {
@@ -104,6 +119,7 @@ export class Hud {
 
   destroy(): void {
     this.ac.abort();
+    this.radial.destroy();
     for (const b of this.bubbles.values()) b.el.remove();
     this.bubbles.clear();
     this.actions.replaceChildren();
@@ -117,12 +133,20 @@ export class Hud {
     if (el.textContent !== text) el.textContent = text;
   }
 
+  setFactionColor(hex: number): void {
+    this.factionDot.style.setProperty('--faction-color', `#${hex.toString(16).padStart(6, '0')}`);
+  }
+
   setTitle(text: string): void {
     Hud.set(this.title, text);
   }
 
   setStock(text: string): void {
     Hud.set(this.stock, text);
+  }
+
+  setRegion(text: string): void {
+    Hud.set(this.region, text);
   }
 
   setObjective(text: string): void {
@@ -232,8 +256,28 @@ export class Hud {
     bubble.expiresAt = now + BUBBLE_MS;
   }
 
+  setRadial(state: RadialMenuState): void {
+    this.radial.setState(state);
+  }
+
+  isRadialOpen(): boolean {
+    return this.radial.isOpen();
+  }
+
+  containsRadialTarget(target: EventTarget | null): boolean {
+    return this.radial.contains(target);
+  }
+
+  focusRadial(direction: 1 | -1 = 1): boolean {
+    return this.radial.focusNext(direction);
+  }
+
   /** Reposition bubbles (clamped inside viewport margins), expire old ones and the toast. */
-  update(now: number, screenPosition: (key: string) => { x: number; y: number } | undefined): void {
+  update(
+    now: number,
+    screenPosition: (key: string) => { x: number; y: number } | undefined,
+    radialAnchor?: { x: number; y: number } | null,
+  ): void {
     if (now > this.toastUntil) this.hideToast();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -248,6 +292,9 @@ export class Hud {
       const clampedX = Math.max(halfW + 8, Math.min(vw - halfW - 8, pos.x));
       const clampedY = Math.max(48, Math.min(vh - 16, pos.y));
       bubble.el.style.transform = `translate(calc(${clampedX.toFixed(1)}px - 50%), calc(${clampedY.toFixed(1)}px - 100% - 10px))`;
+    }
+    if (this.radial.isOpen()) {
+      this.radial.setAnchor(radialAnchor ?? null, vw, vh);
     }
   }
 }

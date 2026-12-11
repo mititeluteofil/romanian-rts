@@ -7,3 +7,4 @@ dist/
 worker-dist/
 test-results/
 playwright-report/
+.superpowers/
