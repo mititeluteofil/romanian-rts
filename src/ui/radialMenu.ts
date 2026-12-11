@@ -479,8 +479,6 @@ export class RadialBuildMenu {
       for (let i = 0; i < this.nodeEls.length; i++) {
         const nodeEl = this.nodeEls[i]!;
         const offset = layout.nodes[i]!;
-        nodeEl.style.left = `${offset.dx}px`;
-        nodeEl.style.top = `${offset.dy}px`;
         nodeEl.style.setProperty('--dx', `${offset.dx}px`);
         nodeEl.style.setProperty('--dy', `${offset.dy}px`);
       }
