@@ -47,10 +47,10 @@ const DEFAULT_TOP_SAFE = 96;
 const DEFAULT_BOTTOM_SAFE = 96;
 const MIN_RING_RADIUS = 76;
 const EDGE_PADDING = 16;
-const OFF_SCREEN_MARGIN = 40;
+export const OFF_SCREEN_MARGIN = 40;
 const TOOLTIP_EDGE_MARGIN = 12;
-const TOOLTIP_TOP_RESERVE = 96;
-const TOOLTIP_BELOW_THRESHOLD = 8;
+const TOOLTIP_RING_GAP = 46;
+const TOOLTIP_FALLBACK_HEIGHT = 56;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function clamp(value: number, min: number, max: number): number {
@@ -156,6 +156,14 @@ function createCategoryIcon(category: BuildingCategory): SVGSVGElement {
   return svg;
 }
 
+function serializeStructure(state: RadialMenuState): string {
+  if (!state.open) return 'closed';
+  if (state.activeCategory === null) {
+    return `step1|${state.categories.map((c) => c.id).join(',')}`;
+  }
+  return `step2|${state.activeCategory}|${state.items.map((item) => item.kind).join(',')}`;
+}
+
 function serializeState(state: RadialMenuState): string {
   if (!state.open) return 'closed';
   const cats = state.categories.map((c) => `${c.id}:${c.label}`).join(',');
@@ -180,14 +188,19 @@ export class RadialBuildMenu {
   private readonly ac = new AbortController();
 
   private nodeEls: HTMLButtonElement[] = [];
+  private centerEl: HTMLButtonElement | null = null;
+  private nodeByKind = new Map<BuildingKind, HTMLButtonElement>();
   private itemByKind = new Map<BuildingKind, RadialBuildingItem>();
+  private activeTooltipKind: BuildingKind | null = null;
   private stateKey = '';
+  private structureKey = '';
   private open = false;
   private lastAnchor: { x: number; y: number } | null = null;
   private lastViewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
   private lastViewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 720;
   private lastLayout: RadialLayoutResult | null = null;
   private lastTransformKey = '';
+  private lastViewportKey = '';
   private lastNodeLayoutKey = '';
 
   constructor(root: HTMLElement, callbacks: RadialMenuCallbacks) {
@@ -218,7 +231,7 @@ export class RadialBuildMenu {
     this.anchorEl.addEventListener(
       'pointerdown',
       (event) => {
-        if (this.hitInteractiveElement(event.target, event.clientX, event.clientY)) {
+        if ((event.target as HTMLElement | null)?.closest('.radial-node, .radial-center')) {
           event.stopPropagation();
         }
       },
@@ -229,14 +242,14 @@ export class RadialBuildMenu {
       'click',
       (event) => {
         const button = (event.target as HTMLElement | null)?.closest('button');
-        if (!button) {
-          if (this.hitInteractiveElement(event.target, event.clientX, event.clientY)) {
-            event.stopPropagation();
+        if (!button) return;
+        event.stopPropagation();
+        if (button.disabled || button.getAttribute('aria-disabled') === 'true') {
+          if (button.dataset.radialBuild) {
+            this.updateTooltipForButton(button);
           }
           return;
         }
-        event.stopPropagation();
-        if (button.disabled || button.getAttribute('aria-disabled') === 'true') return;
 
         const cat = button.dataset.radialCat as BuildingCategory | undefined;
         if (cat) {
@@ -261,9 +274,45 @@ export class RadialBuildMenu {
     );
 
     this.anchorEl.addEventListener(
+      'keydown',
+      (event) => {
+        if (!this.open) return;
+        if (event.code === 'ArrowRight' || event.code === 'ArrowDown') {
+          event.preventDefault();
+          event.stopPropagation();
+          this.focusNext(1);
+        } else if (event.code === 'ArrowLeft' || event.code === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          this.focusNext(-1);
+        } else if (event.code === 'Home') {
+          const buttons = this.focusableButtons();
+          if (buttons.length > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            buttons[0]!.focus();
+          }
+        } else if (event.code === 'End') {
+          const buttons = this.focusableButtons();
+          if (buttons.length > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            buttons[buttons.length - 1]!.focus();
+          }
+        } else if (event.code === 'Tab') {
+          event.preventDefault();
+          event.stopPropagation();
+          this.focusNext(event.shiftKey ? -1 : 1);
+        }
+      },
+      { signal },
+    );
+
+    this.anchorEl.addEventListener(
       'pointermove',
       (event) => {
-        const buildBtn = this.findBuildButtonAt(event.target, event.clientX, event.clientY);
+        const buildBtn =
+          (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-radial-build]') ?? null;
         this.updateTooltipForButton(buildBtn);
       },
       { signal },
@@ -280,10 +329,9 @@ export class RadialBuildMenu {
     this.anchorEl.addEventListener(
       'focusin',
       (event) => {
-        const buildBtn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>(
-          '[data-radial-build]',
-        );
-        this.updateTooltipForButton(buildBtn ?? null);
+        const buildBtn =
+          (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-radial-build]') ?? null;
+        this.updateTooltipForButton(buildBtn);
       },
       { signal },
     );
@@ -291,44 +339,36 @@ export class RadialBuildMenu {
     this.anchorEl.addEventListener(
       'focusout',
       (event) => {
-        const next = (event.relatedTarget as HTMLElement | null)?.closest<HTMLButtonElement>(
-          '[data-radial-build]',
-        );
-        this.updateTooltipForButton(next ?? null);
+        const next =
+          (event.relatedTarget as HTMLElement | null)?.closest<HTMLButtonElement>('[data-radial-build]') ?? null;
+        this.updateTooltipForButton(next);
       },
       { signal },
     );
   }
 
-  private hitInteractiveElement(target: EventTarget | null, clientX: number, clientY: number): boolean {
-    const direct = (target as HTMLElement | null)?.closest('.radial-node, .radial-center');
-    if (direct) return true;
-    return this.findBuildButtonAt(target, clientX, clientY) !== null;
+  private focusableButtons(): HTMLButtonElement[] {
+    return this.centerEl ? [...this.nodeEls, this.centerEl] : [...this.nodeEls];
   }
 
-  private findBuildButtonAt(
-    target: EventTarget | null,
-    clientX: number,
-    clientY: number,
-  ): HTMLButtonElement | null {
-    const direct = (target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-radial-build]');
-    if (direct) return direct;
+  contains(target: EventTarget | null): boolean {
+    return target instanceof Node && this.root.contains(target);
+  }
 
-    for (const btn of this.nodeEls) {
-      if (!btn.dataset.radialBuild) continue;
-      const rect = btn.getBoundingClientRect();
-      if (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom
-      ) {
-        return btn;
-      }
-    }
-    return null;
+  focusNext(direction: 1 | -1 = 1): boolean {
+    if (!this.open) return false;
+    const buttons = this.focusableButtons();
+    if (buttons.length === 0) return false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const idx = buttons.indexOf(active as HTMLButtonElement);
+    const nextIdx =
+      idx === -1
+        ? direction > 0
+          ? 0
+          : buttons.length - 1
+        : (idx + direction + buttons.length) % buttons.length;
+    buttons[nextIdx]!.focus();
+    return true;
   }
 
   private updateTooltipForButton(button: HTMLButtonElement | null): void {
@@ -337,22 +377,31 @@ export class RadialBuildMenu {
       this.hideTooltip();
       return;
     }
+    this.updateTooltipForKind(kind);
+  }
+
+  private updateTooltipForKind(kind: BuildingKind): void {
     const item = this.itemByKind.get(kind);
     if (!item) {
       this.hideTooltip();
       return;
     }
+    this.activeTooltipKind = kind;
     const detail = item.locked
       ? item.eraLabel
         ? `Deblocat în ${item.eraLabel}`
         : 'Blocat'
       : item.costLabel;
     const nextText = `${item.name} · ${detail} — ${item.description}`;
-    if (this.tooltipEl.textContent !== nextText) {
+    const wasHidden = this.tooltipEl.classList.contains('hidden');
+    const textChanged = this.tooltipEl.textContent !== nextText;
+    if (textChanged) {
       this.tooltipEl.textContent = nextText;
     }
     this.tooltipEl.classList.remove('hidden');
-    this.updateTooltipPosition();
+    if (wasHidden || textChanged) {
+      this.updateTooltipPosition();
+    }
   }
 
   private updateTooltipPosition(): void {
@@ -366,24 +415,74 @@ export class RadialBuildMenu {
         viewportHeight: this.lastViewportHeight,
       });
     const vw = this.lastViewportWidth;
+    const vh = this.lastViewportHeight;
     const rawWidth = this.tooltipEl.offsetWidth;
     const tooltipWidth = rawWidth > 0 ? rawWidth : Math.min(vw * 0.84, 380);
+    const rawHeight = this.tooltipEl.offsetHeight;
+    const tooltipHeight = rawHeight > 0 ? rawHeight : TOOLTIP_FALLBACK_HEIGHT;
     const halfWidth = tooltipWidth / 2;
     const minCenter = TOOLTIP_EDGE_MARGIN + halfWidth;
     const maxCenter = vw - TOOLTIP_EDGE_MARGIN - halfWidth;
     const clampedCenter = minCenter > maxCenter ? vw / 2 : clamp(layout.cx, minCenter, maxCenter);
     const tooltipDx = clampedCenter - layout.cx;
-    const placeBelow = layout.cy - layout.ringRadius - TOOLTIP_TOP_RESERVE < TOOLTIP_BELOW_THRESHOLD;
+
+    const topEdge = layout.cy - layout.ringRadius - TOOLTIP_RING_GAP - tooltipHeight;
+    const bottomEdge = layout.cy + layout.ringRadius + TOOLTIP_RING_GAP + tooltipHeight;
+    const spaceAbove = layout.cy - layout.ringRadius - TOOLTIP_RING_GAP;
+    const spaceBelow = vh - (layout.cy + layout.ringRadius + TOOLTIP_RING_GAP);
+    const placeBelow =
+      topEdge < TOOLTIP_EDGE_MARGIN &&
+      (bottomEdge <= vh - TOOLTIP_EDGE_MARGIN || spaceBelow > spaceAbove);
 
     this.tooltipEl.style.setProperty('--tooltip-dx', `${tooltipDx.toFixed(1)}px`);
     this.tooltipEl.classList.toggle('below', placeBelow);
   }
 
   private hideTooltip(): void {
+    this.activeTooltipKind = null;
     this.tooltipEl.classList.add('hidden');
     this.tooltipEl.classList.remove('below');
     this.tooltipEl.style.removeProperty('--tooltip-dx');
     this.tooltipEl.textContent = '';
+  }
+
+  private patchBuildingButton(btn: HTMLButtonElement, item: RadialBuildingItem): void {
+    btn.classList.toggle('locked', item.locked);
+    btn.classList.toggle('unaffordable', !item.locked && !item.enabled);
+    btn.dataset.locked = item.locked ? 'true' : 'false';
+    if (item.locked || !item.enabled) {
+      btn.setAttribute('aria-disabled', 'true');
+    } else {
+      btn.removeAttribute('aria-disabled');
+    }
+    btn.setAttribute('aria-label', item.name);
+
+    const existingThumb = btn.querySelector<HTMLImageElement>('.radial-thumb');
+    if (item.thumbnailUrl) {
+      if (existingThumb) {
+        if (existingThumb.getAttribute('src') !== item.thumbnailUrl) {
+          existingThumb.src = item.thumbnailUrl;
+        }
+      } else {
+        const thumb = document.createElement('img');
+        thumb.className = 'radial-thumb';
+        thumb.src = item.thumbnailUrl;
+        thumb.alt = '';
+        btn.prepend(thumb);
+      }
+    } else if (existingThumb) {
+      existingThumb.remove();
+    }
+
+    const labelEl = btn.querySelector<HTMLSpanElement>('.radial-label');
+    if (labelEl && labelEl.textContent !== item.name) {
+      labelEl.textContent = item.name;
+    }
+
+    const costEl = btn.querySelector<HTMLSpanElement>('.radial-cost');
+    if (costEl && costEl.textContent !== item.costLabel) {
+      costEl.textContent = item.costLabel;
+    }
   }
 
   setState(state: RadialMenuState): void {
@@ -397,7 +496,10 @@ export class RadialBuildMenu {
 
     if (!state.open) {
       this.nodeEls = [];
+      this.centerEl = null;
+      this.nodeByKind.clear();
       this.itemByKind.clear();
+      this.structureKey = 'closed';
       this.lastLayout = null;
       this.lastNodeLayoutKey = '';
       this.hideTooltip();
@@ -405,8 +507,41 @@ export class RadialBuildMenu {
       return;
     }
 
+    const nextStructKey = serializeStructure(state);
+    if (nextStructKey === this.structureKey) {
+      if (state.activeCategory === null) {
+        for (let i = 0; i < state.categories.length; i++) {
+          const cat = state.categories[i]!;
+          const btn = this.nodeEls[i];
+          if (!btn) continue;
+          btn.setAttribute('aria-label', cat.label);
+          const labelEl = btn.querySelector<HTMLSpanElement>('.radial-label');
+          if (labelEl && labelEl.textContent !== cat.label) {
+            labelEl.textContent = cat.label;
+          }
+        }
+      } else {
+        for (const item of state.items) {
+          this.itemByKind.set(item.kind, item);
+          const btn = this.nodeByKind.get(item.kind);
+          if (btn) this.patchBuildingButton(btn, item);
+        }
+        if (this.activeTooltipKind !== null) {
+          this.updateTooltipForKind(this.activeTooltipKind);
+        }
+      }
+      return;
+    }
+
+    const hadFocus =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Node &&
+      this.anchorEl.contains(document.activeElement);
+
+    this.structureKey = nextStructKey;
     this.hideTooltip();
     this.itemByKind.clear();
+    this.nodeByKind.clear();
 
     const nextNodes: HTMLButtonElement[] = [];
     const centerBtn = document.createElement('button');
@@ -443,26 +578,7 @@ export class RadialBuildMenu {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'radial-node';
-        if (item.locked) {
-          btn.classList.add('locked');
-        } else if (!item.enabled) {
-          btn.classList.add('unaffordable');
-        }
-
         btn.dataset.radialBuild = item.kind;
-        btn.dataset.locked = item.locked ? 'true' : 'false';
-        if (item.locked || !item.enabled) {
-          btn.setAttribute('aria-disabled', 'true');
-        }
-        btn.setAttribute('aria-label', item.name);
-
-        if (item.thumbnailUrl) {
-          const thumb = document.createElement('img');
-          thumb.className = 'radial-thumb';
-          thumb.src = item.thumbnailUrl;
-          thumb.alt = '';
-          btn.appendChild(thumb);
-        }
 
         const label = document.createElement('span');
         label.className = 'radial-label';
@@ -473,14 +589,21 @@ export class RadialBuildMenu {
         cost.textContent = item.costLabel;
 
         btn.append(label, cost);
+        this.patchBuildingButton(btn, item);
+        this.nodeByKind.set(item.kind, btn);
         nextNodes.push(btn);
       }
     }
 
     this.nodeEls = nextNodes;
+    this.centerEl = centerBtn;
     this.lastNodeLayoutKey = '';
     this.anchorEl.replaceChildren(this.ringEl, ...nextNodes, centerBtn, this.tooltipEl);
     this.applyLayout();
+
+    if (hadFocus) {
+      (this.nodeEls[0] ?? this.centerEl)?.focus();
+    }
   }
 
   setAnchor(
@@ -505,10 +628,17 @@ export class RadialBuildMenu {
     this.lastLayout = layout;
 
     const transformKey = `${layout.cx.toFixed(1)},${layout.cy.toFixed(1)},${layout.ringRadius}`;
-    if (transformKey !== this.lastTransformKey) {
+    const transformChanged = transformKey !== this.lastTransformKey;
+    if (transformChanged) {
       this.lastTransformKey = transformKey;
       this.anchorEl.style.transform = `translate(${layout.cx}px, ${layout.cy}px)`;
       this.anchorEl.style.setProperty('--ring-r', `${layout.ringRadius}px`);
+    }
+
+    const viewportKey = `${this.lastViewportWidth}x${this.lastViewportHeight}`;
+    const viewportChanged = viewportKey !== this.lastViewportKey;
+    if (viewportChanged) {
+      this.lastViewportKey = viewportKey;
     }
 
     const nodeLayoutKey = `${layout.ringRadius}:${layout.nodes.length}`;
@@ -522,7 +652,7 @@ export class RadialBuildMenu {
       }
     }
 
-    if (!this.tooltipEl.classList.contains('hidden')) {
+    if ((transformChanged || viewportChanged) && !this.tooltipEl.classList.contains('hidden')) {
       this.updateTooltipPosition();
     }
   }
@@ -534,10 +664,16 @@ export class RadialBuildMenu {
   destroy(): void {
     this.ac.abort();
     this.nodeEls = [];
+    this.centerEl = null;
+    this.nodeByKind.clear();
     this.itemByKind.clear();
+    this.activeTooltipKind = null;
     this.open = false;
     this.lastLayout = null;
     this.stateKey = '';
+    this.structureKey = '';
+    this.lastTransformKey = '';
+    this.lastViewportKey = '';
     this.root.replaceChildren();
     this.root.classList.add('hidden');
     this.root.setAttribute('aria-hidden', 'true');

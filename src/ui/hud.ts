@@ -264,6 +264,14 @@ export class Hud {
     return this.radial.isOpen();
   }
 
+  containsRadialTarget(target: EventTarget | null): boolean {
+    return this.radial.contains(target);
+  }
+
+  focusRadial(direction: 1 | -1 = 1): boolean {
+    return this.radial.focusNext(direction);
+  }
+
   /** Reposition bubbles (clamped inside viewport margins), expire old ones and the toast. */
   update(
     now: number,

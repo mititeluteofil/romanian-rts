@@ -307,4 +307,137 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(page.locator('#actions')).toContainText('Construiește aici');
     expect(errors).toEqual([]);
   });
+
+  test('radial menu preserves DOM/focus on affordability updates, supports keyboard & touch tooltips, auto-closes on pause/deselect, and fits 360x640 mobile', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=moldova&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+
+    const idleBtn = page.locator('#btn-idle');
+    await expect(idleBtn).toBeEnabled();
+    await idleBtn.click();
+
+    // Open radial via keyboard and navigate Step 1 with Tab, ArrowRight, and Space (must not pause).
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+
+    await page.keyboard.press('Tab');
+    const firstFocused = await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.getAttribute('data-radial-cat'),
+    );
+    expect(firstFocused).toBe('economie');
+
+    await page.keyboard.press('ArrowRight');
+    const secondFocused = await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.getAttribute('data-radial-cat'),
+    );
+    expect(secondFocused).not.toBeNull();
+    expect(secondFocused).not.toBe(firstFocused);
+
+    // Move back to Economie and activate with Space — must enter Step 2 without pausing.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Space');
+    await expect(page.locator('#pause-banner')).toHaveClass(/hidden/);
+    const livadaBtn = radialMenu.locator('[data-radial-build="livada"]');
+    await expect(livadaBtn).toBeVisible();
+
+    // Verify in-place DOM patching across affordability flips keeps node identity, focus, and tooltip.
+    await livadaBtn.focus();
+    const tooltip = radialMenu.locator('.radial-tooltip');
+    await expect(tooltip).toBeVisible();
+
+    await page.evaluate(() => {
+      const btn = document.querySelector('#radial-menu [data-radial-build="livada"]');
+      (window as unknown as Record<string, unknown>).__trackedLivadaBtn = btn;
+      const api = (
+        window as unknown as { __unirea?: { world?: { stock?: Record<string, { lemn: number }> } } }
+      ).__unirea;
+      if (api?.world?.stock?.moldova) api.world.stock.moldova.lemn = 0;
+    });
+    await expect(livadaBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(tooltip).toBeVisible();
+
+    const survivedZeroWood = await page.evaluate(() => {
+      const tracked = (window as unknown as Record<string, unknown>).__trackedLivadaBtn;
+      const current = document.querySelector('#radial-menu [data-radial-build="livada"]');
+      return tracked === current && document.activeElement === current;
+    });
+    expect(survivedZeroWood).toBe(true);
+
+    await page.evaluate(() => {
+      const api = (
+        window as unknown as { __unirea?: { world?: { stock?: Record<string, { lemn: number }> } } }
+      ).__unirea;
+      if (api?.world?.stock?.moldova) api.world.stock.moldova.lemn = 200;
+    });
+    await expect(livadaBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(tooltip).toBeVisible();
+
+    const survivedAffordFlip = await page.evaluate(() => {
+      const tracked = (window as unknown as Record<string, unknown>).__trackedLivadaBtn;
+      const current = document.querySelector('#radial-menu [data-radial-build="livada"]');
+      return tracked === current && document.activeElement === current;
+    });
+    expect(survivedAffordFlip).toBe(true);
+
+    // Touch-style tap (no prior hover/focus) on locked Ep.2 building reveals tooltip while staying open.
+    await page.mouse.move(10, 10);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(tooltip).toHaveClass(/hidden/);
+    const gaterBtn = radialMenu.locator('[data-radial-build="gater"][data-locked="true"]');
+    await gaterBtn.dispatchEvent('click');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('România Mare');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+
+    // Auto-close on pause.
+    await page.locator('#btn-pause').click();
+    await expect(page.locator('#pause-banner')).toBeVisible();
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await page.locator('#btn-resume').click();
+    await expect(page.locator('#pause-banner')).toHaveClass(/hidden/);
+
+    // Auto-close on deselect.
+    await page.keyboard.press('KeyC');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+    await page.locator('#actions button', { hasText: 'Lasă-i în pace' }).click();
+    await expect(radialMenu).toHaveClass(/hidden/);
+
+    // Narrow mobile viewport (360x640): verify minimap/actions non-overlap and tooltip containment.
+    await page.setViewportSize({ width: 360, height: 640 });
+    await idleBtn.click();
+    await page.keyboard.press('KeyC');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+    await radialMenu.locator('[data-radial-cat="economie"]').click();
+    await gaterBtn.dispatchEvent('click');
+    await expect(tooltip).toBeVisible();
+
+    const mobileTooltipBox = await tooltip.boundingBox();
+    expect(mobileTooltipBox).not.toBeNull();
+    expect(mobileTooltipBox!.x).toBeGreaterThanOrEqual(0);
+    expect(mobileTooltipBox!.y).toBeGreaterThanOrEqual(0);
+    expect(mobileTooltipBox!.x + mobileTooltipBox!.width).toBeLessThanOrEqual(360);
+    expect(mobileTooltipBox!.y + mobileTooltipBox!.height).toBeLessThanOrEqual(640);
+
+    const mobileMinimapBox = await page.locator('#minimap').boundingBox();
+    const mobileActionsBox = await page.locator('#actions').boundingBox();
+    expect(mobileMinimapBox).not.toBeNull();
+    expect(mobileActionsBox).not.toBeNull();
+    const separatedHorizontally =
+      mobileMinimapBox!.x + mobileMinimapBox!.width <= mobileActionsBox!.x + 1;
+    const separatedVertically =
+      mobileMinimapBox!.y + mobileMinimapBox!.height <= mobileActionsBox!.y + 1;
+    expect(separatedHorizontally || separatedVertically).toBe(true);
+
+    expect(errors).toEqual([]);
+  });
 });

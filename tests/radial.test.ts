@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRadialLayout } from '../src/ui/radialMenu';
+import { computeRadialLayout, OFF_SCREEN_MARGIN } from '../src/ui/radialMenu';
 
 describe('computeRadialLayout', () => {
   it('falls back to viewport center when anchor is null or off-screen', () => {
@@ -95,5 +95,23 @@ describe('computeRadialLayout', () => {
       const b = layout.nodes[(i + 1) % layout.nodes.length]!;
       expect(Math.hypot(b.dx - a.dx, b.dy - a.dy)).toBeCloseTo(Math.SQRT2 * layout.ringRadius, 5);
     }
+  });
+
+  it('keeps anchors within OFF_SCREEN_MARGIN clamped to the nearest edge instead of snapping to center', () => {
+    const nearEdge = computeRadialLayout({
+      anchor: { x: -(OFF_SCREEN_MARGIN - 5), y: 360 },
+      itemCount: 4,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    });
+    expect(nearEdge.cx).toBeLessThan(300);
+
+    const farOffScreen = computeRadialLayout({
+      anchor: { x: -(OFF_SCREEN_MARGIN + 5), y: 360 },
+      itemCount: 4,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    });
+    expect(farOffScreen.cx).toBe(640);
   });
 });

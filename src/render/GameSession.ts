@@ -42,7 +42,7 @@ import {
 } from '../sim/world';
 import { Hud, type ActionButton } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
-import type { RadialBuildingItem, RadialMenuState } from '../ui/radialMenu';
+import { OFF_SCREEN_MARGIN, type RadialBuildingItem, type RadialMenuState } from '../ui/radialMenu';
 import { IsoRenderer, type PlacementPreview } from './IsoRenderer';
 import { getBuildingThumbnailUrl } from './isoSprites';
 
@@ -329,6 +329,9 @@ export class GameSession {
           return;
         }
         if (e.code === 'Space' || e.code === 'KeyP') {
+          if (e.code === 'Space' && this.hud.containsRadialTarget(e.target)) {
+            return;
+          }
           e.preventDefault();
           this.sfx.unlock();
           this.togglePause();
@@ -371,6 +374,11 @@ export class GameSession {
             this.hud.hideToast();
           }
         } else if (e.code === 'Tab' || e.code === 'KeyI') {
+          if (e.code === 'Tab' && this.radialOpen) {
+            e.preventDefault();
+            this.hud.focusRadial(e.shiftKey ? -1 : 1);
+            return;
+          }
           e.preventDefault();
           this.sfx.unlock();
           this.cycleIdlePeasant();
@@ -1193,8 +1201,10 @@ export class GameSession {
       if (!wantPeasant) this.closeRadial();
       this.sfx.play('select');
     } else if (id === 'menu:build') {
-      this.toggleRadial();
-      this.sfx.play('select');
+      if (!this.paused && !this.lost && this.world.winner === null) {
+        this.toggleRadial();
+        this.sfx.play('select');
+      }
     } else if (id === 'place:line' && this.placing) {
       this.placing.startTx = this.placing.tx;
       this.placing.startTy = this.placing.ty;
@@ -1456,7 +1466,11 @@ export class GameSession {
                 ? `Ep.${entry.unlockEra}`
                 : `${this.world.buildingCost(player, entry.kind)} lemn`,
               description: def.description,
-              thumbnailUrl: getBuildingThumbnailUrl(entry.kind, factionDef, eraIndex),
+              thumbnailUrl: getBuildingThumbnailUrl(
+                entry.kind,
+                factionDef,
+                Math.max(eraIndex, entry.unlockEra),
+              ),
               enabled: !entry.locked && this.world.canAfford(player, entry.kind),
               locked: entry.locked,
               eraLabel: entry.locked ? ERAS[entry.unlockEra]?.name : undefined,
@@ -1479,7 +1493,12 @@ export class GameSession {
     let count = 0;
     for (const u of selectedPeasants) {
       const pos = this.renderer.unitToScreen(u, alpha);
-      if (pos.x >= 0 && pos.x <= vw && pos.y >= 0 && pos.y <= vh) {
+      if (
+        pos.x >= -OFF_SCREEN_MARGIN &&
+        pos.x <= vw + OFF_SCREEN_MARGIN &&
+        pos.y >= -OFF_SCREEN_MARGIN &&
+        pos.y <= vh + OFF_SCREEN_MARGIN
+      ) {
         sumX += pos.x;
         sumY += pos.y;
         count++;

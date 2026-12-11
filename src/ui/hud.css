@@ -78,7 +78,7 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  max-width: 100%;
+  max-width: min(360px, 100%);
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--glass);
@@ -205,7 +205,7 @@ body {
   line-height: 1.45;
 }
 
-#info:empty {
+#info:not(:has(> :not(:empty))) {
   display: none;
 }
 
@@ -513,11 +513,26 @@ body {
   display: none;
 }
 
+@keyframes radial-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .radial-anchor {
   position: absolute;
   left: 0;
   top: 0;
-  transition: opacity 140ms ease-out;
+  animation: radial-appear 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radial-anchor {
+    animation: none;
+  }
 }
 
 .radial-ring {
@@ -1228,6 +1243,7 @@ body {
   }
 
   #hud-identity {
+    max-width: 100%;
     font-size: 12px;
     padding: 5px 11px;
   }
