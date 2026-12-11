@@ -6,7 +6,7 @@ import {
   LEGACY_SAVE_TILE_PX,
   tileToIso,
 } from '../src/render/elevation';
-import { buildingLookForEra, type SpriteAsset } from '../src/render/isoSprites';
+import { buildingLookForEra, getBuildingThumbnailUrl, thumbnailCacheKey, type SpriteAsset } from '../src/render/isoSprites';
 import { SpriteRegistry } from '../src/render/spriteRegistry';
 import { generateRomania, Terrain } from '../src/sim/map';
 
@@ -116,5 +116,32 @@ describe('era building looks & art-ready SpriteRegistry', () => {
     const unitOverride: SpriteAsset = { image: dummyImg, width: 32, height: 38, anchorX: 16, anchorY: 31 };
     reg.registerOverride('unit/ostas/walk', unitOverride);
     expect(reg.getUnit(FACTIONS.moldova, 'ostas', 'walk')).toBe(unitOverride);
+  });
+});
+
+describe('building thumbnail cache', () => {
+  it('reuses cache keys when building look does not change across eras', () => {
+    expect(thumbnailCacheKey('casa', 'moldova', 0)).toBe(thumbnailCacheKey('casa', 'moldova', 4));
+  });
+
+  it('produces distinct keys for era visual upgrades', () => {
+    const k0 = thumbnailCacheKey('zid', 'ardeal', 0);
+    const k1 = thumbnailCacheKey('zid', 'ardeal', 1);
+    const k3 = thumbnailCacheKey('zid', 'ardeal', 3);
+    expect(k0).not.toBe(k1);
+    expect(k0).not.toBe(k3);
+    expect(k1).not.toBe(k3);
+
+    expect(thumbnailCacheKey('turn', 'tara', 0)).not.toBe(thumbnailCacheKey('turn', 'tara', 2));
+  });
+
+  it('caches faction colors separately', () => {
+    expect(thumbnailCacheKey('tabara', 'moldova', 0)).not.toBe(
+      thumbnailCacheKey('tabara', 'ardeal', 0),
+    );
+  });
+
+  it('returns empty string in headless/non-DOM environments', () => {
+    expect(getBuildingThumbnailUrl('casa', FACTIONS.moldova, 0)).toBe('');
   });
 });

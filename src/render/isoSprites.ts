@@ -1,5 +1,5 @@
 import { BUILDINGS, type BuildingKind } from '../data/buildings';
-import type { FactionDef, UnitKind } from '../data/factions';
+import type { FactionDef, FactionId, UnitKind } from '../data/factions';
 import { hexToCss, ISO_ELEV_PX, ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W } from './elevation';
 
 /** How the court looks in each era (index = era). */
@@ -625,4 +625,47 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   ctx.strokeRect(cx - 5, footY - 17 + bob, 10, 10);
 
   return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+}
+
+const buildingThumbnailCache = new Map<string, string>();
+
+/** Cache key for a building thumbnail, factoring in faction colors and era visual tier. */
+export function thumbnailCacheKey(kind: BuildingKind, factionId: FactionId, era: number): string {
+  return `${factionId}:${kind}:${buildingLookForEra(kind, era)}`;
+}
+
+/**
+ * Return a cached PNG data URL of a mini isometric building sprite, or `''` in
+ * headless/non-DOM environments (or when 2D canvas context is unavailable).
+ */
+export function getBuildingThumbnailUrl(
+  kind: BuildingKind,
+  faction: FactionDef,
+  era: number,
+  size = 36,
+): string {
+  const key = `${thumbnailCacheKey(kind, faction.id, era)}:${size}`;
+  const cached = buildingThumbnailCache.get(key);
+  if (cached !== undefined) return cached;
+  if (typeof document === 'undefined' || size <= 0) return '';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const sprite = buildProceduralBuildingSprite(kind, faction, buildingLookForEra(kind, era));
+  const scale = Math.min(size / sprite.width, size / sprite.height);
+  const dw = Math.max(1, Math.round(sprite.width * scale));
+  const dh = Math.max(1, Math.round(sprite.height * scale));
+  const dx = Math.round((size - dw) / 2);
+  const dy = Math.round((size - dh) / 2);
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(sprite.image, dx, dy, dw, dh);
+
+  const url = canvas.toDataURL('image/png');
+  buildingThumbnailCache.set(key, url);
+  return url;
 }
