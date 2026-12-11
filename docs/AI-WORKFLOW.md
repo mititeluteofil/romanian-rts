@@ -1,6 +1,6 @@
 # Unirea (`romanian-rts`) — Self-Improving AI Workflow Guide
 
-A practical reference for how the AI workflow runs, **where** each step executes, how to open PRs safely without breaking friends' live game, how to use cloud agents (like **Jules** or **Gemini CLI / Antigravity**), and how to keep improving the workflow over time.
+A practical reference for how the AI workflow runs, **where** each step executes, how to open PRs safely without breaking friends' live game, how to use cloud/remote agents (like **Google Antigravity Remote Agents** or **Gemini CLI**), and how to keep improving the workflow over time.
 
 ---
 
@@ -34,7 +34,7 @@ A practical reference for how the AI workflow runs, **where** each step executes
    - **Stage 5 (Retro)**: Agent summarizes coverage, perf metrics, and any new rule/checklist item to keep.
 3. Push your feature branch and open a PR into `milestone-1-scaffold`:
    - `git push -u origin feat/<short-name>` (allowed without friction; only pushing directly to `main` or `milestone-1-scaffold` triggers `force_ask`).
-   - GitHub Actions runs `typecheck`, `test`, `build`, and `wrangler deploy --dry-run` on the PR.
+   - GitHub Actions runs `typecheck`, `test`, `test:perf:sim`, `build`, and both production + `env.e2e` `wrangler deploy --dry-run` checks on the PR.
    - When you merge the PR into `milestone-1-scaffold`, GitHub Actions automatically deploys to live **`romanian-rts`** for your friends.
 
 ### Turning a bug you (or friends) found into a permanent test
@@ -80,8 +80,8 @@ You **do not** need extra GitHub config to create PRs today (`deploy.yml` alread
   - `npm run test:e2e:cf`: Full Playwright E2E + live **2-player multiplayer lockstep** over Cloudflare `MatchRoom`.
 
 ### Best next improvements (in order of ROI)
-1. **Add `npm run test:perf:sim` + local `npm run test:e2e` to GitHub Actions** so PRs from Jules or collaborators automatically enforce the same gates.
+1. **Add local `npm run test:e2e` to GitHub Actions** so PRs from remote agents or collaborators automatically enforce headless Chromium boot/UI checks alongside `npm run verify`.
 2. **Dogfood `bug-to-test` on your next 2 real bugs** — this immediately exercises the self-improving loop and starts populating `tests/regressions/` and `AGENTS.md` with battle-tested invariants.
-3. **Add a PR-triggered `e2e-pr.yml` GitHub Action** (deploying `--env e2e` + running `smoke:e2e` and `test:e2e:cf`) once you start using Jules heavily so PRs get live edge multiplayer verification automatically.
+3. **Add a PR-triggered `e2e-pr.yml` GitHub Action** (deploying `--env e2e` + running `smoke:e2e` and `test:e2e:cf`) once you run remote agent PRs regularly so PRs get live edge multiplayer verification automatically.
 4. **Periodic "Fix Commit Audit"**: Every few milestones, ask the agent to scan recent `fix:` commits in `git log`, find any without regression tests, and backfill them via `bug-to-test`.
 5. **Orchestrated multi-agent workflow (`run_workflow`)**: Once your skills feel effortless, you can wrap `feature-pipeline` in a Python `run_workflow` script for hands-off parallel review + test generation + E2E verification.

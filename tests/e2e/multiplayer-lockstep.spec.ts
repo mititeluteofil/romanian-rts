@@ -26,7 +26,9 @@ test.describe('2-player online multiplayer lockstep (MatchRoom Durable Object)',
     'Requires a live Worker /relay endpoint (run via `npm run test:e2e:cf` or set E2E_ENABLE_RELAY=1 + E2E_BASE_URL).',
   );
 
-  test('host creates room, guest joins, both start and advance in lockstep without desync', async ({ browser }) => {
+  test('host creates room, guest joins, both exchange commands and advance past hash check without desync', async ({ browser }) => {
+    // Crossing tick 156 at 10 Hz (~15.6s) plus lobby setup & remote relay latency needs headroom.
+    test.setTimeout(60_000);
     const hostCtx = await browser.newContext();
     const guestCtx = await browser.newContext();
     const host = await hostCtx.newPage();
@@ -74,13 +76,27 @@ test.describe('2-player online multiplayer lockstep (MatchRoom Durable Object)',
       await expect(host.locator('#menu')).toHaveClass(/hidden/);
       await expect(guest.locator('#menu')).toHaveClass(/hidden/);
 
-      // Wait until both peers have crossed multiple relayed turns AND at least one 50-tick hash check.
+      // Wait for initial pre-agreed turns to pass, then issue real gameplay commands on both peers
+      // (select an idle peasant and send a garrison command) so non-empty turn merging is exercised.
       await expect
         .poll(async () => (await getState(host))?.tick ?? 0, { timeout: 15_000 })
-        .toBeGreaterThanOrEqual(55);
+        .toBeGreaterThanOrEqual(6);
+      await expect(host.locator('#btn-idle')).toBeEnabled();
+      await expect(guest.locator('#btn-idle')).toBeEnabled();
+      await host.locator('#btn-idle').click();
+      await host.keyboard.press('KeyG');
+      await guest.locator('#btn-idle').click();
+      await guest.keyboard.press('KeyG');
+
+      // LockstepSink sends turns every TURN_TICKS=3 and attaches `hash` when tick % 50 === 0,
+      // so the first relay hash check occurs at lcm(3, 50) = tick 150 (turn 51, applied at tick 153).
+      // Poll past tick 156 on both peers to prove a real MatchRoom hash comparison succeeded.
       await expect
-        .poll(async () => (await getState(guest))?.tick ?? 0, { timeout: 15_000 })
-        .toBeGreaterThanOrEqual(55);
+        .poll(async () => (await getState(host))?.tick ?? 0, { timeout: 35_000 })
+        .toBeGreaterThanOrEqual(156);
+      await expect
+        .poll(async () => (await getState(guest))?.tick ?? 0, { timeout: 35_000 })
+        .toBeGreaterThanOrEqual(156);
 
       const hostState = await getState(host);
       const guestState = await getState(guest);

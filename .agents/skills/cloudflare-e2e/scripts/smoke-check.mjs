@@ -18,10 +18,22 @@ const baseUrl = (
   'https://romanian-rts-e2e.mititelu-teofil.workers.dev'
 ).replace(/\/+$/, '');
 
-if (baseUrl.includes('//romanian-rts.')) {
-  console.error('Refusing to run smoke test against live production Worker URL:', baseUrl);
-  process.exit(1);
+function assertSafeE2eUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    console.error('Refusing to run smoke test against invalid URL:', rawUrl);
+    process.exit(1);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'romanian-rts.mititelu-teofil.workers.dev' || host.startsWith('romanian-rts.')) {
+    console.error('Refusing to run smoke test against live production Worker URL:', rawUrl);
+    process.exit(1);
+  }
 }
+
+assertSafeE2eUrl(baseUrl);
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -52,12 +64,26 @@ function openPeer(wsUrl, roomId, player, create) {
     const inbox = [];
     let waiter = null;
 
+    let opened = false;
+    let closedErr = null;
+
+    const failWaiter = (err) => {
+      if (!closedErr) closedErr = err;
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        clearTimeout(w.t);
+        w.rej(err);
+      }
+    };
+
     const timer = setTimeout(() => {
       ws.close();
       reject(new Error(`Timeout opening WebSocket for ${player}`));
     }, 10_000);
 
     ws.addEventListener('open', () => {
+      opened = true;
       clearTimeout(timer);
       ws.send(JSON.stringify({ type: 'join', roomId, player, seed: 1600, create }));
       resolve({
@@ -65,12 +91,13 @@ function openPeer(wsUrl, roomId, player, create) {
         nextMessage(predicate, timeoutMs = 10_000) {
           const idx = inbox.findIndex(predicate);
           if (idx >= 0) return Promise.resolve(inbox.splice(idx, 1)[0]);
+          if (closedErr) return Promise.reject(closedErr);
           return new Promise((res, rej) => {
             const t = setTimeout(() => {
               waiter = null;
               rej(new Error(`Timeout waiting for message on ${player}`));
             }, timeoutMs);
-            waiter = { predicate, res, t };
+            waiter = { predicate, res, rej, t };
           });
         },
         close() {
@@ -96,8 +123,17 @@ function openPeer(wsUrl, roomId, player, create) {
     });
 
     ws.addEventListener('error', (err) => {
+      const wsErr = new Error(`WebSocket error for ${player}: ${err?.message ?? 'unknown'}`);
       clearTimeout(timer);
-      reject(new Error(`WebSocket error for ${player}: ${err?.message ?? 'unknown'}`));
+      if (!opened) reject(wsErr);
+      else failWaiter(wsErr);
+    });
+
+    ws.addEventListener('close', (ev) => {
+      const wsErr = new Error(`WebSocket closed for ${player} (code=${ev.code}, reason=${ev.reason || 'none'})`);
+      clearTimeout(timer);
+      if (!opened) reject(wsErr);
+      else failWaiter(wsErr);
     });
   });
 }

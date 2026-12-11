@@ -2,10 +2,19 @@ import { defineConfig } from '@playwright/test';
 
 const remoteUrl = process.env.E2E_BASE_URL?.trim();
 
-if (remoteUrl && /\/\/romanian-rts\./i.test(remoteUrl)) {
-  throw new Error(
-    `Refusing to run E2E against live production Worker URL (${remoteUrl}). Use https://romanian-rts-e2e.mititelu-teofil.workers.dev instead.`,
-  );
+if (remoteUrl) {
+  let parsed: URL;
+  try {
+    parsed = new URL(remoteUrl);
+  } catch {
+    throw new Error(`Invalid E2E_BASE_URL (${remoteUrl}).`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'romanian-rts.mititelu-teofil.workers.dev' || host.startsWith('romanian-rts.')) {
+    throw new Error(
+      `Refusing to run E2E against live production Worker URL (${remoteUrl}). Use https://romanian-rts-e2e.mititelu-teofil.workers.dev instead.`,
+    );
+  }
 }
 
 const baseURL = (remoteUrl || 'http://127.0.0.1:4173').replace(/\/+$/, '');
