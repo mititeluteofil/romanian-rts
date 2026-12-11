@@ -111,6 +111,7 @@ body {
 }
 
 #hud-stock {
+  max-width: 100%;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--glass);

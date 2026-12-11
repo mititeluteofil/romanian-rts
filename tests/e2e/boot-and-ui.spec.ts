@@ -163,14 +163,15 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     const catEcon = radialMenu.locator('[data-radial-cat="economie"]');
     const catMil = radialMenu.locator('[data-radial-cat="militar"]');
     const catDef = radialMenu.locator('[data-radial-cat="aparare"]');
+    const catCult = radialMenu.locator('[data-radial-cat="cultura"]');
     await expect(catEcon).toBeVisible();
     await expect(catMil).toBeVisible();
     await expect(catDef).toBeVisible();
-    await expect(radialMenu.locator('[data-radial-cat="cultura"]')).toHaveCount(0);
+    await expect(catCult).toBeVisible();
 
     const step1Nodes = radialMenu.locator('.radial-node');
     const step1Count = await step1Nodes.count();
-    expect(step1Count).toBe(3);
+    expect(step1Count).toBe(4);
     for (let i = 0; i < step1Count; i++) {
       const nodeBox = await step1Nodes.nth(i).boundingBox();
       expect(nodeBox).not.toBeNull();
@@ -179,6 +180,23 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       expect(nodeBox!.x + nodeBox!.width).toBeLessThanOrEqual(1280);
       expect(nodeBox!.y + nodeBox!.height).toBeLessThanOrEqual(720);
     }
+
+    // Step 1b: Drill into Cultură, verify Era 1 locked Mănăstire pictată & Voroneț tooltip, then Escape back.
+    await catCult.click();
+    const bisericaLockedBtn = radialMenu.locator('[data-radial-build="biserica"][data-locked="true"]');
+    await expect(bisericaLockedBtn).toBeVisible();
+    await expect(bisericaLockedBtn).toBeDisabled();
+    await expect(bisericaLockedBtn.locator('.radial-cost')).toHaveText('Ep.1');
+    await expect(bisericaLockedBtn.locator('.radial-label')).toHaveText('Mănăstire pictată');
+
+    const tooltip = radialMenu.locator('.radial-tooltip');
+    await bisericaLockedBtn.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('Epoca fanariotă');
+    await expect(tooltip).toContainText('Voroneț');
+
+    await page.keyboard.press('Escape');
+    await expect(catEcon).toBeVisible();
 
     // Step 2: Drill into Economie, verify unlocked, locked future-era, and hidden faction-only buildings.
     await catEcon.click();
@@ -191,7 +209,6 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(radialMenu.locator('[data-radial-build="cherhana"]')).toHaveCount(0);
 
     // Locked building reveals tooltip on both hover and keyboard focus, staying inside viewport.
-    const tooltip = radialMenu.locator('.radial-tooltip');
     await gaterBtn.hover();
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText('România Mare');
@@ -437,6 +454,355 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     const separatedVertically =
       mobileMinimapBox!.y + mobileMinimapBox!.height <= mobileActionsBox!.y + 1;
     expect(separatedHorizontally || separatedVertically).toBe(true);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('displays Faith HUD, unique Church controls, Priest mixed-tap routing, Faith countdown & Peaceful milestone without audio 404s', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=tara&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Țara Românească');
+
+    // Era 0 hides Credință in #hud-stock; Era 1 reveals 🙏 0.
+    await expect(page.locator('#hud-stock')).not.toContainText('🙏');
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea?: {
+          world?: {
+            era: Record<string, number>;
+            stock: Record<string, { lemn: number; prune: number; credinta: number }>;
+          };
+        };
+      }).__unirea;
+      if (api?.world) {
+        api.world.era.tara = 1;
+        api.world.stock.tara!.lemn = 300;
+        api.world.stock.tara!.prune = 200;
+      }
+    });
+    await expect(page.locator('#hud-stock')).toContainText('🙏 0');
+
+    // Unlocked Cultură radial entry shows Biserică Brâncovenească + dual wood/food cost pill.
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await radialMenu.locator('[data-radial-cat="cultura"]').click();
+    const churchNode = radialMenu.locator('[data-radial-build="biserica"][data-locked="false"]');
+    await expect(churchNode).toBeVisible();
+    await expect(churchNode).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(churchNode.locator('.radial-label')).toHaveText('Biserică Brâncovenească');
+    await expect(churchNode.locator('.radial-cost')).toHaveText('90L·30P');
+    await churchNode.click();
+    await expect(page.locator('#actions')).toContainText('Construiește aici');
+    await page.locator('#actions button[data-action="place:cancel"]').click();
+
+    // Place a finished Church, select it, and verify Preot training, Blessing, Faith techs & Era 4 label.
+    const churchId = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea?: {
+          world: {
+            map: { width: number; height: number };
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (k: string, f: string, x: number, y: number, done: boolean) => { id: number };
+          };
+          session: {
+            selectedUnits: Set<number>;
+            selectedBuilding: number | null;
+          };
+        };
+      }).__unirea!;
+      const court = api.world.courtOf('tara')!;
+      let px = court.tx;
+      let py = court.ty + 4;
+      outer: for (let r = 2; r <= 12; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const x = court.tx + dx;
+            const y = court.ty + dy;
+            if (api.world.canPlace('biserica', x, y)) {
+              px = x;
+              py = y;
+              break outer;
+            }
+          }
+        }
+      }
+      const b = api.world.placeBuilding('biserica', 'tara', px, py, true);
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = b.id;
+      return b.id;
+    });
+
+    await expect(page.locator('#hud-selection')).toContainText('Biserică Brâncovenească');
+    const trainPriestBtn = page.locator('#actions button[data-action="train:preot"]');
+    await expect(trainPriestBtn).toBeVisible();
+    await expect(trainPriestBtn.locator('small')).toHaveText('20 prune');
+    const blessingBtn = page.locator('#actions button[data-action="blessing"]');
+    await expect(blessingBtn).toBeVisible();
+    await expect(blessingBtn).toBeDisabled();
+    await expect(blessingBtn.locator('small')).toHaveText('40 🙏');
+    await expect(page.locator('#actions button[data-action="research:clopot_alarma"] small')).toHaveText('40 🙏');
+
+    // Train first Priest (0 🙏), verify second Priest shows 15 🙏, and test Slujbă de protecție + Era 4 rebrand.
+    await trainPriestBtn.click();
+    await expect
+      .poll(async () =>
+        page.evaluate((cid) => {
+          const api = (window as unknown as {
+            __unirea: { world: { getBuilding: (id: number) => { queue: string[]; trainLeft: number } | undefined } };
+          }).__unirea;
+          return api.world.getBuilding(cid)?.queue.length ?? 0;
+        }, churchId),
+      )
+      .toBeGreaterThan(0);
+
+    await page.evaluate((cid) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            stock: Record<string, { credinta: number }>;
+            getBuilding: (id: number) => { trainLeft: number } | undefined;
+          };
+          sound: {
+            unlock: () => void;
+            voice: (ctx: { faction: string; unitKind: string; kind: string; text: string }, roll: () => number) => void;
+          };
+        };
+      }).__unirea;
+      const b = api.world.getBuilding(cid);
+      if (b) b.trainLeft = 1;
+      api.world.stock.tara!.credinta = 120;
+      api.sound.unlock();
+      api.sound.voice({ faction: 'tara', unitKind: 'preot', kind: 'convert', text: 'Amin!' }, () => 0);
+      api.sound.voice({ faction: 'tara', unitKind: 'preot', kind: 'chant', text: 'Wololo!' }, () => 0);
+    }, churchId);
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as { __unirea: { world: { units: Array<{ faction: string; kind: string }> } } }).__unirea;
+          return api.world.units.some((u) => u.faction === 'tara' && u.kind === 'preot');
+        }),
+      )
+      .toBe(true);
+    await expect(trainPriestBtn.locator('small')).toHaveText('20 prune, 15 🙏');
+
+    await expect(blessingBtn).toBeEnabled();
+    await blessingBtn.click();
+    await expect(blessingBtn).toBeDisabled();
+    await expect(blessingBtn.locator('small')).toContainText('s');
+
+    // Research non-debuff Faith tech and verify it announces as self-research (not sent to a rival).
+    await page.locator('#actions button[data-action="research:clopot_alarma"]').click();
+    await page.evaluate((cid) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            getBuilding: (id: number) => { researchLeft?: number } | undefined;
+          };
+        };
+      }).__unirea;
+      const b = api.world.getBuilding(cid);
+      if (b && (b.researchLeft ?? 0) > 1) b.researchLeft = 1;
+      api.world.era.tara = 4;
+    }, churchId);
+
+    await expect(page.locator('#hud-selection')).toContainText('Catedrala Neamului (99% gata)');
+    await expect(page.locator('#toast')).toContainText('Cercetare gata: Clopot de alarmă');
+    await expect(page.locator('#toast')).not.toContainText('trimisă către');
+
+    // Mixed selection tap on enemy unit splits attack (fighter) and convert (preot); tap on enemy building escorts Priest safely.
+    const mixedUnitTap = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { isPassable: (x: number, y: number) => boolean; width: number; height: number };
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            spawnUnit: (f: string, x: number, y: number, kind: string) => { id: number; x: number; y: number };
+            units: Array<{ id: number; faction: string; kind: string; x: number; y: number }>;
+          };
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void };
+          };
+          session: {
+            selectedUnits: Set<number>;
+            selectedBuilding: number | null;
+          };
+        };
+      }).__unirea;
+      const priest = api.world.units.find((u) => u.faction === 'tara' && u.kind === 'preot')!;
+      const court = api.world.courtOf('tara')!;
+      let sx = court.tx + 2;
+      let sy = court.ty + 5;
+      let ex = sx + 8;
+      let ey = sy;
+      outer: for (let y = Math.max(4, court.ty - 6); y < Math.min(api.world.map.height - 4, court.ty + 10); y++) {
+        for (let x = Math.max(4, court.tx - 6); x < Math.min(api.world.map.width - 12, court.tx + 10); x++) {
+          if (api.world.map.isPassable(x, y) && api.world.map.isPassable(x + 8, y)) {
+            const occupied = api.world.units.some(
+              (u) => Math.hypot(u.x / 256 - (x + 8), u.y / 256 - y) < 3,
+            );
+            if (!occupied) {
+              sx = x;
+              sy = y;
+              ex = x + 8;
+              ey = y;
+              break outer;
+            }
+          }
+        }
+      }
+      const fighter = api.world.spawnUnit('tara', sx, sy, 'ostas');
+      const enemy = api.world.spawnUnit('moldova', ex, ey, 'ostas');
+      api.session.selectedBuilding = null;
+      api.session.selectedUnits.clear();
+      api.session.selectedUnits.add(priest.id);
+      api.session.selectedUnits.add(fighter.id);
+      api.renderer.controls.centerOnTile(ex, ey, 1.1);
+      return { priestId: priest.id, fighterId: fighter.id, enemyId: enemy.id };
+    });
+
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const enemyScreen = await page.evaluate((eid) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { getUnit: (id: number) => { x: number; y: number } | undefined };
+          renderer: {
+            controls: { zoom: number };
+            tileToScreen: (tx: number, ty: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      const u = api.world.getUnit(eid)!;
+      const pt = api.renderer.tileToScreen(u.x / 256, u.y / 256, 0);
+      return { x: pt.x, y: pt.y - 10 * api.renderer.controls.zoom };
+    }, mixedUnitTap.enemyId);
+
+    await page.mouse.click(enemyScreen.x, enemyScreen.y);
+    await expect
+      .poll(async () =>
+        page.evaluate(({ priestId, fighterId }) => {
+          const api = (window as unknown as {
+            __unirea: { world: { getUnit: (id: number) => { order: { type: string } } | undefined } };
+          }).__unirea;
+          return {
+            priest: api.world.getUnit(priestId)?.order.type,
+            fighter: api.world.getUnit(fighterId)?.order.type,
+          };
+        }, mixedUnitTap),
+      )
+      .toEqual({ priest: 'convert', fighter: 'attack' });
+
+    // Tapping enemy building sends fighter to attack and moves Priest to a safe escort tile instead of melee.
+    const enemyCourtScreen = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            units: Array<{ x: number; y: number }>;
+          };
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void; zoom: number };
+            tileToScreen: (tx: number, ty: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      const mc = api.world.courtOf('moldova')!;
+      api.renderer.controls.centerOnTile(mc.tx + 1.5, mc.ty + 1.5, 1.1);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const z = api.renderer.controls.zoom;
+      const candidates = [
+        { tx: mc.tx + 0.4, ty: mc.ty + 0.4 },
+        { tx: mc.tx + 2.6, ty: mc.ty + 0.4 },
+        { tx: mc.tx + 0.4, ty: mc.ty + 2.6 },
+        { tx: mc.tx + 1.5, ty: mc.ty + 1.5 },
+      ];
+      for (const c of candidates) {
+        const pt = api.renderer.tileToScreen(c.tx, c.ty, 0);
+        const blockedByUnit = api.world.units.some((u) => {
+          const up = api.renderer.tileToScreen(u.x / 256, u.y / 256, 0);
+          return Math.hypot(up.x - pt.x, up.y - 10 * z - pt.y) < 32 * z;
+        });
+        if (!blockedByUnit) return pt;
+      }
+      return api.renderer.tileToScreen(mc.tx + 0.5, mc.ty + 0.5, 0);
+    });
+    await page.mouse.click(enemyCourtScreen.x, enemyCourtScreen.y);
+    await expect
+      .poll(async () =>
+        page.evaluate(({ priestId, fighterId }) => {
+          const api = (window as unknown as {
+            __unirea: { world: { getUnit: (id: number) => { order: { type: string } } | undefined } };
+          }).__unirea;
+          return {
+            priest: api.world.getUnit(priestId)?.order.type,
+            fighter: api.world.getUnit(fighterId)?.order.type,
+          };
+        }, mixedUnitTap),
+      )
+      .toEqual({ priest: 'move', fighter: 'attack' });
+
+    // Trigger Faith Victory countdown at 500 Credință and verify live HUD countdown.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { stock: Record<string, { credinta: number }> } };
+      }).__unirea;
+      api.world.stock.tara!.credinta = 500;
+    });
+    await expect(page.locator('#hud-objective')).toContainText('Slujba ta împlinește minunea');
+    await expect(page.locator('#toast')).toContainText('Victorie prin Credință');
+
+    // Peaceful mode at 500 Credință shows one-time pilgrimage milestone toast without triggering countdown.
+    await page.goto('/?faction=moldova&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            stock: Record<string, { credinta: number }>;
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (k: string, f: string, x: number, y: number, done: boolean) => void;
+          };
+        };
+      }).__unirea;
+      const court = api.world.courtOf('moldova')!;
+      outer: for (let r = 2; r <= 12; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (api.world.canPlace('biserica', court.tx + dx, court.ty + dy)) {
+              api.world.placeBuilding('biserica', 'moldova', court.tx + dx, court.ty + dy, true);
+              break outer;
+            }
+          }
+        }
+      }
+      api.world.stock.moldova!.credinta = 500;
+    });
+    await expect(page.locator('#toast')).toContainText('500 Credință! Ai ridicat un adevărat pelerinaj!');
+    const peacefulCheck = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { faithCountdown: Record<string, number>; winner: string | null } };
+      }).__unirea;
+      return { cd: api.world.faithCountdown.moldova, winner: api.world.winner };
+    });
+    expect(peacefulCheck).toEqual({ cd: 0, winner: null });
 
     expect(errors).toEqual([]);
   });
