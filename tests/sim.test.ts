@@ -703,7 +703,7 @@ describe('eras', () => {
     const world = battlefield();
     world.era.moldova = 3;
     expect(ERAS[3]!.name).toBe('Epoca de Aur');
-    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 8, lemn: 0 });
+    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 8, lemn: 0, credinta: 0 });
     expect(world.buildingCost('moldova', 'livada')).toBe(15);
     expect(world.trainTime('moldova', 'taran')).toBe(160);
     world.stock.moldova.prune = 8;
@@ -2360,5 +2360,318 @@ describe('churches, faith economy and faith victory', () => {
     expect(Number.isInteger(fromLegacy.checksum())).toBe(true);
     run(fromLegacy, 30);
     expect(Number.isInteger(fromLegacy.checksum())).toBe(true);
+  });
+});
+
+describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () => {
+  function priestArena(options: { peaceful?: boolean } = {}): World {
+    const map = mapFromRows(Array.from({ length: 22 }, () => '.'.repeat(40)));
+    const world = new World({ seed: 1600, map, haraci: false, peaceful: options.peaceful });
+    world.placeBuilding('curte', 'ardeal', 1, 2, true);
+    world.placeBuilding('curte', 'moldova', 35, 2, true);
+    world.placeBuilding('curte', 'oltenia', 18, 16, true);
+    world.placeBuilding('curte', 'dobrogea', 35, 16, true);
+    for (const f of PLAYABLE_FACTION_IDS) world.era[f] = 1;
+    return world;
+  }
+
+  it('priest first-unit Faith waiver, accurate cancelQueue refund, and praying Faith generation', () => {
+    const world = priestArena();
+    const church = world.placeBuilding('biserica', 'ardeal', 6, 2, true);
+
+    expect(world.unitCost('ardeal', 'taran')).toEqual({ prune: 15, lemn: 0, credinta: 0 });
+    expect(world.unitCost('ardeal', 'preot')).toEqual({ prune: 20, lemn: 0, credinta: 0 });
+
+    world.stock.ardeal.prune = 100;
+    world.stock.ardeal.credinta = 0;
+    expect(world.canTrain('ardeal', church, 'preot')).toBe(true);
+
+    // Queue 1st Priest with 0 Credință; cost for 2nd becomes 15
+    world.issue({ type: 'train', faction: 'ardeal', buildingId: church.id, kind: 'preot' });
+    world.step();
+    expect(church.queue).toEqual(['preot']);
+    expect(world.stock.ardeal.credinta).toBe(0);
+    expect(world.unitCost('ardeal', 'preot').credinta).toBe(15);
+    expect(world.canTrain('ardeal', church, 'preot')).toBe(false);
+
+    // Cancelling the waived 1st Priest MUST NOT mint free Faith
+    world.issue({ type: 'cancelQueue', faction: 'ardeal', buildingId: church.id });
+    world.step();
+    expect(church.queue).toEqual([]);
+    expect(world.stock.ardeal.credinta).toBe(0);
+
+    // Queue 1st (free) + 2nd (15 Credință); cancelling 2nd refunds 15, cancelling 1st refunds 0
+    world.stock.ardeal.credinta = 20;
+    world.issue({ type: 'train', faction: 'ardeal', buildingId: church.id, kind: 'preot' });
+    world.issue({ type: 'train', faction: 'ardeal', buildingId: church.id, kind: 'preot' });
+    world.step();
+    expect(church.queue).toEqual(['preot', 'preot']);
+    expect(world.stock.ardeal.credinta).toBe(5);
+    world.issue({ type: 'cancelQueue', faction: 'ardeal', buildingId: church.id });
+    world.step();
+    expect(world.stock.ardeal.credinta).toBe(20);
+    world.issue({ type: 'cancelQueue', faction: 'ardeal', buildingId: church.id });
+    world.step();
+    expect(world.stock.ardeal.credinta).toBe(20);
+    expect(church.queue).toEqual([]);
+
+    // If 1st (waived) Priest spawns then dies while 2nd (15 Credință) is still queued, cancelling 2nd refunds 15
+    world.issue({ type: 'train', faction: 'ardeal', buildingId: church.id, kind: 'preot' });
+    world.issue({ type: 'train', faction: 'ardeal', buildingId: church.id, kind: 'preot' });
+    run(world, 101); // 1st spawns, 2nd still in queue
+    const spawnedPriest = world.units.find((u) => u.faction === 'ardeal' && u.kind === 'preot')!;
+    expect(spawnedPriest).toBeDefined();
+    expect(church.queue).toEqual(['preot']);
+    expect(world.stock.ardeal.credinta).toBe(10); // 5 + 5 passive Church Faith over 101 ticks
+    spawnedPriest.hp = 0;
+    world.step(); // removes dead 1st Priest; 2nd still in queue
+    world.issue({ type: 'cancelQueue', faction: 'ardeal', buildingId: church.id });
+    world.step();
+    expect(church.queue).toEqual([]);
+    expect(world.stock.ardeal.credinta).toBe(25);
+    world.stock.ardeal.credinta = 0;
+
+    // Praying idle Priest within 4*SUB of a finished friendly Church adds +35 hundredths per 20 ticks (once, even near 2 Churches)
+    world.stock.ardeal.credinta = 0;
+    world.faithFrac.ardeal = 0;
+    const priest = world.spawnUnit('ardeal', 8, 3, 'preot');
+    run(world, 20); // 100 (Church 1) + 35 (Priest) = 135
+    expect(world.stock.ardeal.credinta).toBe(1);
+    expect(world.faithFrac.ardeal).toBe(35);
+
+    world.placeBuilding('biserica', 'ardeal', 9, 2, true); // also within 4*SUB of priest
+    run(world, 20); // 135 + 100 (Church 1) + 70 (Church 2) + 35 (Priest once) = 340
+    expect(world.stock.ardeal.credinta).toBe(3);
+    expect(world.faithFrac.ardeal).toBe(40);
+    expect(priest.order.type).toBe('idle');
+  });
+
+  it('priest passive heal, cleanse (not bowPause), Dobrogea/pelerinaj_mare bonuses, and no melee suicide', () => {
+    const world = priestArena();
+    const priest = world.spawnUnit('ardeal', 10, 6, 'preot');
+    const hurtMost = world.spawnUnit('ardeal', 11, 6, 'ostas');
+    hurtMost.hp = 20;
+    const hurtLess = world.spawnUnit('ardeal', 12, 6, 'ostas');
+    hurtLess.hp = 35;
+    const stunned = world.spawnUnit('ardeal', 10, 7, 'taran');
+    stunned.stun = 40;
+    stunned.drink = 20;
+    const bowing = world.spawnUnit('ardeal', 11, 7, 'taran');
+    bowing.bowPause = 20;
+    const farHurt = world.spawnUnit('ardeal', 20, 6, 'ostas');
+    farHurt.hp = 10;
+
+    world.step(); // tick 0 % 10 === 0
+    expect(hurtMost.hp).toBe(24);
+    expect(hurtLess.hp).toBe(35);
+    expect(farHurt.hp).toBe(10);
+    expect(stunned.stun).toBe(0);
+    expect(stunned.drink).toBe(0);
+    expect(bowing.bowPause).toBe(19);
+    expect(
+      world
+        .drainEvents()
+        .some((e) => e.type === 'cleanse' && e.priestId === priest.id && e.targetId === stunned.id && e.faction === 'ardeal'),
+    ).toBe(true);
+
+    // Dobrogea Church +50% heal aura -> 6 HP, plus pelerinaj_mare (+2) -> 8 HP near church / 6 HP away
+    const dChurch = world.placeBuilding('biserica', 'dobrogea', 25, 6, true);
+    const dPriest = world.spawnUnit('dobrogea', 27, 7, 'preot');
+    const dHurt = world.spawnUnit('dobrogea', 28, 7, 'ostas');
+    dHurt.hp = 10;
+    run(world, 10); // tick 10 % 10 === 0
+    expect(dHurt.hp).toBe(16);
+
+    world.researched.dobrogea.push('pelerinaj_mare');
+    run(world, 10); // tick 20 % 10 === 0 -> +8 HP
+    expect(dHurt.hp).toBe(24);
+
+    dChurch.hp = 0; // destroy Church so away from Dobrogea aura, pelerinaj_mare still adds +2 -> 6 HP
+    world.step();
+    run(world, 9); // reaches tick 30
+    expect(dHurt.hp).toBe(30);
+
+    // No melee suicide on attack building / attackMove / idle priority over auto-convert when ally needs heal
+    const mCourt = world.courtOf('moldova')!;
+    const p2 = world.spawnUnit('ardeal', 15, 10, 'preot');
+    const woundedAlly = world.spawnUnit('ardeal', 16, 10, 'ostas');
+    woundedAlly.hp = 10;
+    const enemy = world.spawnUnit('moldova', 18, 10, 'ostas');
+    enemy.drink = 500;
+    run(world, 15);
+    expect(woundedAlly.hp).toBeGreaterThanOrEqual(14);
+    expect(p2.chantLeft).toBe(0); // prioritized healing wounded ally over auto-convert
+
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [p2.id], targetId: mCourt.id });
+    run(world, 40);
+    expect(p2.order.type).not.toBe('attack');
+    expect(mCourt.hp).toBe(mCourt.maxHp);
+
+    world.issue({ type: 'attackMove', faction: 'ardeal', unitIds: [p2.id], tx: mCourt.tx, ty: mCourt.ty });
+    run(world, 60);
+    expect(p2.order.type).not.toBe('attack');
+    expect(mCourt.hp).toBe(mCourt.maxHp);
+    expect(dPriest.hp).toBeGreaterThan(0);
+  });
+
+  it('wololo conversion flips faction, respects cooldowns/leash/cap overflow/slujba_iute, and round-trips snapshots', () => {
+    const world = priestArena();
+    const priest = world.spawnUnit('ardeal', 10, 6, 'preot');
+    const foe = world.spawnUnit('moldova', 14, 6, 'ostas');
+    foe.hp = 100;
+    foe.drink = 500;
+    const allyGuard = world.spawnUnit('ardeal', 13, 6, 'ostas');
+    allyGuard.drink = 500;
+
+    // Ally attacking foe stops hitting once foe converts
+    allyGuard.drink = 0;
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [allyGuard.id], targetId: foe.id });
+    world.issue({ type: 'convert', faction: 'ardeal', unitIds: [priest.id], targetId: foe.id });
+    world.step();
+    expect(priest.chantTargetId).toBe(foe.id);
+    expect(priest.chantLeft).toBe(34);
+    expect(priest.path).toHaveLength(0);
+
+    // Fill Ardeal to unitCap to prove conversion ignores unitCap overflow
+    while (world.unitCount('ardeal') < world.unitCap('ardeal')) {
+      world.spawnUnit('ardeal', 5, 10, 'taran');
+    }
+    const capBefore = world.unitCap('ardeal');
+    const preConvertChecksum = world.checksum();
+    const midSnap = JSON.parse(JSON.stringify(world.toSnapshot()));
+    const midRestored = World.fromSnapshot(midSnap);
+    expect(midRestored.checksum()).toBe(preConvertChecksum);
+
+    run(world, 34); // completes 35-tick chant
+    expect(foe.faction).toBe('ardeal');
+    expect(foe.order.type).toBe('idle');
+    expect(foe.bowPause).toBeGreaterThanOrEqual(9);
+    expect(priest.convertCooldown).toBe(120);
+    expect(priest.chantLeft).toBe(0);
+    expect(priest.chantTargetId).toBe(0);
+    expect(priest.order.type).toBe('idle');
+    expect(world.unitCount('ardeal')).toBe(capBefore + 1);
+    expect(allyGuard.order.type).toBe('idle');
+    expect(world.checksum()).not.toBe(preConvertChecksum);
+    expect(
+      world
+        .drainEvents()
+        .some(
+          (e) =>
+            e.type === 'converted' &&
+            e.unitId === foe.id &&
+            e.fromFaction === 'moldova' &&
+            e.toFaction === 'ardeal' &&
+            e.priestId === priest.id,
+        ),
+    ).toBe(true);
+
+    // Snapshot round-trip after conversion keeps mutated faction and cooldowns
+    const postSnap = JSON.parse(JSON.stringify(world.toSnapshot()));
+    const postRestored = World.fromSnapshot(postSnap);
+    expect(postRestored.checksum()).toBe(world.checksum());
+    expect(postRestored.getUnit(foe.id)?.faction).toBe('ardeal');
+    expect(postRestored.getUnit(priest.id)?.convertCooldown).toBe(120);
+
+    // Legacy snapshot without Priest fields restores safely with 0 defaults
+    const legacy = JSON.parse(JSON.stringify(world.toSnapshot()));
+    for (const u of legacy.units) {
+      delete u.convertCooldown;
+      delete u.chantLeft;
+      delete u.chantTargetId;
+    }
+    const fromLegacy = World.fromSnapshot(legacy);
+    expect(fromLegacy.getUnit(priest.id)?.convertCooldown).toBe(0);
+    expect(fromLegacy.getUnit(priest.id)?.chantLeft).toBe(0);
+    expect(fromLegacy.getUnit(priest.id)?.chantTargetId).toBe(0);
+
+    // Manual convert during cooldown holds at 5*SUB without chanting until cooldown reaches 0
+    foe.bowPause = 500;
+    allyGuard.bowPause = 500;
+    const foe2 = world.spawnUnit('moldova', 14, 7, 'ostas');
+    foe2.drink = 500;
+    world.issue({ type: 'convert', faction: 'ardeal', unitIds: [priest.id], targetId: foe2.id });
+    run(world, 60);
+    expect(priest.chantLeft).toBe(0);
+    expect(foe2.faction).toBe('moldova');
+    run(world, 60); // cooldown reaches 0
+    expect(priest.convertCooldown).toBe(0);
+    expect(priest.chantLeft).toBeGreaterThan(0);
+
+    // Leash cancel > 7*SUB resets chant WITHOUT consuming cooldown
+    const runner = world.spawnUnit('moldova', 22, 12, 'iscoada');
+    const cPriest = world.spawnUnit('ardeal', 18, 12, 'preot');
+    world.issue({ type: 'convert', faction: 'ardeal', unitIds: [cPriest.id], targetId: runner.id });
+    world.step();
+    expect(cPriest.chantLeft).toBeGreaterThan(0);
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [runner.id], tx: 33, ty: 12 });
+    run(world, 25);
+    expect(cPriest.chantLeft).toBe(0);
+    expect(cPriest.chantTargetId).toBe(0);
+    expect(cPriest.order.type).toBe('idle');
+    expect(cPriest.convertCooldown).toBe(0);
+
+    // Oltenia 28 ticks (56 vs enemy Priest) + slujba_iute (80 cooldown + 100 blessedTicks)
+    const oPriest = world.spawnUnit('oltenia', 10, 14, 'preot');
+    const mPriest = world.spawnUnit('moldova', 13, 14, 'preot');
+    world.researched.oltenia.push('slujba_iute');
+    world.issue({ type: 'convert', faction: 'oltenia', unitIds: [oPriest.id], targetId: mPriest.id });
+    run(world, 55);
+    expect(mPriest.faction).toBe('moldova');
+    world.step(); // tick 56 completes 2 * 28 = 56
+    expect(mPriest.faction).toBe('oltenia');
+    expect(oPriest.convertCooldown).toBe(80);
+    expect(mPriest.blessedTicks).toBeGreaterThanOrEqual(99);
+  });
+
+  it('AI faith awareness: builds biserica in Era 1+, trains priests safely, and rallies vs faithCountdown only when attacks=true', () => {
+    // Aggressive AI in Era 1 builds biserica and trains up to 2 priests
+    const world = new World({ seed: 1600, haraci: false });
+    const ai = new SkirmishAi('moldova', { attacks: true });
+    world.era.moldova = 1;
+    world.stock.moldova.lemn = 300;
+    world.stock.moldova.prune = 300;
+    world.stock.moldova.credinta = 30;
+    for (let i = 0; i < 1500; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+    }
+    const mChurch = world.buildings.find((b) => b.faction === 'moldova' && b.kind === 'biserica' && b.done);
+    expect(mChurch).toBeDefined();
+    expect(world.unitCount('moldova', 'preot')).toBeGreaterThanOrEqual(1);
+    expect(world.unitCount('moldova', 'preot')).toBeLessThanOrEqual(2);
+
+    // Aggressive AI rallies army to rival's nearest finished biserica when faithCountdown[rival] > 0, keeping preot out of building melee
+    const arena = priestArena();
+    const aChurch = arena.placeBuilding('biserica', 'ardeal', 6, 2, true);
+    arena.stock.ardeal.credinta = FAITH_VICTORY_GOAL;
+    const aggroAi = new SkirmishAi('moldova', { attacks: true });
+    const mFighters = [0, 1, 2, 3].map((i) => arena.spawnUnit('moldova', 30, 5 + i, 'ostas'));
+    const mPriest = arena.spawnUnit('moldova', 31, 6, 'preot');
+    arena.step(); // starts faithCountdown.ardeal = 600
+    expect(arena.faithCountdown.ardeal).toBe(FAITH_VICTORY_TICKS);
+    for (let i = 0; i < 30; i++) {
+      arena.step();
+      if (arena.tick % AI_THINK_EVERY === 0) aggroAi.think(arena);
+    }
+    expect(
+      mFighters.some((u) => u.order.type === 'attack' && u.order.target === aChurch.id),
+    ).toBe(true);
+    expect(mPriest.order.type).not.toBe('attack');
+
+    // Quiet AI (attacks: false) NEVER attacks rival Churches even when faithCountdown > 0
+    const quietArena = priestArena();
+    const qTargetChurch = quietArena.placeBuilding('biserica', 'ardeal', 6, 2, true);
+    quietArena.stock.ardeal.credinta = FAITH_VICTORY_GOAL;
+    const quietAi = new SkirmishAi('moldova', { attacks: false });
+    const qSoldiers = [0, 1, 2, 3].map((i) => quietArena.spawnUnit('moldova', 30, 5 + i, 'ostas'));
+    quietArena.step();
+    expect(quietArena.faithCountdown.ardeal).toBe(FAITH_VICTORY_TICKS);
+    for (let i = 0; i < 100; i++) {
+      quietArena.step();
+      if (quietArena.tick % AI_THINK_EVERY === 0) quietAi.think(quietArena);
+    }
+    expect(qSoldiers.some((u) => u.order.type === 'attack')).toBe(false);
+    expect(qTargetChurch.hp).toBe(qTargetChurch.maxHp);
   });
 });

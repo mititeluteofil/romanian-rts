@@ -180,7 +180,18 @@ export class SkirmishAi {
     else if (era >= LAST_ERA && count('mall') === 0) kindNext = 'mall';
     else if (world.canBuild(faction, 'gater') && count('gater') === 0) kindNext = 'gater';
     else if (count('livada') < 2 && peasants.length >= 5) kindNext = 'livada';
-    else if (world.canBuild(faction, 'bloc') && count('bloc') < 2 && world.unitCount(faction) >= world.unitCap(faction) - 3) {
+    else if (
+      world.canBuild(faction, 'biserica') &&
+      count('biserica') === 0 &&
+      stock.lemn >= world.buildingCost(faction, 'biserica') + ERA_RESERVE &&
+      stock.prune >= world.buildingFoodCost(faction, 'biserica') + ERA_RESERVE
+    ) {
+      kindNext = 'biserica';
+    } else if (
+      world.canBuild(faction, 'bloc') &&
+      count('bloc') < 2 &&
+      world.unitCount(faction) >= world.unitCap(faction) - 3
+    ) {
       kindNext = 'bloc';
     }
     if (!kindNext || !world.canAfford(faction, kindNext)) return null;
@@ -303,8 +314,9 @@ export class SkirmishAi {
     // Don't starve the economy: peasants come first until there are enough.
     const reserve = peasants.length < this.tuning.wantedPeasants ? world.unitCost(faction, 'taran').prune : 0;
 
+    const fighters = soldiers.filter((u) => u.kind !== 'preot');
     const mall = buildings.find((b) => b.kind === 'mall' && b.done);
-    const smecheri = soldiers.filter((u) => u.kind === 'smecher').length;
+    const smecheri = fighters.filter((u) => u.kind === 'smecher').length;
     if (
       mall &&
       smecheri + mall.queue.filter((k) => k === 'smecher').length < WANTED_SMECHERI &&
@@ -315,10 +327,23 @@ export class SkirmishAi {
       return;
     }
 
+    const church = buildings.find((b) => b.kind === 'biserica' && b.done);
+    const priests = soldiers.filter((u) => u.kind === 'preot').length;
+    if (
+      church &&
+      church.queue.length < 2 &&
+      priests + church.queue.filter((k) => k === 'preot').length < 2 &&
+      prune >= world.unitCost(faction, 'preot').prune + reserve &&
+      world.canTrain(faction, church, 'preot')
+    ) {
+      world.issue({ type: 'train', faction, buildingId: church.id, kind: 'preot' });
+      return;
+    }
+
     const camp = buildings.find((b) => b.kind === 'tabara' && b.done);
     if (!camp || camp.queue.length >= 2) return;
     // Keep only the next wave plus a small home guard; the army grows wave by wave.
-    if (soldiers.length + camp.queue.length >= this.waveSize + HOME_GUARD) return;
+    if (fighters.length + camp.queue.length >= this.waveSize + HOME_GUARD) return;
     if (prune < world.unitCost(faction, 'ostas').prune + reserve) return;
     if (world.canTrain(faction, camp)) world.issue({ type: 'train', faction, buildingId: camp.id });
   }
@@ -326,10 +351,12 @@ export class SkirmishAi {
   private command(world: World, court: Building, soldiers: Unit[]): void {
     if (soldiers.length === 0) return;
     const faction = this.faction;
+    const fighters = soldiers.filter((u) => u.kind !== 'preot');
+    const priests = soldiers.filter((u) => u.kind === 'preot');
     const cx = (court.tx * 2 + BUILDINGS.curte.size) * (SUB / 2);
     const cy = (court.ty * 2 + BUILDINGS.curte.size) * (SUB / 2);
 
-    // Home under attack: everybody back.
+    // Home under attack: everybody back (Priests convert intruders instead of meleeing).
     let intruder: Unit | undefined;
     let intruderD = DEFEND_RADIUS * DEFEND_RADIUS;
     for (const u of world.units) {
@@ -342,22 +369,89 @@ export class SkirmishAi {
     }
     if (intruder) {
       // Whoever is already out fighting stays out; the rest defend.
-      const defenders = soldiers.filter((u) => u.order.type !== 'attack');
+      const defenders = fighters.filter((u) => u.order.type !== 'attack');
       if (defenders.length > 0) {
         world.issue({ type: 'attack', faction, unitIds: defenders.map((u) => u.id), targetId: intruder.id });
+      }
+      const idlePriests = priests.filter((u) => u.order.type === 'idle');
+      if (idlePriests.length > 0) {
+        world.issue({ type: 'convert', faction, unitIds: idlePriests.map((u) => u.id), targetId: intruder.id });
+      }
+      return;
+    }
+
+    // Quiet neighbours never march — including against rival Churches during Faith countdowns.
+    if (!this.attacks) return;
+
+    // Urgent Faith Victory counterplay: rally to smash the leading rival's nearest finished Church.
+    const faithTarget = this.pickFaithTarget(world, cx, cy);
+    if (faithTarget) {
+      const rallyFighters = fighters.filter((u) => u.order.type === 'idle');
+      if (rallyFighters.length > 0) {
+        world.issue({ type: 'attack', faction, unitIds: rallyFighters.map((u) => u.id), targetId: faithTarget.id });
+      }
+      const escortPriests = priests.filter(
+        (u) =>
+          u.order.type === 'idle' &&
+          distSq(u.x, u.y, (faithTarget.tx + 1) * SUB, (faithTarget.ty + 1) * SUB) > (6 * SUB) * (6 * SUB),
+      );
+      if (escortPriests.length > 0) {
+        world.issue({
+          type: 'attackMove',
+          faction,
+          unitIds: escortPriests.map((u) => u.id),
+          tx: faithTarget.tx,
+          ty: faithTarget.ty,
+        });
       }
       return;
     }
 
     // Otherwise gather a wave at home, then march on the enemy court.
-    const waiting = soldiers.filter((u) => u.order.type === 'idle');
-    if (!this.attacks || world.tick < this.tuning.firstAttackTick || waiting.length < this.waveSize) return;
+    const waiting = fighters.filter((u) => u.order.type === 'idle');
+    if (world.tick < this.tuning.firstAttackTick || waiting.length < this.waveSize) return;
     const enemyCourt = this.pickTarget(world, cx, cy);
     if (enemyCourt) {
       world.issue({ type: 'attack', faction, unitIds: waiting.slice(0, this.waveSize).map((u) => u.id), targetId: enemyCourt.id });
+      const escortPriests = priests.filter((u) => u.order.type === 'idle');
+      if (escortPriests.length > 0) {
+        world.issue({
+          type: 'attackMove',
+          faction,
+          unitIds: escortPriests.map((u) => u.id),
+          tx: enemyCourt.tx,
+          ty: enemyCourt.ty,
+        });
+      }
       this.waveSize = Math.min(this.tuning.biggestWave, this.waveSize + this.tuning.waveStep);
       this.wavesSent++;
     }
+  }
+
+  /** Nearest finished Church belonging to the rival closest to winning by Faith, if any. */
+  private pickFaithTarget(world: World, cx: number, cy: number): Building | undefined {
+    let bestFaction: FactionId | undefined;
+    let bestCountdown = Infinity;
+    for (const f of world.alive()) {
+      if (f === this.faction) continue;
+      const cd = world.faithCountdown[f];
+      if (cd > 0 && cd < bestCountdown) {
+        bestCountdown = cd;
+        bestFaction = f;
+      }
+    }
+    if (!bestFaction) return undefined;
+    let best: Building | undefined;
+    let bestD = 0;
+    for (const b of world.buildings) {
+      if (b.faction !== bestFaction || b.kind !== 'biserica' || !b.done || b.hp <= 0) continue;
+      const d = distSq(b.tx * SUB, b.ty * SUB, cx, cy);
+      if (!best || d < bestD) {
+        best = b;
+        bestD = d;
+      }
+    }
+    return best;
   }
 
   /** Waves alternate: the closest neighbour that is not the rival, then the rival. */
@@ -407,18 +501,19 @@ export class SkirmishAi {
       return;
     }
 
+    const fighters = soldiers.filter((u) => u.kind !== 'preot');
     const near = 3 * SUB;
     const foesAround = (u: Unit) => enemies.filter((e) => distSq(u.x, u.y, e.x, e.y) <= near * near).length;
     if (ability === 'taunt') {
       // The healthiest soldier with at least two enemies on him does the shouting.
       let best: Unit | undefined;
-      for (const u of soldiers) {
+      for (const u of fighters) {
         if (foesAround(u) >= 2 && (!best || u.hp > best.hp)) best = u;
       }
       if (best) world.issue({ type: 'ability', faction, unitId: best.id });
     } else if (
       (ability === 'palinca' || ability === 'iures') &&
-      soldiers.filter((u) => foesAround(u) >= 1).length >= 2
+      fighters.filter((u) => foesAround(u) >= 1).length >= 2
     ) {
       // A round for everyone once a proper fight is on.
       world.issue({ type: 'ability', faction });

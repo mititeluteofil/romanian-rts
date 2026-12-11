@@ -137,6 +137,16 @@ const TAUNT_TICKS = 50;
 const ATTACK_RANGE = SUB + HALF;
 const AGGRO_RADIUS = 5 * SUB;
 const REPATH_TICKS = 8;
+/** Priest passive heal/cleanse aura, prayer radius, conversion range, leash & cooldowns. */
+const PRIEST_AURA_RADIUS = 4 * SUB;
+const PRIEST_CHURCH_AURA_RADIUS = 6 * SUB;
+const PRIEST_CONVERT_RANGE = 5 * SUB;
+const PRIEST_CONVERT_CANCEL_RANGE = 7 * SUB;
+const PRIEST_HEAL_BASE = 4;
+const PRIEST_PRAY_FRAC = 35;
+const PRIEST_CONVERT_COOLDOWN = 120;
+const PRIEST_CONVERT_COOLDOWN_FAST = 80;
+const PRIEST_CONVERT_BOW_PAUSE = 10;
 
 export type ResourceKind = 'lemn' | 'prune' | 'palinca' | 'credinta';
 export type Stock = Record<ResourceKind, number>;
@@ -183,6 +193,10 @@ export type Order =
       type: 'garrison';
       buildingId: number;
       resume: Resume | null;
+    }
+  | {
+      type: 'convert';
+      targetId: number;
     };
 
 /** The gathering job a peasant should go back to after a detour (building, sheltering). */
@@ -200,11 +214,12 @@ const ORDER_CODE: Readonly<Record<Order['type'], number>> = {
   attack: 4,
   attackMove: 5,
   garrison: 6,
+  convert: 7,
 };
 
 export interface Unit {
   readonly id: number;
-  readonly faction: FactionId;
+  faction: FactionId;
   readonly kind: UnitKind;
   /** Centre position in sub-units. */
   x: number;
@@ -245,17 +260,33 @@ export interface Unit {
   speedBoost: number;
   /** Ticks paused bowing/crossing from Church quirks or blessings (not cleansed by Priest). */
   bowPause: number;
+  /** Ticks remaining before this Priest can start another conversion. */
+  convertCooldown: number;
+  /** Ticks remaining on an active Spovedanie (Wololo) chant. */
+  chantLeft: number;
+  /** Target unit id currently chanted at, 0 when not chanting. */
+  chantTargetId: number;
 }
 
 export type UnitSnapshot = Omit<
   Unit,
-  'blessedTicks' | 'scandalImmune' | 'workBoost' | 'speedBoost' | 'bowPause'
+  | 'blessedTicks'
+  | 'scandalImmune'
+  | 'workBoost'
+  | 'speedBoost'
+  | 'bowPause'
+  | 'convertCooldown'
+  | 'chantLeft'
+  | 'chantTargetId'
 > & {
   readonly blessedTicks?: number;
   readonly scandalImmune?: number;
   readonly workBoost?: number;
   readonly speedBoost?: number;
   readonly bowPause?: number;
+  readonly convertCooldown?: number;
+  readonly chantLeft?: number;
+  readonly chantTargetId?: number;
 };
 
 export interface FactionDebuffs {
@@ -288,6 +319,8 @@ export interface Building {
   done: boolean;
   /** Units waiting to be trained (first is in progress), and ticks left on it. */
   queue: UnitKind[];
+  /** Faith cost paid per queued unit (aligned with `queue`), for exact refund on cancel. */
+  queueCredinta?: number[];
   trainLeft: number;
   /** Cazan: ticks left on the current batch, 0 when idle. */
   distillLeft: number;
@@ -307,8 +340,9 @@ export interface Building {
   garrison?: GarrisonedUnit[];
 }
 
-export type BuildingSnapshot = Omit<Building, 'faithTick'> & {
+export type BuildingSnapshot = Omit<Building, 'faithTick' | 'queueCredinta'> & {
   readonly faithTick?: number;
+  readonly queueCredinta?: readonly number[];
 };
 
 type UnitIds = readonly number[];
@@ -338,7 +372,9 @@ export type Command =
   /** Answer the Porte: pay the tribute, or refuse and take the raid now. */
   | { readonly type: 'haraci'; readonly faction: FactionId; readonly pay: boolean }
   /** Cast Slujbă de protecție from a finished friendly Church. */
-  | { readonly type: 'blessing'; readonly faction: FactionId; readonly buildingId: number };
+  | { readonly type: 'blessing'; readonly faction: FactionId; readonly buildingId: number }
+  /** Order Priests to convert a target enemy unit (Spovedanie / Wololo). */
+  | { readonly type: 'convert'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly targetId: number };
 
 /** What an 'act' command at a tile would do. */
 export type ActKind = 'build' | 'plums' | 'wood' | 'attack' | 'garrison' | 'move';
@@ -379,6 +415,14 @@ export type SimEvent =
   | { readonly type: 'faithCountdown'; readonly faction: FactionId; readonly started: boolean }
   | { readonly type: 'churchDestroyed'; readonly faction: FactionId; readonly lostFaith: number }
   | { readonly type: 'churchQuirk'; readonly faction: FactionId; readonly quirk: ChurchQuirkId; readonly buildingId: number }
+  | { readonly type: 'cleanse'; readonly priestId: number; readonly targetId: number; readonly faction: FactionId }
+  | {
+      readonly type: 'converted';
+      readonly unitId: number;
+      readonly fromFaction: FactionId;
+      readonly toFaction: FactionId;
+      readonly priestId: number;
+    }
   | { readonly type: 'won'; readonly faction: FactionId; readonly reason?: 'conquest' | 'faith' };
 
 export interface WorldOptions {
@@ -528,6 +572,7 @@ export class World {
       buildings: this.buildings.map((b) => ({
         ...b,
         queue: [...b.queue],
+        queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -612,6 +657,9 @@ export class World {
         workBoost: u.workBoost ?? 0,
         speedBoost: u.speedBoost ?? 0,
         bowPause: u.bowPause ?? 0,
+        convertCooldown: u.convertCooldown ?? 0,
+        chantLeft: u.chantLeft ?? 0,
+        chantTargetId: u.chantTargetId ?? 0,
         path: [...u.path],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
@@ -624,6 +672,7 @@ export class World {
         ...b,
         faithTick: b.faithTick ?? 0,
         queue: [...b.queue],
+        queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -791,9 +840,23 @@ export class World {
     return this.price(faction, scaled);
   }
 
-  unitCost(faction: FactionId, kind: UnitKind): { prune: number; lemn: number } {
+  private priestPoolCount(faction: FactionId): number {
+    let n = 0;
+    for (const u of this.units) if (u.faction === faction && u.kind === 'preot' && u.hp > 0) n++;
+    for (const b of this.buildings) {
+      if (b.faction !== faction || b.hp <= 0) continue;
+      for (const k of b.queue) if (k === 'preot') n++;
+    }
+    return n;
+  }
+
+  unitCost(faction: FactionId, kind: UnitKind): { prune: number; lemn: number; credinta: number } {
     const def = FACTIONS[faction].units[kind];
-    return { prune: this.price(faction, def.costPrune), lemn: this.price(faction, def.costLemn) };
+    let credinta = this.price(faction, def.costCredinta ?? 0);
+    if (kind === 'preot' && credinta > 0 && this.priestPoolCount(faction) === 0) {
+      credinta = 0;
+    }
+    return { prune: this.price(faction, def.costPrune), lemn: this.price(faction, def.costLemn), credinta };
   }
 
   trainTime(faction: FactionId, kind: UnitKind): number {
@@ -892,6 +955,7 @@ export class World {
     return (
       stock.prune >= cost.prune &&
       stock.lemn >= cost.lemn &&
+      stock.credinta >= cost.credinta &&
       this.unitCount(faction) + this.queuedUnits(faction) < this.unitCap(faction)
     );
   }
@@ -1007,6 +1071,9 @@ export class World {
       workBoost: 0,
       speedBoost: 0,
       bowPause: 0,
+      convertCooldown: 0,
+      chantLeft: 0,
+      chantTargetId: 0,
     };
     this.units.push(unit);
     return unit;
@@ -1106,6 +1173,7 @@ export class World {
       }
     }
     if (this.haraciOn) this.stepHaraci();
+    if (this.tick % 20 === 0) this.stepPriestPrayer();
     this.stepFaithVictory();
   }
 
@@ -1153,7 +1221,11 @@ export class World {
         const cost = this.unitCost(command.faction, kind);
         this.stock[command.faction].prune -= cost.prune;
         this.stock[command.faction].lemn -= cost.lemn;
+        this.stock[command.faction].credinta -= cost.credinta;
         if (building.queue.length === 0) building.trainLeft = this.trainTime(command.faction, kind);
+        const paid = (building.queueCredinta ??= []);
+        while (paid.length < building.queue.length) paid.push(0);
+        paid.push(cost.credinta);
         building.queue.push(kind);
         break;
       }
@@ -1200,6 +1272,14 @@ export class World {
       case 'blessing':
         this.applyBlessing(command.faction, command.buildingId);
         break;
+      case 'convert': {
+        const target = this.getUnit(command.targetId);
+        if (!target || target.hp <= 0 || target.faction === command.faction) break;
+        for (const unit of this.ownUnits(command.faction, command.unitIds)) {
+          if (unit.kind === 'preot') this.orderConvert(unit, target.id);
+        }
+        break;
+      }
     }
   }
 
@@ -1341,11 +1421,16 @@ export class World {
       building.researchTarget = undefined;
       return;
     }
+    const paidCredinta =
+      building.queueCredinta && building.queueCredinta.length === building.queue.length
+        ? building.queueCredinta.pop()
+        : undefined;
     const kind = building.queue.pop();
     if (!kind) return;
     const cost = this.unitCost(faction, kind);
     this.stock[faction].prune += cost.prune;
     this.stock[faction].lemn += cost.lemn;
+    this.stock[faction].credinta += paidCredinta ?? cost.credinta;
     if (building.queue.length === 0) building.trainLeft = 0;
   }
 
@@ -1600,7 +1685,7 @@ export class World {
       const taunter = unitId === undefined ? undefined : this.getUnit(unitId);
       if (!taunter || taunter.faction !== faction) return;
       for (const enemy of this.units) {
-        if (enemy.faction === faction || !isFighter(enemy.kind)) continue;
+        if (enemy.faction === faction || !isFighter(enemy.kind) || enemy.kind === 'preot') continue;
         if (distSq(taunter.x, taunter.y, enemy.x, enemy.y) > TAUNT_RADIUS * TAUNT_RADIUS) continue;
         const target = enemy.order.type === 'attack' ? enemy.order.target : taunter.id;
         enemy.order = { type: 'attack', target, current: taunter.id, lock: TAUNT_TICKS, repath: 0 };
@@ -1676,7 +1761,21 @@ export class World {
   }
 
   private orderAttack(unit: Unit, targetId: number): void {
+    if (unit.kind === 'preot') {
+      const target = this.resolve(targetId);
+      if (target?.unit && target.unit.faction !== unit.faction) {
+        this.orderConvert(unit, target.unit.id);
+      }
+      return;
+    }
     unit.order = { type: 'attack', target: targetId, current: targetId, lock: 0, repath: 0 };
+  }
+
+  private orderConvert(unit: Unit, targetId: number): void {
+    if (unit.order.type === 'convert' && unit.order.targetId === targetId) return;
+    unit.chantLeft = 0;
+    unit.chantTargetId = 0;
+    unit.order = { type: 'convert', targetId };
   }
 
   private findForest(tx: number, ty: number, radius: number, taken?: ReadonlySet<number>): number {
@@ -1851,6 +1950,7 @@ export class World {
       return;
     }
     if (unit.cooldown > 0) unit.cooldown--;
+    if (unit.convertCooldown > 0) unit.convertCooldown--;
     if (unit.shield > 0) unit.shield--;
     if (unit.blessedTicks > 0) {
       if (this.tick % 10 === 0 && unit.hp < unit.maxHp) {
@@ -1863,22 +1963,43 @@ export class World {
     if (unit.speedBoost > 0) unit.speedBoost--;
     if (unit.drink > 0) {
       unit.drink--;
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
       return;
     }
     if (unit.stun > 0) {
       unit.stun--;
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
       return;
     }
     if (unit.bowPause > 0) {
       unit.bowPause--;
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
       return;
     }
     if (unit.kind === 'smecher') this.stepScandal(unit);
     const order = unit.order;
+    if (order.type !== 'convert' && (unit.chantLeft > 0 || unit.chantTargetId !== 0)) {
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
+    }
+    if (unit.kind === 'preot' && this.tick % 10 === 0 && unit.chantLeft === 0) {
+      this.stepPriestAura(unit);
+    }
     switch (order.type) {
       case 'idle':
-        // Soldiers standing around keep an eye out; peasants mind their own business.
-        if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
+        if (unit.kind === 'preot') {
+          if (unit.convertCooldown === 0 && unit.chantLeft === 0 && !this.hasFriendlyNeedingSupport(unit)) {
+            const enemyId = this.nearestEnemyUnit(unit, PRIEST_CONVERT_RANGE);
+            if (enemyId !== 0) {
+              this.orderConvert(unit, enemyId);
+              if (unit.order.type === 'convert') this.stepConvert(unit, unit.order);
+            }
+          }
+        } else if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
+          // Soldiers standing around keep an eye out; peasants mind their own business.
           const threat = this.nearestEnemy(unit, AGGRO_RADIUS);
           if (threat !== 0) this.orderAttack(unit, threat);
         }
@@ -1888,6 +2009,19 @@ export class World {
         if (unit.path.length === 0) unit.order = { type: 'idle' };
         break;
       case 'attackMove':
+        if (unit.kind === 'preot') {
+          if (unit.convertCooldown === 0 && unit.chantLeft === 0 && !this.hasFriendlyNeedingSupport(unit)) {
+            const enemyId = this.nearestEnemyUnit(unit, PRIEST_CONVERT_RANGE);
+            if (enemyId !== 0) {
+              this.orderConvert(unit, enemyId);
+              if (unit.order.type === 'convert') this.stepConvert(unit, unit.order);
+              break;
+            }
+          }
+          this.walk(unit);
+          if (unit.path.length === 0) unit.order = { type: 'idle' };
+          break;
+        }
         if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
           const threat = this.nearestEnemy(unit, AGGRO_RADIUS);
           if (threat !== 0) {
@@ -1909,6 +2043,9 @@ export class World {
         break;
       case 'attack':
         this.stepAttack(unit, order);
+        break;
+      case 'convert':
+        this.stepConvert(unit, order);
         break;
     }
   }
@@ -1990,14 +2127,181 @@ export class World {
     return best;
   }
 
+  private nearestEnemyUnit(unit: Unit, radius: number): number {
+    const limit = radius * radius;
+    let best = 0;
+    let bestD = 0;
+    for (const other of this.units) {
+      if (other.faction === unit.faction || other.hp <= 0) continue;
+      const d = distSq(unit.x, unit.y, other.x, other.y);
+      if (d <= limit && (best === 0 || d < bestD)) {
+        best = other.id;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  private hasFriendlyNeedingSupport(unit: Unit): boolean {
+    const r2 = PRIEST_AURA_RADIUS * PRIEST_AURA_RADIUS;
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.faction !== unit.faction) continue;
+      if (u.hp >= u.maxHp && u.stun === 0 && u.drink === 0) continue;
+      if (distSq(unit.x, unit.y, u.x, u.y) <= r2) return true;
+    }
+    return false;
+  }
+
+  private stepPriestAura(unit: Unit): void {
+    const r2 = PRIEST_AURA_RADIUS * PRIEST_AURA_RADIUS;
+    let bestHeal: Unit | undefined;
+    let bestMissing = 0;
+    let bestCleanse: Unit | undefined;
+    let bestCleanseD2 = 0;
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.faction !== unit.faction) continue;
+      const d2 = distSq(unit.x, unit.y, u.x, u.y);
+      if (d2 > r2) continue;
+      if (u.hp < u.maxHp) {
+        const missing = u.maxHp - u.hp;
+        if (!bestHeal || missing > bestMissing || (missing === bestMissing && u.id < bestHeal.id)) {
+          bestHeal = u;
+          bestMissing = missing;
+        }
+      }
+      if (u.stun > 0 || u.drink > 0) {
+        if (!bestCleanse || d2 < bestCleanseD2 || (d2 === bestCleanseD2 && u.id < bestCleanse.id)) {
+          bestCleanse = u;
+          bestCleanseD2 = d2;
+        }
+      }
+    }
+    if (bestHeal) {
+      let heal = PRIEST_HEAL_BASE;
+      const healPercent = CHURCHES[unit.faction].healAuraPercent;
+      if (healPercent > 100 && this.nearFinishedChurch(unit, PRIEST_CHURCH_AURA_RADIUS)) {
+        heal = Math.floor((heal * healPercent) / 100);
+      }
+      if (this.hasTech(unit.faction, 'pelerinaj_mare')) {
+        heal += 2;
+      }
+      bestHeal.hp = Math.min(bestHeal.maxHp, bestHeal.hp + heal);
+    }
+    if (bestCleanse) {
+      bestCleanse.stun = 0;
+      bestCleanse.drink = 0;
+      this.events.push({ type: 'cleanse', priestId: unit.id, targetId: bestCleanse.id, faction: unit.faction });
+    }
+  }
+
+  private nearFinishedChurch(unit: Unit, radius: number): boolean {
+    const r2 = radius * radius;
+    for (const b of this.buildings) {
+      if (b.faction !== unit.faction || b.kind !== 'biserica' || !b.done || b.hp <= 0) continue;
+      const c = buildingCenter(b);
+      if (distSq(c.x, c.y, unit.x, unit.y) <= r2) return true;
+    }
+    return false;
+  }
+
+  private stepConvert(unit: Unit, order: Extract<Order, { type: 'convert' }>): void {
+    const target = this.getUnit(order.targetId);
+    if (!target || target.hp <= 0 || target.faction === unit.faction) {
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
+      unit.order = { type: 'idle' };
+      unit.path.length = 0;
+      return;
+    }
+    const d2 = distSq(unit.x, unit.y, target.x, target.y);
+    if (unit.chantLeft === 0) {
+      if (d2 > PRIEST_CONVERT_RANGE * PRIEST_CONVERT_RANGE) {
+        if (unit.path.length === 0 || (this.tick + unit.id) % REPATH_TICKS === 0) {
+          const goal = this.approachUnitTile(target, unit, this.unitDestinations(unit.id));
+          if (goal === -1) {
+            unit.order = { type: 'idle' };
+            return;
+          }
+          this.sendTo(unit, goal);
+        }
+        this.walk(unit);
+        return;
+      }
+      unit.path.length = 0;
+      if (target.x !== unit.x) unit.facing = target.x > unit.x ? 1 : -1;
+      if (unit.convertCooldown > 0) return;
+      unit.chantTargetId = target.id;
+      unit.chantLeft = CHURCHES[unit.faction].convertTicks * (target.kind === 'preot' ? 2 : 1);
+    }
+
+    if (d2 > PRIEST_CONVERT_CANCEL_RANGE * PRIEST_CONVERT_CANCEL_RANGE) {
+      unit.chantLeft = 0;
+      unit.chantTargetId = 0;
+      unit.order = { type: 'idle' };
+      unit.path.length = 0;
+      return;
+    }
+    if (target.x !== unit.x) unit.facing = target.x > unit.x ? 1 : -1;
+    unit.chantLeft--;
+    if (unit.chantLeft === 0) {
+      const oldFaction = target.faction;
+      target.faction = unit.faction;
+      target.order = { type: 'idle' };
+      target.path.length = 0;
+      target.chantLeft = 0;
+      target.chantTargetId = 0;
+      target.bowPause = PRIEST_CONVERT_BOW_PAUSE;
+      target.expires = 0;
+      if (this.hasTech(unit.faction, 'slujba_iute')) {
+        target.blessedTicks = Math.max(target.blessedTicks, 100);
+      }
+      for (const other of this.units) {
+        if (other.faction !== unit.faction) continue;
+        if (other.order.type === 'attack' && (other.order.current === target.id || other.order.target === target.id)) {
+          other.order = { type: 'idle' };
+          other.path.length = 0;
+        } else if (other.id !== unit.id && other.order.type === 'convert' && other.order.targetId === target.id) {
+          other.chantLeft = 0;
+          other.chantTargetId = 0;
+          other.order = { type: 'idle' };
+          other.path.length = 0;
+        }
+      }
+      unit.convertCooldown = this.hasTech(unit.faction, 'slujba_iute')
+        ? PRIEST_CONVERT_COOLDOWN_FAST
+        : PRIEST_CONVERT_COOLDOWN;
+      unit.chantTargetId = 0;
+      unit.order = { type: 'idle' };
+      this.events.push({
+        type: 'converted',
+        unitId: target.id,
+        fromFaction: oldFaction,
+        toFaction: unit.faction,
+        priestId: unit.id,
+      });
+    }
+  }
+
   private stepAttack(unit: Unit, order: Extract<Order, { type: 'attack' }>): void {
+    if (unit.kind === 'preot') {
+      const target = this.resolve(order.current) ?? this.resolve(order.target);
+      if (target?.unit && target.unit.faction !== unit.faction) {
+        this.orderConvert(unit, target.unit.id);
+      } else {
+        unit.order = { type: 'idle' };
+        unit.path.length = 0;
+      }
+      return;
+    }
     if (order.lock > 0) order.lock--;
     let current = this.resolve(order.current);
+    if (current && (current.unit ?? current.building).faction === unit.faction) current = undefined;
     if (!current) {
-      // What he was fighting is gone: back to the original target, if any.
+      // What he was fighting is gone (or converted): back to the original target, if any.
       order.lock = 0;
       order.current = order.target;
       current = this.resolve(order.target);
+      if (current && (current.unit ?? current.building).faction === unit.faction) current = undefined;
     }
     // On the way to a building, defenders come first — but an army on a siege
     // leaves the peasants alone. With nothing left to hit, anything will do.
@@ -2437,6 +2741,9 @@ export class World {
     if (building.queue.length > 0 && !slowDosar) {
       building.trainLeft--;
       if (building.trainLeft <= 0) {
+        if (building.queueCredinta && building.queueCredinta.length === building.queue.length) {
+          building.queueCredinta.shift();
+        }
         const kind = building.queue.shift()!;
         // Step out onto a free tile, not onto somebody's head.
         const taken = new Set<number>();
@@ -2651,6 +2958,19 @@ export class World {
     }
   }
 
+  private stepPriestPrayer(): void {
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.kind !== 'preot' || u.order.type !== 'idle') continue;
+      if (!this.nearFinishedChurch(u, PRIEST_AURA_RADIUS)) continue;
+      this.faithFrac[u.faction] += PRIEST_PRAY_FRAC;
+      if (this.faithFrac[u.faction] >= 100) {
+        const gained = Math.floor(this.faithFrac[u.faction] / 100);
+        this.faithFrac[u.faction] %= 100;
+        this.stock[u.faction].credinta += gained;
+      }
+    }
+  }
+
   private stepFaithVictory(): void {
     if (this.peaceful || this.winner !== null) return;
     for (const f of PLAYABLE_FACTION_IDS) {
@@ -2770,6 +3090,10 @@ export class World {
         u.workBoost,
         u.speedBoost,
         u.bowPause,
+        u.convertCooldown,
+        u.chantLeft,
+        u.chantTargetId,
+        u.order.type === 'convert' ? u.order.targetId : 0,
         ORDER_CODE[u.order.type],
       );
     }
@@ -2787,6 +3111,9 @@ export class World {
         b.faithTick,
         b.researchLeft ?? 0,
       );
+      if (b.queueCredinta && b.queueCredinta.length > 0) {
+        for (const c of b.queueCredinta) values.push(c);
+      }
       if (b.garrison && b.garrison.length > 0) {
         values.push(b.garrison.length);
         for (const g of b.garrison) values.push(g.hp);
