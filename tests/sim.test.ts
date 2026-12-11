@@ -5,8 +5,21 @@ import {
   BUILDING_CATEGORIES,
   BUILDINGS,
   buildingsInCategory,
+  TECHS,
   visibleBuildCategories,
+  type TechId,
 } from '../src/data/buildings';
+import {
+  BLESSING_COOLDOWN_TICKS,
+  BLESSING_COST,
+  BLESSING_PAUSE_TICKS,
+  CHURCH_FAITH_WEIGHTS,
+  CHURCHES,
+  churchNameForEra,
+  FAITH_CHURCH_LOSS,
+  FAITH_VICTORY_GOAL,
+  FAITH_VICTORY_TICKS,
+} from '../src/data/churches';
 import {
   clearSave,
   DEFAULT_NICKNAME,
@@ -22,7 +35,18 @@ import { GameMap, generateRomania, latToY, lonToX, placeTile, Terrain } from '..
 import { findPath, nearestPassable, nearestTile } from '../src/sim/pathfinding';
 import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
 import { ERAS, LAST_ERA } from '../src/data/eras';
-import { FACTION_IDS, isRival, PLAYABLE_FACTION_IDS, RAIDERS } from '../src/data/factions';
+import {
+  ALL_FACTION_IDS,
+  FACTION_IDS,
+  FACTIONS,
+  isFighter,
+  isRival,
+  PLAYABLE_FACTION_IDS,
+  PREOT,
+  PRIEST_LINES,
+  PRIEST_SPECIAL_LINES,
+  RAIDERS,
+} from '../src/data/factions';
 import { LockstepSink, TURN_TICKS, type RelayClientMsg } from '../src/net/lockstep';
 import {
   BRIBE_PRUNE,
@@ -1596,11 +1620,18 @@ describe('building categories', () => {
     }
   });
 
-  it('hides empty categories in Era 0 for moldova with drinks enabled', () => {
+  it('shows cultura category with locked biserica in Era 0 and unlocked in Era 1 for moldova', () => {
     expect(visibleBuildCategories('moldova', 0, true).map((c) => c.id)).toEqual([
       'economie',
       'militar',
       'aparare',
+      'cultura',
+    ]);
+    expect(buildingsInCategory('cultura', 'moldova', 0, true)).toEqual([
+      { kind: 'biserica', locked: true, unlockEra: 1 },
+    ]);
+    expect(buildingsInCategory('cultura', 'moldova', 1, true)).toEqual([
+      { kind: 'biserica', locked: false, unlockEra: 1 },
     ]);
   });
 
@@ -1632,5 +1663,128 @@ describe('building categories', () => {
     const entries = buildingsInCategory('economie', 'moldova', 4, true);
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((e) => e.locked === false)).toBe(true);
+  });
+});
+
+describe('churches and faith data', () => {
+  it('defines unique church profiles for every playable faction with exact modifiers and constants', () => {
+    const names = new Set<string>();
+    for (const f of PLAYABLE_FACTION_IDS) {
+      const profile = CHURCHES[f];
+      expect(profile.faction).toBe(f);
+      expect(profile.name.length).toBeGreaterThan(0);
+      expect(profile.quirk).not.toBe('none');
+      expect(profile.joke.length).toBeGreaterThan(0);
+      names.add(profile.name);
+    }
+    expect(names.size).toBe(PLAYABLE_FACTION_IDS.length);
+
+    expect(CHURCHES.ardeal.garrisonCap).toBe(6);
+    expect(CHURCHES.ardeal.buildTimePercent).toBe(130);
+    expect(CHURCHES.ardeal.hpPercent).toBe(135);
+    expect(CHURCHES.ardeal.quirk).toBe('biertan');
+
+    expect(CHURCHES.tara.costPercent).toBe(120);
+    expect(CHURCHES.tara.hpPercent).toBe(115);
+    expect(CHURCHES.tara.quirk).toBe('brancoveanu');
+    expect(churchNameForEra('tara', 1)).toBe('Biserică Brâncovenească');
+    expect(churchNameForEra('tara', 4)).toBe('Catedrala Neamului');
+
+    expect(CHURCHES.moldova.faithPercent).toBe(125);
+    expect(CHURCHES.moldova.quirk).toBe('voronet');
+
+    expect(CHURCHES.oltenia.convertTicks).toBe(28);
+    expect(CHURCHES.oltenia.blessingDuration).toBe(200);
+    expect(CHURCHES.oltenia.blessingDamageBonusPercent).toBe(15);
+    expect(CHURCHES.oltenia.quirk).toBe('horezu');
+
+    expect(CHURCHES.dobrogea.hpPercent).toBe(80);
+    expect(CHURCHES.dobrogea.healAuraPercent).toBe(150);
+    expect(CHURCHES.dobrogea.quirk).toBe('dervent');
+
+    expect(CHURCHES.otomani.quirk).toBe('none');
+    expect(CHURCHES.otomani.name).toBe('Geamie');
+
+    expect(FAITH_VICTORY_GOAL).toBe(500);
+    expect(FAITH_VICTORY_TICKS).toBe(600);
+    expect(FAITH_CHURCH_LOSS).toBe(150);
+    expect(CHURCH_FAITH_WEIGHTS).toEqual([100, 70, 50, 30]);
+    expect(BLESSING_COST).toBe(40);
+    expect(BLESSING_COOLDOWN_TICKS).toBe(450);
+    expect(BLESSING_PAUSE_TICKS).toBe(20);
+  });
+
+  it('registers biserica and all 8 faith techs with costCredinta and exclusive faction perks', () => {
+    expect(BUILD_MENU).toContain('biserica');
+    expect(BUILDINGS.biserica).toMatchObject({
+      kind: 'biserica',
+      category: 'cultura',
+      era: 1,
+      size: 2,
+      costLemn: 75,
+      costPrune: 25,
+      buildTicks: 140,
+      hp: 520,
+      blocks: true,
+      trains: ['preot'],
+    });
+
+    const faithTechIds: TechId[] = [
+      'clopot_alarma',
+      'acatist_recolta',
+      'cutia_pos',
+      'voronet_albastru',
+      'camera_impacarii',
+      'acatist_prioritar',
+      'slujba_iute',
+      'pelerinaj_mare',
+    ];
+    for (const id of faithTechIds) {
+      const def = TECHS[id];
+      expect(def.building).toBe('biserica');
+      expect(def.costLemn).toBe(0);
+      expect(def.costPrune).toBe(0);
+      expect(def.costCredinta).toBeGreaterThan(0);
+    }
+
+    expect(TECHS.clopot_alarma).toMatchObject({ era: 1, costCredinta: 40 });
+    expect(TECHS.acatist_recolta).toMatchObject({ era: 1, costCredinta: 50 });
+    expect(TECHS.cutia_pos).toMatchObject({ era: 4, costCredinta: 80 });
+    expect(TECHS.clopot_alarma.only).toBeUndefined();
+    expect(TECHS.acatist_recolta.only).toBeUndefined();
+    expect(TECHS.cutia_pos.only).toBeUndefined();
+
+    for (const f of PLAYABLE_FACTION_IDS) {
+      const exclusives = faithTechIds.filter((id) => TECHS[id].only === f);
+      expect(exclusives).toHaveLength(1);
+    }
+    expect(TECHS.voronet_albastru).toMatchObject({ era: 1, only: 'moldova', costCredinta: 45 });
+    expect(TECHS.camera_impacarii).toMatchObject({ era: 1, only: 'ardeal', costCredinta: 45 });
+    expect(TECHS.acatist_prioritar).toMatchObject({ era: 1, only: 'tara', costCredinta: 50 });
+    expect(TECHS.slujba_iute).toMatchObject({ era: 1, only: 'oltenia', costCredinta: 50 });
+    expect(TECHS.pelerinaj_mare).toMatchObject({ era: 1, only: 'dobrogea', costCredinta: 45 });
+  });
+
+  it('registers PREOT on every faction and exports priest lines', () => {
+    expect(PREOT).toEqual({
+      name: 'Preot',
+      hp: 35,
+      damage: 0,
+      cooldown: 10,
+      costPrune: 20,
+      costLemn: 0,
+      costCredinta: 15,
+      trainTicks: 100,
+      speedPercent: 95,
+    });
+    expect(isFighter('preot')).toBe(true);
+    for (const f of ALL_FACTION_IDS) {
+      expect(FACTIONS[f].units.preot).toEqual(PREOT);
+    }
+    expect(PRIEST_LINES.select.length).toBeGreaterThan(0);
+    expect(PRIEST_SPECIAL_LINES.heal.length).toBeGreaterThan(0);
+    expect(PRIEST_SPECIAL_LINES.chant.length).toBeGreaterThan(0);
+    expect(PRIEST_SPECIAL_LINES.convert.length).toBeGreaterThan(0);
+    expect(PRIEST_SPECIAL_LINES.blessing.length).toBeGreaterThan(0);
   });
 });

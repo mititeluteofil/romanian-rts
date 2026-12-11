@@ -15,7 +15,8 @@ export type BuildingKind =
   | 'cherhana'
   | 'gater'
   | 'bloc'
-  | 'mall';
+  | 'mall'
+  | 'biserica';
 
 export type BuildingCategory = 'economie' | 'militar' | 'aparare' | 'cultura';
 
@@ -39,6 +40,8 @@ export interface BuildingDef {
   readonly size: number;
   /** Cost in wood, before the era's prices. */
   readonly costLemn: number;
+  /** Optional cost in food/plums, before faction/era modifiers. */
+  readonly costPrune?: number;
   /** Builder-ticks of work at 100% build speed. */
   readonly buildTicks: number;
   /** Hit points at 100% (factions scale this). */
@@ -232,6 +235,20 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     era: 4,
     description: 'Aici se fac țăranii de azi. Și băieții de băieți, care fac scandal.',
   },
+  biserica: {
+    kind: 'biserica',
+    name: 'Biserică',
+    category: 'cultura',
+    size: 2,
+    costLemn: 75,
+    costPrune: 25,
+    buildTicks: 140,
+    hp: 520,
+    blocks: true,
+    trains: ['preot'],
+    era: 1,
+    description: 'Aduce Credință, formează preoți și ține slujbe de protecție pentru oaste.',
+  },
 };
 
 /** What a peasant can put up, in menu order. */
@@ -248,6 +265,7 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'gater',
   'bloc',
   'mall',
+  'biserica',
 ];
 
 export interface CategoryBuildingEntry {
@@ -296,7 +314,15 @@ export type TechId =
   | 'pila'
   | 'dosar'
   | 'para'
-  | 'pana_curent';
+  | 'pana_curent'
+  | 'clopot_alarma'
+  | 'acatist_recolta'
+  | 'cutia_pos'
+  | 'voronet_albastru'
+  | 'camera_impacarii'
+  | 'acatist_prioritar'
+  | 'slujba_iute'
+  | 'pelerinaj_mare';
 
 export interface TechDef {
   readonly id: TechId;
@@ -305,6 +331,8 @@ export interface TechDef {
   readonly era: number;
   readonly costLemn: number;
   readonly costPrune: number;
+  readonly costCredinta?: number;
+  readonly only?: FactionId;
   readonly researchTicks: number;
   /** True if this research applies a timed debuff / sabotage to a rival faction. */
   readonly isDebuff?: boolean;
@@ -394,6 +422,99 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     researchTicks: 90,
     isDebuff: true,
     description: 'Oprește gaterul și cazanul rivalului timp de 30s.',
+  },
+  clopot_alarma: {
+    id: 'clopot_alarma',
+    name: 'Clopot de alarmă',
+    building: 'biserica',
+    era: 1,
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 40,
+    researchTicks: 80,
+    description: 'Prelungește termenul pentru haraci cu +15s și grăbește focul din clădirile cu țărani adăpostiți cu +30%.',
+  },
+  acatist_recolta: {
+    id: 'acatist_recolta',
+    name: 'Acatist pentru recoltă',
+    building: 'biserica',
+    era: 1,
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 50,
+    researchTicks: 80,
+    description: 'Țăranii adună cu +20% mai repede, dar din când în când se opresc 1.5s să-și facă cruce.',
+  },
+  cutia_pos: {
+    id: 'cutia_pos',
+    name: 'Cutia milei cu POS',
+    building: 'biserica',
+    era: 4,
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 80,
+    researchTicks: 100,
+    description: 'Bisericile terminate aduc +2 lemne și +2 hrană la fiecare 6s cât timp au cel puțin 2 unități aliate în jur.',
+  },
+  voronet_albastru: {
+    id: 'voronet_albastru',
+    name: 'Albastru de Voroneț',
+    building: 'biserica',
+    era: 1,
+    only: 'moldova',
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 45,
+    researchTicks: 80,
+    description: 'Mănăstirile produc încă +20% Credință, iar sporul de muncă după slujbă ține 30s în loc de 20s.',
+  },
+  camera_impacarii: {
+    id: 'camera_impacarii',
+    name: 'Camera împăcării',
+    building: 'biserica',
+    era: 1,
+    only: 'ardeal',
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 45,
+    researchTicks: 80,
+    description: 'Camera împăcării vindecă și țăranii adăpostiți, iar oștenii din preajma bisericii au +15% viață maximă.',
+  },
+  acatist_prioritar: {
+    id: 'acatist_prioritar',
+    name: 'Acatist prioritar',
+    building: 'biserica',
+    era: 1,
+    only: 'tara',
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 50,
+    researchTicks: 80,
+    description: 'Mărește raza acatistelor la 8 dale și fiecare șpagă reușită aduce +15 Credință.',
+  },
+  slujba_iute: {
+    id: 'slujba_iute',
+    name: 'Slujbă pe repede-nainte',
+    building: 'biserica',
+    era: 1,
+    only: 'oltenia',
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 50,
+    researchTicks: 80,
+    description: 'Scade așteptarea conversiei de la 12s la 8s și dă dușmanilor convertiți 10s de Iureș.',
+  },
+  pelerinaj_mare: {
+    id: 'pelerinaj_mare',
+    name: 'Pelerinaj la malul mării',
+    building: 'biserica',
+    era: 1,
+    only: 'dobrogea',
+    costLemn: 0,
+    costPrune: 0,
+    costCredinta: 45,
+    researchTicks: 80,
+    description: 'Dublează peștele adus din pelerinaj (+2) și sporește vindecarea preoților cu +2 HP.',
   },
 };
 
