@@ -1775,6 +1775,7 @@ export class World {
     if (unit.order.type === 'convert' && unit.order.targetId === targetId) return;
     unit.chantLeft = 0;
     unit.chantTargetId = 0;
+    unit.path.length = 0;
     unit.order = { type: 'convert', targetId };
   }
 
@@ -2145,7 +2146,7 @@ export class World {
   private hasFriendlyNeedingSupport(unit: Unit): boolean {
     const r2 = PRIEST_AURA_RADIUS * PRIEST_AURA_RADIUS;
     for (const u of this.units) {
-      if (u.hp <= 0 || u.faction !== unit.faction) continue;
+      if (u.hp <= 0 || u.id === unit.id || u.faction !== unit.faction) continue;
       if (u.hp >= u.maxHp && u.stun === 0 && u.drink === 0) continue;
       if (distSq(unit.x, unit.y, u.x, u.y) <= r2) return true;
     }
@@ -2257,9 +2258,16 @@ export class World {
       }
       for (const other of this.units) {
         if (other.faction !== unit.faction) continue;
-        if (other.order.type === 'attack' && (other.order.current === target.id || other.order.target === target.id)) {
-          other.order = { type: 'idle' };
-          other.path.length = 0;
+        if (other.order.type === 'attack') {
+          if (other.order.target === target.id) {
+            other.order = { type: 'idle' };
+            other.path.length = 0;
+          } else if (other.order.current === target.id) {
+            other.order.current = other.order.target;
+            other.order.lock = 0;
+            other.order.repath = 0;
+            other.path.length = 0;
+          }
         } else if (other.id !== unit.id && other.order.type === 'convert' && other.order.targetId === target.id) {
           other.chantLeft = 0;
           other.chantTargetId = 0;

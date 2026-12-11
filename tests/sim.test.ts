@@ -2674,4 +2674,64 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     expect(qSoldiers.some((u) => u.order.type === 'attack')).toBe(false);
     expect(qTargetChurch.hp).toBe(qTargetChurch.maxHp);
   });
+
+  it('priest review fixes: clears stale path on convert, preserves siege target on intercept conversion, and lets lone damaged priest auto-convert', () => {
+    // 1. Redirecting a moving Priest via convert immediately clears old path & repaths toward target
+    const w1 = priestArena();
+    const movingPriest = w1.spawnUnit('ardeal', 15, 6, 'preot');
+    w1.issue({ type: 'move', faction: 'ardeal', unitIds: [movingPriest.id], tx: 5, ty: 6 });
+    w1.step();
+    expect(movingPriest.path.length).toBeGreaterThan(0);
+    const xBeforeRedirect = movingPriest.x;
+
+    const eastFoe = w1.spawnUnit('moldova', 25, 6, 'ostas');
+    eastFoe.drink = 500;
+    w1.issue({ type: 'convert', faction: 'ardeal', unitIds: [movingPriest.id], targetId: eastFoe.id });
+    w1.step();
+    expect(movingPriest.x).toBeGreaterThan(xBeforeRedirect);
+    expect(movingPriest.facing).toBe(1);
+
+    // 2. Converting an interceptor restores friendly fighter's siege order.target instead of wiping it to idle
+    const w2 = priestArena();
+    const mCourt = w2.courtOf('moldova')!;
+    const sieger = w2.spawnUnit('ardeal', 20, 6, 'ostas');
+    const interceptor = w2.spawnUnit('moldova', 23, 6, 'ostas');
+    interceptor.hp = 300;
+    interceptor.drink = 500;
+    const supportPriest = w2.spawnUnit('ardeal', 23, 10, 'preot');
+    w2.issue({ type: 'attack', faction: 'ardeal', unitIds: [sieger.id], targetId: mCourt.id });
+    run(w2, 6);
+    expect(sieger.order).toMatchObject({ type: 'attack', target: mCourt.id, current: interceptor.id });
+
+    w2.issue({ type: 'convert', faction: 'ardeal', unitIds: [supportPriest.id], targetId: interceptor.id });
+    run(w2, 35);
+    expect(interceptor.faction).toBe('ardeal');
+    expect(sieger.order.type).toBe('attack');
+    if (sieger.order.type === 'attack') {
+      expect(sieger.order.target).toBe(mCourt.id);
+      expect(sieger.order.current).toBe(mCourt.id);
+    }
+
+    // 3. Lone damaged Priest still self-heals on 10-tick aura yet auto-converts nearby enemy instead of stalling
+    const w3 = priestArena();
+    const lonePriest = w3.spawnUnit('ardeal', 15, 6, 'preot');
+    lonePriest.hp = 10;
+    const foe = w3.spawnUnit('moldova', 19, 6, 'ostas');
+    foe.drink = 500;
+    w3.step();
+    expect(lonePriest.hp).toBe(14);
+    expect(lonePriest.chantLeft).toBe(34);
+    run(w3, 34);
+    expect(foe.faction).toBe('ardeal');
+
+    // Verify attackMove lone damaged Priest also auto-converts immediately
+    const w4 = priestArena();
+    const movePriest = w4.spawnUnit('ardeal', 15, 6, 'preot');
+    movePriest.hp = 10;
+    const foe4 = w4.spawnUnit('moldova', 19, 6, 'ostas');
+    foe4.drink = 500;
+    w4.issue({ type: 'attackMove', faction: 'ardeal', unitIds: [movePriest.id], tx: 22, ty: 6 });
+    run(w4, 35);
+    expect(foe4.faction).toBe('ardeal');
+  });
 });
