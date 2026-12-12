@@ -10,6 +10,7 @@ export function buildingLookForEra(kind: BuildingKind, era: number): number {
   if (kind === 'curte') return COURT_LOOKS[era] ?? 0;
   if (kind === 'zid') return era >= 3 ? 2 : era >= 1 ? 1 : 0;
   if (kind === 'turn') return era >= 2 ? 1 : 0;
+  if (kind === 'biserica') return era >= 4 ? 1 : 0;
   return 0;
 }
 
@@ -162,6 +163,210 @@ class IsoDrawer {
       [this.pt(uFace, v0, z0), this.pt(uFace, v1, z0), this.pt(uFace, v1, z1), this.pt(uFace, v0, z1)],
       fill,
     );
+  }
+
+  /** Gold or iron cross rising from (u, v, zBase). */
+  cross(u: number, v: number, zBase: number, height = 0.55, color = '#f2c230'): void {
+    const ctx = this.ctx;
+    const [bx, by] = this.pt(u, v, zBase);
+    const [tx, ty] = this.pt(u, v, zBase + height);
+    const armY = by + (ty - by) * 0.62;
+    const armSpan = Math.max(3, Math.round((by - ty) * 0.38));
+    ctx.strokeStyle = 'rgba(20, 14, 8, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(tx, ty);
+    ctx.moveTo(tx - armSpan, armY);
+    ctx.lineTo(tx + armSpan, armY);
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(tx, ty);
+    ctx.moveTo(tx - armSpan, armY);
+    ctx.lineTo(tx + armSpan, armY);
+    ctx.stroke();
+  }
+
+  /** Rounded cupola/dome seated at (u, v, zBase) with pixel radius & height. */
+  dome(u: number, v: number, zBase: number, rx: number, ry: number, fill: string, rim: string): void {
+    const ctx = this.ctx;
+    const [cx, cy] = this.pt(u, v, zBase);
+    ctx.fillStyle = rim;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, Math.max(3, rx * 0.45), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, Math.PI, Math.PI * 2);
+    ctx.lineTo(cx + rx, cy);
+    ctx.ellipse(cx, cy, rx, Math.max(2.5, rx * 0.4), 0, 0, Math.PI);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(24, 16, 10, 0.45)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+}
+
+/** Per-principality procedural church architecture + Era 4 Catedrala Neamului for Țara Românească. */
+function drawBisericaSprite(d: IsoDrawer, faction: FactionDef, look: number): void {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+  d.groundPad(0.95, 'rgba(136, 126, 98, 0.52)', 'rgba(92, 82, 60, 0.42)');
+  d.shadow(-0.85, -0.85, 0.85, 0.85, 0.24);
+
+  switch (faction.id) {
+    case 'moldova': {
+      // Voroneț painted blue exterior + steep Moldovan shingle roof & octagonal lantern tower
+      d.box(-0.78, -0.68, 0.78, 0.68, 0, 0.18, 0x7c786e);
+      d.box(-0.72, -0.6, 0.72, 0.6, 0.18, 1.12, 0x1b5eb8);
+      for (const u of [-0.52, -0.22, 0.22, 0.52]) {
+        d.frontLeftRect(u - 0.08, u + 0.08, 0.605, 0.34, 0.96, '#e7c36a');
+        d.frontLeftRect(u - 0.05, u + 0.05, 0.608, 0.4, 0.9, '#124694');
+      }
+      d.frontRightRect(0.725, -0.42, -0.16, 0.36, 0.92, '#d8b45c');
+      d.frontRightRect(0.725, 0.16, 0.42, 0.36, 0.92, '#d8b45c');
+      d.frontLeftRect(-0.14, 0.14, 0.608, 0.18, 0.74, '#3d2412');
+      d.frontLeftRect(-0.18, 0.18, 0.61, 0.98, 1.08, trimCss);
+      d.pyramidRoof(-0.88, -0.78, 0.88, 0.78, 1.1, 2.08, 0x4e321c);
+      d.box(-0.28, -0.28, 0.28, 0.28, 1.65, 2.52, 0x1b5eb8);
+      d.frontLeftRect(-0.08, 0.08, 0.285, 1.85, 2.34, '#e7c36a');
+      d.pyramidRoof(-0.36, -0.36, 0.36, 0.36, 2.52, 3.42, 0x442a16);
+      d.cross(0, 0, 3.4, 0.62);
+      break;
+    }
+
+    case 'ardeal': {
+      // Fortified whitewashed curtain wall + Saxon clock/bell spire
+      d.box(-0.88, -0.82, 0.88, 0.82, 0, 0.82, 0xdfd9c8);
+      d.box(-0.9, -0.84, 0.9, -0.68, 0.82, 0.98, 0x6b4728);
+      d.box(-0.9, 0.68, 0.9, 0.84, 0.82, 0.98, 0x6b4728);
+      d.box(-0.78, -0.72, 0.78, 0.72, 0.82, 0.86, 0x9b9586);
+      d.frontLeftRect(-0.2, 0.2, 0.825, 0.0, 0.56, '#3e2715');
+      d.frontLeftRect(-0.76, -0.36, 0.825, 0.62, 0.72, trimCss);
+      d.box(-0.56, -0.48, 0.56, 0.48, 0.84, 1.48, 0xefe9d6);
+      d.pyramidRoof(-0.64, -0.56, 0.64, 0.56, 1.46, 2.15, 0xa63e28);
+      d.box(-0.28, -0.28, 0.28, 0.28, 1.7, 2.72, 0xdfd9c8);
+      const [cx, cy] = d.pt(0, 0.285, 2.38);
+      ctx.fillStyle = '#f6f0dc';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2a221b';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx, cy - 2.5);
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 2, cy);
+      ctx.stroke();
+      d.pyramidRoof(-0.34, -0.34, 0.34, 0.34, 2.72, 3.65, 0x8c3020);
+      d.cross(0, 0, 3.63, 0.55);
+      break;
+    }
+
+    case 'tara': {
+      if (look >= 1) {
+        // Era 4: Catedrala Neamului (99% gata) — golden domes + tiny construction crane!
+        d.box(-0.88, -0.8, 0.88, 0.8, 0, 0.22, 0xa69d8b);
+        d.box(-0.82, -0.72, 0.82, 0.72, 0.22, 1.56, 0xebe0c8);
+        for (const u of [-0.56, -0.2, 0.2, 0.56]) {
+          d.frontLeftRect(u - 0.08, u + 0.08, 0.725, 0.22, 0.92, '#4c3826');
+        }
+        d.frontLeftRect(-0.22, 0.22, 0.728, 0.22, 0.96, '#2e2218');
+        d.frontLeftRect(-0.68, 0.68, 0.728, 1.32, 1.4, trimCss);
+        // Side golden-domed turrets
+        for (const [tu, tv] of [
+          [-0.48, -0.36],
+          [0.48, -0.36],
+        ] as const) {
+          d.box(tu - 0.2, tv - 0.2, tu + 0.2, tv + 0.2, 1.56, 2.25, 0xe7d9be);
+          d.dome(tu, tv, 2.25, 9, 9, '#e8b422', '#9e720c');
+          d.cross(tu, tv, 2.65, 0.42);
+        }
+        // Grand central drum + golden dome
+        d.box(-0.36, -0.36, 0.36, 0.36, 1.56, 2.62, 0xf2e8d2);
+        d.frontLeftRect(-0.22, 0.22, 0.365, 1.8, 2.42, '#7d9ab0');
+        d.dome(0, 0, 2.62, 16, 16, '#f5c736', '#b88612');
+        d.cross(0, 0, 3.38, 0.65);
+        // Tiny yellow tower crane on the back-right corner ("99% gata")
+        const [cbx, cby] = d.pt(0.76, -0.62, 0.22);
+        const [ctxTopX, ctxTopY] = d.pt(0.76, -0.62, 3.65);
+        const [jibX, jibY] = d.pt(0.18, -0.62, 3.65);
+        ctx.strokeStyle = '#d99e1a';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(cbx, cby);
+        ctx.lineTo(ctxTopX, ctxTopY);
+        ctx.lineTo(jibX, jibY);
+        ctx.stroke();
+        ctx.strokeStyle = '#383838';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(jibX + 4, jibY);
+        ctx.lineTo(jibX + 4, jibY + 12);
+        ctx.stroke();
+      } else {
+        // Era 1–3: Cream Brâncovenesc stone arches & terracotta domes
+        d.box(-0.82, -0.72, 0.82, 0.72, 0, 0.2, 0x998e7a);
+        d.box(-0.76, -0.64, 0.76, 0.64, 0.2, 1.15, 0xf1e6cf);
+        for (const u of [-0.52, -0.18, 0.18, 0.52]) {
+          d.frontLeftRect(u - 0.1, u + 0.1, 0.645, 0.2, 0.76, '#593722');
+        }
+        d.frontLeftRect(-0.62, 0.62, 0.648, 0.94, 1.02, trimCss);
+        d.pyramidRoof(-0.84, -0.72, 0.84, 0.72, 1.13, 1.72, 0xb85232);
+        d.box(-0.28, -0.28, 0.28, 0.28, 1.52, 2.3, 0xf1e6cf);
+        d.dome(0, 0, 2.3, 13, 13, '#b85232', '#7e341e');
+        d.cross(0, 0, 2.95, 0.6);
+      }
+      break;
+    }
+
+    case 'oltenia': {
+      // Warm ochre Horezu stone cloister & arched porch
+      d.box(-0.84, -0.74, 0.84, 0.74, 0, 0.2, 0x8e7c5d);
+      d.box(-0.76, -0.64, 0.76, 0.64, 0.2, 1.16, 0xd8b478);
+      for (const u of [-0.48, 0, 0.48]) {
+        d.frontLeftRect(u - 0.13, u + 0.13, 0.645, 0.2, 0.78, '#6c4623');
+      }
+      d.frontLeftRect(-0.66, 0.66, 0.648, 0.96, 1.05, trimCss);
+      d.frontRightRect(0.765, -0.4, 0.4, 0.56, 0.92, '#7d532b');
+      d.pyramidRoof(-0.86, -0.74, 0.86, 0.74, 1.14, 1.8, 0x9c4828);
+      d.box(-0.26, -0.26, 0.26, 0.26, 1.56, 2.34, 0xe7ca96);
+      d.dome(0, 0, 2.34, 12, 12, '#9c4828', '#682c16');
+      d.cross(0, 0, 2.95, 0.58);
+      break;
+    }
+
+    case 'dobrogea': {
+      // Sunlit limestone coastal basilica with turquoise trim
+      d.box(-0.82, -0.72, 0.82, 0.72, 0, 0.18, 0xc9be9e);
+      d.box(-0.74, -0.62, 0.74, 0.62, 0.18, 1.1, 0xf2ead6);
+      d.frontLeftRect(-0.74, 0.74, 0.625, 0.92, 1.06, '#27999c');
+      d.frontRightRect(0.745, -0.62, 0.62, 0.92, 1.06, '#1f7c7f');
+      d.frontLeftRect(-0.16, 0.16, 0.626, 0.18, 0.74, '#366f73');
+      d.frontLeftRect(-0.56, -0.32, 0.626, 0.44, 0.78, trimCss);
+      d.frontLeftRect(0.32, 0.56, 0.626, 0.44, 0.78, trimCss);
+      d.pyramidRoof(-0.84, -0.72, 0.84, 0.72, 1.08, 1.68, 0xc47346);
+      d.box(-0.25, -0.25, 0.25, 0.25, 1.48, 2.22, 0xf2ead6);
+      d.dome(0, 0, 2.22, 12, 11, '#27999c', '#1b6b6e');
+      d.cross(0, 0, 2.82, 0.58);
+      break;
+    }
+
+    default: {
+      d.box(-0.78, -0.68, 0.78, 0.68, 0, 0.2, 0x8a8478);
+      d.box(-0.72, -0.62, 0.72, 0.62, 0.2, 1.12, 0xeae2cf);
+      d.frontLeftRect(-0.6, 0.6, 0.625, 0.92, 1.02, trimCss);
+      d.pyramidRoof(-0.82, -0.72, 0.82, 0.72, 1.1, 1.75, 0x8a4d2c);
+      d.dome(0, 0, 1.75, 11, 11, '#c99c3c', '#826320');
+      d.cross(0, 0, 2.35, 0.55);
+      break;
+    }
   }
 }
 
@@ -449,6 +654,11 @@ export function buildProceduralBuildingSprite(kind: BuildingKind, faction: Facti
       d.box(-0.85, 0.85, -0.35, 1.15, 0, 0.24, 0xb62e26);
       break;
     }
+
+    case 'biserica': {
+      drawBisericaSprite(d, faction, look);
+      break;
+    }
   }
 
   return { image: canvas, width: w, height: h, anchorX, anchorY, bannerAnchor };
@@ -538,6 +748,80 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   const stride = frame === 1 ? 2.5 : 0;
   const bob = frame === 1 ? -1.5 : 0;
   const raised = frame === 2;
+  const belt = hexToCss(faction.color);
+
+  if (kind === 'preot') {
+    // Dark Orthodox cassock, white beard, faction stole sash, clerical potcap & gold cross staff/censer
+    ctx.fillStyle = '#141418';
+    ctx.fillRect(cx - 4 - stride * 0.3, footY - 3 + bob, 3.5, 3);
+    ctx.fillRect(cx + 0.5 + stride * 0.3, footY - 3 + bob, 3.5, 3);
+
+    ctx.fillStyle = '#1c1c22';
+    ctx.fillRect(cx - 5.5, footY - 17 + bob, 11, 14);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(cx + 1, footY - 17 + bob, 4.5, 14);
+
+    // Faction-colored stole sash (epitrahil) + gold embroidery
+    ctx.fillStyle = belt;
+    ctx.fillRect(cx - 2, footY - 16 + bob, 4, 11);
+    ctx.fillStyle = '#f2c230';
+    ctx.fillRect(cx - 1, footY - 13 + bob, 2, 1.5);
+    ctx.fillRect(cx - 0.5, footY - 14 + bob, 1, 3.5);
+
+    // Head & flowing white beard
+    ctx.fillStyle = '#e8b88a';
+    ctx.beginPath();
+    ctx.arc(cx, footY - 21 + bob, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2efe8';
+    ctx.fillRect(cx - 3, footY - 20 + bob, 6, 4);
+    ctx.fillRect(cx - 2, footY - 16 + bob, 4, 2.5);
+
+    // Clerical potcap (camilaftcă)
+    ctx.fillStyle = '#141418';
+    ctx.fillRect(cx - 4.5, footY - 28.5 + bob, 9, 5);
+    ctx.fillStyle = '#2b2b34';
+    ctx.fillRect(cx - 5, footY - 25 + bob, 10, 1.5);
+
+    // Gold cross staff on right hand (raised when chanting/healing, kept within 38px sprite height)
+    const staffTop = raised ? footY - 28 + bob : footY - 25 + bob;
+    const staffX = raised ? cx + 8 : cx + 6.5;
+    ctx.strokeStyle = '#9c7322';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx + 5.5, footY - 3 + bob);
+    ctx.lineTo(staffX, staffTop);
+    ctx.stroke();
+    ctx.strokeStyle = '#f2c230';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(staffX, staffTop + 3);
+    ctx.lineTo(staffX, staffTop - 2);
+    ctx.moveTo(staffX - 2.5, staffTop);
+    ctx.lineTo(staffX + 2.5, staffTop);
+    ctx.stroke();
+
+    // Swinging gold censer (cădelniță) on left hand
+    const censerX = raised ? cx - 8.5 : cx - 6.5;
+    const censerY = raised ? footY - 15 + bob : footY - 11 + bob;
+    ctx.strokeStyle = '#d8b648';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, footY - 15 + bob);
+    ctx.lineTo(censerX, censerY);
+    ctx.stroke();
+    ctx.fillStyle = '#f2c230';
+    ctx.fillRect(censerX - 1.5, censerY, 3, 2.5);
+    if (raised) {
+      ctx.fillStyle = 'rgba(244, 240, 224, 0.78)';
+      ctx.fillRect(censerX - 1, censerY - 4, 2, 2);
+    }
+
+    ctx.strokeStyle = 'rgba(20, 18, 14, 0.35)';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(cx - 5.5, footY - 17 + bob, 11, 14);
+    return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+  }
 
   const coat =
     kind === 'smecher'
@@ -548,7 +832,6 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
           ? '#4a5d3a'
           : '#f4f1e6';
   const hat = kind === 'smecher' ? '#16161a' : kind === 'iscoada' ? '#3b4a36' : hexToCss(faction.hatColor);
-  const belt = hexToCss(faction.color);
 
   ctx.fillStyle = kind === 'smecher' ? '#2e2e38' : '#d7d1bf';
   ctx.fillRect(cx - 4 - stride * 0.4, footY - 8 + bob, 3, 7);

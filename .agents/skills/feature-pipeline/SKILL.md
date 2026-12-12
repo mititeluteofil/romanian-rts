@@ -9,6 +9,8 @@ description: >-
 
 Follow these 5 stages in order. Do not skip verification gates.
 
+> **Superpowers handoff**: For large or ambiguous features where Superpowers (`brainstorming` / `writing-plans`) already produced an approved spec/plan, do not repeat Stage 1 — check [references/checklist.md](./references/checklist.md) against the plan and proceed directly to Stages 2–5. Pair Stage 3–4 with `verification-before-completion` and Stage 5 with `requesting-code-review` when opening a PR.
+
 ## Stage 1: Refine (Pause for Alignment)
 1. Inspect the relevant files in `src/`, `worker/`, and `tests/`.
 2. Check [references/checklist.md](./references/checklist.md) and `AGENTS.md` for known pitfalls touching the affected area.
