@@ -270,8 +270,8 @@ export function initMultiplayer(deps: MultiplayerDeps): { open(code?: string): v
     const settings: MatchSettings = {
       peaceful: host.peaceful,
       difficulty: host.difficulty,
-      mapScale: host.large ? 1.5 : 1,
-      includeOltenia: host.large || players.length > 4,
+      mapScale: host.large ? 3 : 1.5,
+      includeOltenia: true,
       factions: assignFactions(players),
     };
     startBtn.disabled = true;

@@ -38,7 +38,7 @@ import {
   saveNickname,
 } from '../src/save';
 import { PLACES, Region } from '../src/data/romania';
-import { GameMap, generateRomania, latToY, lonToX, placeTile, Terrain } from '../src/sim/map';
+import { GameMap, generateRomania, latToY, lonToX, placeTile, Terrain, WOOD_PER_FOREST } from '../src/sim/map';
 import { findPath, nearestPassable, nearestTile } from '../src/sim/pathfinding';
 import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
 import { ERAS, LAST_ERA } from '../src/data/eras';
@@ -3456,5 +3456,126 @@ describe('era monuments simulation mechanics, quirks, saves and AI', () => {
     const kindCounts = new Map<string, number>();
     for (const m of builtMonuments) kindCounts.set(m.kind, (kindCounts.get(m.kind) ?? 0) + 1);
     for (const count of kindCounts.values()) expect(count).toBe(1);
+  });
+});
+
+describe('432x312 big map, extended water margin, and zero-alloc pathfinding', () => {
+  it('generates 432x312 map with extended eastern Black Sea margin, richer plain timber, and connected 5 towns while keeping scale=1 bit-identical', () => {
+    const small = generateRomania(1600, 1);
+    expect(small.width).toBe(144);
+    expect(small.height).toBe(104);
+
+    const big = generateRomania(1600, 3);
+    expect(big.width).toBe(432);
+    expect(big.height).toBe(312);
+
+    // Eastern Black Sea shoulder extends north of the Danube Delta along the east border,
+    // while inland Bugeac remains Terrain.Abroad.
+    const eastSeaX = Math.min(big.width - 1, Math.floor(lonToX(30.0, 3)));
+    const eastSeaY = Math.floor(latToY(46.0, 3));
+    expect(big.terrainAt(eastSeaX, eastSeaY)).toBe(Terrain.Water);
+    expect(big.terrainAt(Math.floor(lonToX(28.86, 3)), Math.floor(latToY(46.5, 3)))).toBe(Terrain.Abroad);
+
+    // Dobrogea coast still has wide Black Sea water frontage east of Constanța.
+    const constX = Math.floor(lonToX(29.0, 3));
+    const constY = Math.floor(latToY(44.18, 3));
+    expect(big.terrainAt(constX, constY)).toBe(Terrain.Water);
+
+    // Richer plain forest groves on scale >= 2.5 without breaking WOOD_PER_FOREST invariant.
+    let smallPlainForest = 0;
+    let smallPlainLand = 0;
+    for (let y = Math.floor(latToY(44.8, 1)); y < Math.floor(latToY(44.0, 1)); y++) {
+      for (let x = Math.floor(lonToX(24.8, 1)); x < Math.floor(lonToX(27.0, 1)); x++) {
+        const t = small.terrainAt(x, y);
+        if (t === Terrain.Grass || t === Terrain.Forest) smallPlainLand++;
+        if (t === Terrain.Forest) smallPlainForest++;
+      }
+    }
+    let bigPlainForest = 0;
+    let bigPlainLand = 0;
+    for (let y = Math.floor(latToY(44.8, 3)); y < Math.floor(latToY(44.0, 3)); y++) {
+      for (let x = Math.floor(lonToX(24.8, 3)); x < Math.floor(lonToX(27.0, 3)); x++) {
+        const i = big.index(x, y);
+        const t = big.terrainAt(x, y);
+        if (t === Terrain.Grass || t === Terrain.Forest) bigPlainLand++;
+        if (t === Terrain.Forest) {
+          bigPlainForest++;
+          expect(big.wood[i]).toBe(WOOD_PER_FOREST);
+        }
+      }
+    }
+    expect(bigPlainForest / bigPlainLand).toBeGreaterThan((smallPlainForest / smallPlainLand) * 1.15);
+
+    // All 5 principalities' towns (and every landmark place) are passable and mutually reachable.
+    const from = placeTile(PLACES.albaIulia, 3);
+    expect(big.isPassable(from.x, from.y)).toBe(true);
+    for (const place of Object.values(PLACES)) {
+      const to = placeTile(place, 3);
+      expect(big.isPassable(to.x, to.y), place.name).toBe(true);
+      if (to.x === from.x && to.y === from.y) continue;
+      const path = findPath(big, from.x, from.y, to.x, to.y);
+      expect(path[path.length - 1], place.name).toBe(big.index(to.x, to.y));
+    }
+
+    // Full 5-principality World + SkirmishAi boots and runs deterministically on 432x312.
+    const worldA = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+    const worldB = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+    expect(worldA.map.width).toBe(432);
+    expect(worldA.map.height).toBe(312);
+    for (const f of PLAYABLE_FACTION_IDS) expect(worldA.courtOf(f)).toBeDefined();
+
+    const aisA = PLAYABLE_FACTION_IDS.map((f) => new SkirmishAi(f));
+    const aisB = PLAYABLE_FACTION_IDS.map((f) => new SkirmishAi(f));
+    for (let t = 0; t < 100; t++) {
+      worldA.step();
+      worldB.step();
+      if (worldA.tick % AI_THINK_EVERY === 0) {
+        for (const ai of aisA) ai.think(worldA);
+        for (const ai of aisB) ai.think(worldB);
+      }
+    }
+    expect(worldA.checksum()).toBe(worldB.checksum());
+  });
+
+  it('findPath returns identical paths across consecutive mixed-size calls without stale scratch state', () => {
+    const big = generateRomania(1600, 3);
+    const medium = generateRomania(1600, 1.5);
+    const tiny = mapFromRows(['.......', '.####..', '....#..', '....#..', '.......']);
+    const cutOff = mapFromRows(['...~.', '...~.', '...~.']);
+
+    const aBig = placeTile(PLACES.albaIulia, 3);
+    const bBig = placeTile(PLACES.constanta, 3);
+    const aMed = placeTile(PLACES.cluj, 1.5);
+    const bMed = placeTile(PLACES.bucuresti, 1.5);
+
+    const refBig = findPath(big, aBig.x, aBig.y, bBig.x, bBig.y);
+    const refTiny = findPath(tiny, 1, 2, 5, 2);
+    const refCut = findPath(cutOff, 0, 1, 4, 1);
+    const refMed = findPath(medium, aMed.x, aMed.y, bMed.x, bMed.y);
+
+    expect(refBig.length).toBeGreaterThan(200);
+    expect(refTiny[refTiny.length - 1]).toBe(tiny.index(5, 2));
+    expect(refCut[refCut.length - 1]).toBe(cutOff.index(2, 1));
+    expect(refMed[refMed.length - 1]).toBe(medium.index(bMed.x, bMed.y));
+
+    // Repeat in interleaved order, including early-return queries (OOB, start===goal) and dynamic block/unblock.
+    for (let round = 0; round < 3; round++) {
+      expect(findPath(tiny, 0, 0, 0, 0)).toEqual([]);
+      expect(findPath(tiny, -1, 0, 2, 2)).toEqual([]);
+      expect(findPath(tiny, 1, 2, 5, 2)).toEqual(refTiny);
+      expect(findPath(big, aBig.x, aBig.y, bBig.x, bBig.y)).toEqual(refBig);
+      expect(findPath(cutOff, 0, 1, 4, 1)).toEqual(refCut);
+      expect(findPath(medium, aMed.x, aMed.y, bMed.x, bMed.y)).toEqual(refMed);
+    }
+
+    // Mutate tiny obstacle dynamically and verify scratch buffers do not cache stale blocked/cost state.
+    tiny.blocked[tiny.index(5, 3)] = 1;
+    tiny.blocked[tiny.index(4, 3)] = 1;
+    const detoured = findPath(tiny, 1, 2, 5, 2);
+    expect(detoured).not.toEqual(refTiny);
+    expect(detoured[detoured.length - 1]).toBe(tiny.index(5, 2));
+    tiny.blocked[tiny.index(5, 3)] = 0;
+    tiny.blocked[tiny.index(4, 3)] = 0;
+    expect(findPath(tiny, 1, 2, 5, 2)).toEqual(refTiny);
   });
 });

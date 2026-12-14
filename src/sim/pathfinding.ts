@@ -21,13 +21,18 @@ function octile(dx: number, dy: number): number {
   return ORTHO * (ax + ay) + (DIAG - 2 * ORTHO) * Math.min(ax, ay);
 }
 
-/** Min-heap of (f score, tile index) entries; ties broken by index. */
+/** Reusable min-heap of (f score, tile index) entries; ties broken by index. */
 class Heap {
   private readonly keys: number[] = [];
   private readonly vals: number[] = [];
+  private len = 0;
 
   get size(): number {
-    return this.vals.length;
+    return this.len;
+  }
+
+  clear(): void {
+    this.len = 0;
   }
 
   private less(i: number, j: number): boolean {
@@ -46,9 +51,9 @@ class Heap {
   }
 
   push(key: number, val: number): void {
-    let i = this.vals.length;
-    this.keys.push(key);
-    this.vals.push(val);
+    let i = this.len++;
+    this.keys[i] = key;
+    this.vals[i] = val;
     while (i > 0) {
       const parent = (i - 1) >> 1;
       if (!this.less(i, parent)) break;
@@ -59,12 +64,10 @@ class Heap {
 
   pop(): number {
     const top = this.vals[0]!;
-    const lastKey = this.keys.pop()!;
-    const lastVal = this.vals.pop()!;
-    const n = this.vals.length;
+    const n = --this.len;
     if (n > 0) {
-      this.keys[0] = lastKey;
-      this.vals[0] = lastVal;
+      this.keys[0] = this.keys[n]!;
+      this.vals[0] = this.vals[n]!;
       let i = 0;
       for (;;) {
         const l = 2 * i + 1;
@@ -79,6 +82,33 @@ class Heap {
     }
     return top;
   }
+}
+
+// Reusable module-level A* scratch buffers (zero per-call typed-array allocation).
+let capacity = 0;
+let gArr = new Int32Array(0);
+let cameFromArr = new Int32Array(0);
+let seenGen = new Uint32Array(0);
+let closedGen = new Uint32Array(0);
+let genCounter = 0;
+const openHeap = new Heap();
+
+function ensureScratch(size: number): number {
+  if (size > capacity) {
+    capacity = size;
+    gArr = new Int32Array(size);
+    cameFromArr = new Int32Array(size);
+    seenGen = new Uint32Array(size);
+    closedGen = new Uint32Array(size);
+    genCounter = 0;
+  }
+  genCounter += 1;
+  if (genCounter >= 0xffffffff) {
+    seenGen.fill(0);
+    closedGen.fill(0);
+    genCounter = 1;
+  }
+  return genCounter;
 }
 
 /**
@@ -157,20 +187,20 @@ export function findPath(
   const goal = map.index(gx, gy);
   if (start === goal) return [];
 
-  const g = new Int32Array(size).fill(0x7fffffff);
-  const cameFrom = new Int32Array(size).fill(-1);
-  const closed = new Uint8Array(size);
-  const open = new Heap();
+  const gen = ensureScratch(size);
+  openHeap.clear();
 
-  g[start] = 0;
+  seenGen[start] = gen;
+  gArr[start] = 0;
+  cameFromArr[start] = -1;
   let best = start;
   let bestH = octile(gx - sx, gy - sy);
-  open.push(bestH, start);
+  openHeap.push(bestH, start);
 
-  while (open.size > 0) {
-    const cur = open.pop();
-    if (closed[cur]) continue;
-    closed[cur] = 1;
+  while (openHeap.size > 0) {
+    const cur = openHeap.pop();
+    if (closedGen[cur] === gen) continue;
+    closedGen[cur] = gen;
     if (cur === goal) {
       best = goal;
       break;
@@ -196,18 +226,20 @@ export function findPath(
         continue;
       }
       const n = ny * w + nx;
-      if (closed[n]) continue;
-      const tentative = g[cur]! + base * cost;
-      if (tentative < g[n]!) {
-        g[n] = tentative;
-        cameFrom[n] = cur;
-        open.push(tentative + octile(gx - nx, gy - ny), n);
+      if (closedGen[n] === gen) continue;
+      const tentative = gArr[cur]! + base * cost;
+      const prevG = seenGen[n] === gen ? gArr[n]! : 0x7fffffff;
+      if (tentative < prevG) {
+        seenGen[n] = gen;
+        gArr[n] = tentative;
+        cameFromArr[n] = cur;
+        openHeap.push(tentative + octile(gx - nx, gy - ny), n);
       }
     }
   }
 
   const path: number[] = [];
-  for (let n = best; n !== start && n !== -1; n = cameFrom[n]!) path.push(n);
+  for (let n = best; n !== start && n !== -1; n = cameFromArr[n]!) path.push(n);
   path.reverse();
   return path;
 }

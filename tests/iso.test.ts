@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clipForLine, SoundEngine } from '../src/audio/sound';
 import { FACTIONS, PLAYABLE_FACTION_IDS } from '../src/data/factions';
 import { MONUMENTS, type MonumentKind } from '../src/data/monuments';
+import { IsoCameraControls } from '../src/input/IsoCameraControls';
 import {
   computeElevationField,
   isoToTile,
   LEGACY_SAVE_TILE_PX,
   tileToIso,
 } from '../src/render/elevation';
-import { totalBuildTicks } from '../src/render/IsoRenderer';
+import { IsoRenderer, totalBuildTicks } from '../src/render/IsoRenderer';
 import {
   buildingLookForEra,
   buildProceduralBuildingSprite,
@@ -20,6 +21,7 @@ import {
 import { SpriteRegistry } from '../src/render/spriteRegistry';
 import { generateRomania, Terrain } from '../src/sim/map';
 import { World } from '../src/sim/world';
+import { Minimap } from '../src/ui/minimap';
 
 describe('isometric elevation & projection', () => {
   const map = generateRomania(1600, 1);
@@ -442,5 +444,210 @@ describe('25 procedural Era Monument silhouettes & build ticks', () => {
     // Moldova: faction 100%, Cetatea Neamtului (default 100%) => 150
     expect(totalBuildTicks(world.placeBuilding('monument_0', 'moldova', 20, 20, false))).toBe(150);
     expect(MONUMENTS.tara[3].buildTimePercent).toBe(140);
+  });
+});
+
+describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function installDomStubs(): { cleanup: () => void } {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const noop = () => {};
+    const makeCtx = () => ({
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+      imageSmoothingEnabled: true,
+      setTransform: noop,
+      clearRect: noop,
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      fill: noop,
+      stroke: noop,
+      rect: noop,
+      clip: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      arc: noop,
+      ellipse: noop,
+      drawImage: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: noop,
+    });
+    const makeCanvas = () => {
+      const listeners = new Map<string, Array<(e: unknown) => void>>();
+      const canvas = {
+        width: 0,
+        height: 0,
+        clientWidth: 1280,
+        clientHeight: 720,
+        className: '',
+        style: { width: '', height: '', imageRendering: '', aspectRatio: '' },
+        getContext: () => makeCtx(),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: canvas.width || 216, height: canvas.height || 156 }),
+        setPointerCapture: noop,
+        hasPointerCapture: () => false,
+        remove: noop,
+        addEventListener: (type: string, fn: (e: unknown) => void) => {
+          const arr = listeners.get(type) ?? [];
+          arr.push(fn);
+          listeners.set(type, arr);
+        },
+        _dispatch: (type: string, event: unknown) => {
+          for (const fn of listeners.get(type) ?? []) fn(event);
+        },
+      };
+      return canvas;
+    };
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1280,
+        innerHeight: 720,
+        devicePixelRatio: 1,
+        addEventListener: noop,
+        removeEventListener: noop,
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        createElement: (tag: string) => {
+          if (tag !== 'canvas') throw new Error(`Unexpected tag: ${tag}`);
+          return makeCanvas();
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    return {
+      cleanup: () => {
+        if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+        else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
+        if (origDocument === undefined) delete (globalThis as { document?: unknown }).document;
+        else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
+      },
+    };
+  }
+
+  it('scales IsoCameraControls.minZoom down to 0.32 on 432x312 while preserving 0.36 (216) and 0.45 (144)', () => {
+    const stubs = installDomStubs();
+    try {
+      const dummyCanvas = document.createElement('canvas');
+      const map144 = generateRomania(1600, 1);
+      const map216 = generateRomania(1600, 1.5);
+      const map432 = generateRomania(1600, 3);
+      const cb = { onTapScreen: () => {}, onBoxSelectScreen: () => {} };
+
+      const c144 = new IsoCameraControls(dummyCanvas, 144, 104, computeElevationField(map144), cb);
+      const c216 = new IsoCameraControls(dummyCanvas, 216, 156, computeElevationField(map216), cb);
+      const c432 = new IsoCameraControls(dummyCanvas, 432, 312, computeElevationField(map432), cb);
+
+      expect(c144.minZoom).toBe(0.45);
+      expect(c216.minZoom).toBe(0.36);
+      expect(c432.minZoom).toBe(0.32);
+
+      c432.centerOnTile(216, 156, 0.32);
+      expect(c432.zoom).toBe(0.32);
+
+      c144.destroy();
+      c216.destroy();
+      c432.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('downsamples Minimap onto a 216x156 canvas for 432x312 maps and jumps to exact world tiles', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const canvas = document.createElement('canvas') as HTMLCanvasElement & {
+        _dispatch: (t: string, e: unknown) => void;
+      };
+      const jumps: Array<{ tx: number; ty: number }> = [];
+      const minimap = new Minimap(canvas, world432, (tx, ty) => jumps.push({ tx, ty }));
+
+      expect(canvas.width).toBe(216);
+      expect(canvas.height).toBe(156);
+
+      canvas._dispatch('pointerdown', { pointerId: 1, clientX: 108, clientY: 78 });
+      expect(jumps).toHaveLength(1);
+      expect(jumps[0]!.tx).toBeCloseTo(216, 5);
+      expect(jumps[0]!.ty).toBeCloseTo(156, 5);
+
+      minimap.render({
+        quad: [
+          { tx: 100, ty: 80 },
+          { tx: 140, ty: 80 },
+          { tx: 140, ty: 110 },
+          { tx: 100, ty: 110 },
+        ],
+      });
+      minimap.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('bounds IsoRenderer terrain chunk cache to at most 140 entries via LRU eviction across 432x312 panning', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world432, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      // Pan across the 432x312 map at zoomed-out scale so >140 distinct chunks are visited.
+      for (let ty = 32; ty <= 280; ty += 48) {
+        for (let tx = 32; tx <= 400; tx += 48) {
+          renderer.controls.centerOnTile(tx, ty, 0.5);
+          renderer.render({
+            world: world432,
+            player: 'ardeal',
+            alpha: 0,
+            now: 1000,
+            frame: 1,
+            selectedUnits: new Set(),
+            selectedBuilding: null,
+            placement: null,
+          });
+        }
+      }
+
+      const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
+      expect(chunks.size).toBeLessThanOrEqual(140);
+      expect(chunks.size).toBeGreaterThan(20);
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
   });
 });

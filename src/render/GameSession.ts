@@ -173,8 +173,10 @@ export class GameSession {
     this.nickname = sanitizeNickname(options.nickname ?? options.save?.nickname ?? loadNickname());
     this.peaceful = options.peaceful;
     this.difficulty = options.save?.difficulty ?? options.difficulty ?? 'normal';
-    this.mapScale = options.mapScale ?? 1;
-    this.includeOltenia = options.includeOltenia ?? (options.player === 'oltenia' || this.mapScale > 1);
+    this.mapScale = options.mapScale ?? (options.save ? (options.save.world.mapScale ?? 1) : 1.5);
+    this.includeOltenia =
+      options.includeOltenia ??
+      (options.save ? (options.save.world.includeOltenia ?? false) : options.player === 'oltenia' || this.mapScale > 1);
     this.commandSink = options.commandSink;
     this.online = options.online;
     this.initialSave = options.save;

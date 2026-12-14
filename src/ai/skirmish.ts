@@ -295,7 +295,7 @@ export class SkirmishAi {
         queue.push(map.index(x, y));
       }
     }
-    const maxBfs = 4000 * Math.max(1, Math.ceil((w * map.height) / (144 * 104)));
+    const maxBfs = Math.min(18000, Math.max(4000, Math.round((4000 * (w * map.height)) / (144 * 104))));
     for (let head = 0; head < queue.length && head < maxBfs; head++) {
       const i = queue[head]!;
       if (map.tiles[i] === Terrain.Forest && map.wood[i]! > 0) return i;

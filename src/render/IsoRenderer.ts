@@ -21,6 +21,7 @@ import {
 import { SpriteRegistry, type UnitAnimState } from './spriteRegistry';
 
 const CHUNK_TILES = 16;
+const MAX_CACHED_CHUNKS = 140;
 const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
@@ -279,7 +280,15 @@ export class IsoRenderer {
     const x1 = Math.min(this.map.width, x0 + CHUNK_TILES);
     const y1 = Math.min(this.map.height, y0 + CHUNK_TILES);
 
-    if (!chunk) {
+    if (chunk) {
+      this.chunks.delete(key);
+      this.chunks.set(key, chunk);
+    } else {
+      while (this.chunks.size >= MAX_CACHED_CHUNKS) {
+        const oldestKey = this.chunks.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.chunks.delete(oldestKey);
+      }
       const originIsoX = Math.floor((x0 - y1) * ISO_HALF_W) - 6;
       const maxIsoX = Math.ceil((x1 - y0) * ISO_HALF_W) + 6;
       const originIsoY = Math.floor((x0 + y0) * ISO_HALF_H) - 108;

@@ -107,7 +107,8 @@ export class IsoCameraControls {
 
   /** Minimum zoom scales down gracefully on larger maps so the whole border is inspectable. */
   get minZoom(): number {
-    return this.mapWidth > 160 ? 0.36 : 0.45;
+    if (this.mapWidth <= 160) return 0.45;
+    return Math.max(0.32, Math.min(0.36, 0.36 - ((this.mapWidth - 216) / 216) * 0.04));
   }
 
   setViewport(width: number, height: number): void {

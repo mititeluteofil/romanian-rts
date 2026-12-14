@@ -192,8 +192,8 @@ function showMenu(): void {
         nickname,
         peaceful: peace?.checked ?? false,
         difficulty: selectedDifficulty,
-        mapScale: isLarge ? 1.5 : 1,
-        includeOltenia: id === 'oltenia' || isLarge,
+        mapScale: isLarge ? 3 : 1.5,
+        includeOltenia: true,
       });
     });
     list.appendChild(button);
@@ -229,8 +229,8 @@ if (preset) {
     player: preset,
     peaceful: params.get('peace') === '1',
     difficulty: diff,
-    mapScale: isLarge ? 1.5 : 1,
-    includeOltenia: preset === 'oltenia' || isLarge,
+    mapScale: isLarge ? 3 : 1.5,
+    includeOltenia: true,
   });
 } else {
   showMenu();
