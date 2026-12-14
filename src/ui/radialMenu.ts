@@ -127,11 +127,19 @@ const CATEGORY_ICON_PATHS: Readonly<Record<BuildingCategory, readonly string[]>>
     'M12 8v7',
     'M9 11h6',
   ],
-  cultura: [
+  religie: [
     'M12 3v4',
     'M10 5h4',
     'M8 11a4 4 0 0 1 8 0v9H8v-9Z',
     'M5 20h14',
+  ],
+  cultura: [
+    'M3 9 12 4l9 5H3Z',
+    'M6 9v8',
+    'M12 9v8',
+    'M18 9v8',
+    'M4 17h16',
+    'M3 20h18',
   ],
 };
 

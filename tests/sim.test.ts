@@ -10,6 +10,13 @@ import {
   type TechId,
 } from '../src/data/buildings';
 import {
+  isMonumentKind,
+  MONUMENTS,
+  monumentDisplayName,
+  monumentEraIndex,
+  monumentProfile,
+} from '../src/data/monuments';
+import {
   BLESSING_COOLDOWN_TICKS,
   BLESSING_COST,
   BLESSING_PAUSE_TICKS,
@@ -1610,6 +1617,7 @@ describe('building categories', () => {
       ['economie', 'Economie'],
       ['militar', 'Militar'],
       ['aparare', 'Apărare'],
+      ['religie', 'Religie'],
       ['cultura', 'Cultură'],
     ]);
     for (const kind of BUILD_MENU) {
@@ -1620,18 +1628,33 @@ describe('building categories', () => {
     }
   });
 
-  it('shows cultura category with locked biserica in Era 0 and unlocked in Era 1 for moldova', () => {
+  it('shows religie category with biserica and cultura category with monument_0..4 for moldova', () => {
     expect(visibleBuildCategories('moldova', 0, true).map((c) => c.id)).toEqual([
       'economie',
       'militar',
       'aparare',
+      'religie',
       'cultura',
     ]);
-    expect(buildingsInCategory('cultura', 'moldova', 0, true)).toEqual([
+    expect(buildingsInCategory('religie', 'moldova', 0, true)).toEqual([
       { kind: 'biserica', locked: true, unlockEra: 1 },
     ]);
-    expect(buildingsInCategory('cultura', 'moldova', 1, true)).toEqual([
+    expect(buildingsInCategory('religie', 'moldova', 1, true)).toEqual([
       { kind: 'biserica', locked: false, unlockEra: 1 },
+    ]);
+    expect(buildingsInCategory('cultura', 'moldova', 0, true)).toEqual([
+      { kind: 'monument_0', locked: false, unlockEra: 0 },
+      { kind: 'monument_1', locked: true, unlockEra: 1 },
+      { kind: 'monument_2', locked: true, unlockEra: 2 },
+      { kind: 'monument_3', locked: true, unlockEra: 3 },
+      { kind: 'monument_4', locked: true, unlockEra: 4 },
+    ]);
+    expect(buildingsInCategory('cultura', 'moldova', 4, true)).toEqual([
+      { kind: 'monument_0', locked: false, unlockEra: 0 },
+      { kind: 'monument_1', locked: false, unlockEra: 1 },
+      { kind: 'monument_2', locked: false, unlockEra: 2 },
+      { kind: 'monument_3', locked: false, unlockEra: 3 },
+      { kind: 'monument_4', locked: false, unlockEra: 4 },
     ]);
   });
 
@@ -1718,7 +1741,7 @@ describe('churches and faith data', () => {
     expect(BUILD_MENU).toContain('biserica');
     expect(BUILDINGS.biserica).toMatchObject({
       kind: 'biserica',
-      category: 'cultura',
+      category: 'religie',
       era: 1,
       size: 2,
       costLemn: 75,
@@ -2750,5 +2773,124 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     w4.issue({ type: 'attackMove', faction: 'ardeal', unitIds: [movePriest.id], tx: 22, ty: 6 });
     run(w4, 35);
     expect(foe4.faction).toBe('ardeal');
+  });
+});
+
+describe('era monuments data', () => {
+  it('defines 25 unique Monument names across all 5 playable factions and 5 eras plus otomani fallback', () => {
+    const names = new Set<string>();
+    for (const faction of PLAYABLE_FACTION_IDS) {
+      const roster = MONUMENTS[faction];
+      expect(roster).toHaveLength(5);
+      for (const era of [0, 1, 2, 3, 4] as const) {
+        const profile = roster[era];
+        expect(profile.faction).toBe(faction);
+        expect(profile.era).toBe(era);
+        expect(profile.name.length).toBeGreaterThan(0);
+        expect(profile.description.length).toBeGreaterThan(0);
+        expect(profile.joke.length).toBeGreaterThan(0);
+        expect(profile.civBonus.length).toBeGreaterThan(0);
+        names.add(profile.name);
+      }
+    }
+    expect(names.size).toBe(25);
+    expect(MONUMENTS.otomani).toHaveLength(5);
+    for (const era of [0, 1, 2, 3, 4] as const) {
+      expect(MONUMENTS.otomani[era].faction).toBe('otomani');
+      expect(MONUMENTS.otomani[era].era).toBe(era);
+    }
+  });
+
+  it('registers monument_0..4 in BUILDINGS and BUILD_MENU with exact base stats', () => {
+    const expected = [
+      { kind: 'monument_0', era: 0, costLemn: 90, costPrune: 40, buildTicks: 150, hp: 700 },
+      { kind: 'monument_1', era: 1, costLemn: 120, costPrune: 60, buildTicks: 180, hp: 850 },
+      { kind: 'monument_2', era: 2, costLemn: 160, costPrune: 80, buildTicks: 210, hp: 1000 },
+      { kind: 'monument_3', era: 3, costLemn: 200, costPrune: 100, buildTicks: 250, hp: 1250 },
+      { kind: 'monument_4', era: 4, costLemn: 260, costPrune: 130, buildTicks: 280, hp: 1400 },
+    ] as const;
+
+    for (const row of expected) {
+      expect(BUILD_MENU).toContain(row.kind);
+      expect(BUILDINGS[row.kind]).toMatchObject({
+        kind: row.kind,
+        category: 'cultura',
+        size: 3,
+        blocks: true,
+        trains: [],
+        era: row.era,
+        costLemn: row.costLemn,
+        costPrune: row.costPrune,
+        buildTicks: row.buildTicks,
+        hp: row.hp,
+      });
+    }
+  });
+
+  it('matches exact key landmark names and modifiers', () => {
+    expect(MONUMENTS.moldova[1]).toMatchObject({
+      name: 'Bojdeuca lui Creangă',
+      techTimeDiscountPercent: 20,
+      trickleLemn: 15,
+      tricklePrune: 15,
+      trickleIntervalTicks: 500,
+      periodicPauseTicks: 20,
+      periodicPauseIntervalTicks: 600,
+    });
+    expect(MONUMENTS.ardeal[1]).toMatchObject({
+      name: 'Cetatea Alba Carolina',
+      hpOverride: 1200,
+      buildTimePercent: 130,
+      buildSpeedBonusPercent: 20,
+    });
+    expect(MONUMENTS.tara[3]).toMatchObject({
+      name: 'Casa Poporului',
+      hpOverride: 2200,
+      popCapBonus: 12,
+      costPercent: 140,
+      buildTimePercent: 140,
+      nearbyFighterArmorPercent: 15,
+    });
+    expect(MONUMENTS.oltenia[2]).toMatchObject({
+      name: 'Coloana Infinitului',
+      armyDamageBonusPercent: 15,
+      faithBonusPercent: 15,
+      periodicPauseTicks: 15,
+      periodicPauseIntervalTicks: 550,
+    });
+    expect(MONUMENTS.dobrogea[2]).toMatchObject({
+      name: 'Cazinoul din Constanța',
+      periodicWearHp: 6,
+      periodicWearIntervalTicks: 80,
+      trickleLemn: 10,
+      tricklePrune: 25,
+      trickleIntervalTicks: 450,
+    });
+    expect(MONUMENTS.moldova[2]).toMatchObject({
+      name: 'Palatul Culturii (Iași)',
+      costPercent: 110,
+      pruneCostPercent: 115,
+      faithBonusPercent: 15,
+      gatherBonusPercent: 15,
+    });
+  });
+
+  it('provides monument lookup helpers and display names', () => {
+    expect(isMonumentKind('monument_0')).toBe(true);
+    expect(isMonumentKind('monument_4')).toBe(true);
+    expect(isMonumentKind('biserica')).toBe(false);
+
+    expect(monumentEraIndex('monument_0')).toBe(0);
+    expect(monumentEraIndex('monument_4')).toBe(4);
+    expect(monumentEraIndex('curte')).toBeNull();
+
+    expect(monumentProfile('moldova', 'monument_1')?.name).toBe('Bojdeuca lui Creangă');
+    expect(monumentProfile('moldova', 'biserica')).toBeUndefined();
+
+    expect(monumentDisplayName('moldova', 'monument_4', true)).toContain('Autostrada A8');
+    expect(monumentDisplayName('moldova', 'monument_4', true)).toBe(
+      'Autostrada A8 (Șantier etern · 12%)',
+    );
+    expect(monumentDisplayName('moldova', 'monument_4', false)).toBe('Autostrada A8');
   });
 });
