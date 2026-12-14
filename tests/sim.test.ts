@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { clipForLine, shouldPlayVoice, SoundEngine, type VoiceLineContext } from '../src/audio/sound';
-import { BUILDINGS } from '../src/data/buildings';
+import {
+  BUILD_MENU,
+  BUILDING_CATEGORIES,
+  BUILDINGS,
+  buildingsInCategory,
+  visibleBuildCategories,
+} from '../src/data/buildings';
 import {
   clearSave,
   DEFAULT_NICKNAME,
@@ -1570,5 +1576,61 @@ describe('milestone 7 and extra features', () => {
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window: unknown }).window = prevWindow;
     }
+  });
+});
+
+describe('building categories', () => {
+  it('assigns every building in BUILD_MENU and BUILDINGS a category in BUILDING_CATEGORIES', () => {
+    const validIds = new Set(BUILDING_CATEGORIES.map((c) => c.id));
+    expect(BUILDING_CATEGORIES.map((c) => [c.id, c.label])).toEqual([
+      ['economie', 'Economie'],
+      ['militar', 'Militar'],
+      ['aparare', 'Apărare'],
+      ['cultura', 'Cultură'],
+    ]);
+    for (const kind of BUILD_MENU) {
+      expect(validIds.has(BUILDINGS[kind].category)).toBe(true);
+    }
+    for (const def of Object.values(BUILDINGS)) {
+      expect(validIds.has(def.category)).toBe(true);
+    }
+  });
+
+  it('hides empty categories in Era 0 for moldova with drinks enabled', () => {
+    expect(visibleBuildCategories('moldova', 0, true).map((c) => c.id)).toEqual([
+      'economie',
+      'militar',
+      'aparare',
+    ]);
+  });
+
+  it('filters faction-exclusive buildings and marks future-era buildings as locked in Era 0 for moldova', () => {
+    const entries = buildingsInCategory('economie', 'moldova', 0, true);
+    expect(entries.map((e) => e.kind)).not.toContain('cherhana');
+    expect(entries).toEqual([
+      { kind: 'livada', locked: false, unlockEra: 0 },
+      { kind: 'casa', locked: false, unlockEra: 0 },
+      { kind: 'han', locked: true, unlockEra: 1 },
+      { kind: 'cazan', locked: false, unlockEra: 0 },
+      { kind: 'gater', locked: true, unlockEra: 2 },
+      { kind: 'bloc', locked: true, unlockEra: 3 },
+      { kind: 'mall', locked: true, unlockEra: 4 },
+    ]);
+  });
+
+  it('excludes cazan when drinks is false', () => {
+    const entries = buildingsInCategory('economie', 'moldova', 0, false);
+    expect(entries.map((e) => e.kind)).not.toContain('cazan');
+  });
+
+  it('includes cherhana unlocked for dobrogea in Era 0', () => {
+    const entries = buildingsInCategory('economie', 'dobrogea', 0, true);
+    expect(entries).toContainEqual({ kind: 'cherhana', locked: false, unlockEra: 0 });
+  });
+
+  it('unlocks all economie buildings for moldova in Era 4', () => {
+    const entries = buildingsInCategory('economie', 'moldova', 4, true);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.locked === false)).toBe(true);
   });
 });

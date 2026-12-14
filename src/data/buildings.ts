@@ -17,9 +17,24 @@ export type BuildingKind =
   | 'bloc'
   | 'mall';
 
+export type BuildingCategory = 'economie' | 'militar' | 'aparare' | 'cultura';
+
+export interface BuildingCategoryDef {
+  readonly id: BuildingCategory;
+  readonly label: string;
+}
+
+export const BUILDING_CATEGORIES: readonly BuildingCategoryDef[] = [
+  { id: 'economie', label: 'Economie' },
+  { id: 'militar', label: 'Militar' },
+  { id: 'aparare', label: 'Apărare' },
+  { id: 'cultura', label: 'Cultură' },
+];
+
 export interface BuildingDef {
   readonly kind: BuildingKind;
   readonly name: string;
+  readonly category: BuildingCategory;
   /** Footprint is size × size tiles. */
   readonly size: number;
   /** Cost in wood, before the era's prices. */
@@ -47,6 +62,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   curte: {
     kind: 'curte',
     name: 'Curte',
+    category: 'economie',
     size: 3,
     costLemn: 0,
     buildTicks: 0,
@@ -60,6 +76,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   livada: {
     kind: 'livada',
     name: 'Livadă de pruni',
+    category: 'economie',
     size: 2,
     costLemn: 30,
     buildTicks: 60,
@@ -72,6 +89,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   casa: {
     kind: 'casa',
     name: 'Casă țărănească',
+    category: 'economie',
     size: 2,
     costLemn: 30,
     buildTicks: 50,
@@ -84,6 +102,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   han: {
     kind: 'han',
     name: 'Han',
+    category: 'economie',
     size: 2,
     costLemn: 55,
     buildTicks: 90,
@@ -96,6 +115,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   cazan: {
     kind: 'cazan',
     name: 'Cazan de pălincă',
+    category: 'economie',
     size: 2,
     costLemn: 50,
     buildTicks: 100,
@@ -108,6 +128,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   tabara: {
     kind: 'tabara',
     name: 'Tabără de oaste',
+    category: 'militar',
     size: 2,
     costLemn: 60,
     buildTicks: 120,
@@ -120,6 +141,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   turn: {
     kind: 'turn',
     name: 'Turn de veghe',
+    category: 'aparare',
     size: 2,
     costLemn: 50,
     buildTicks: 80,
@@ -133,6 +155,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   zid: {
     kind: 'zid',
     name: 'Palisadă / Zid',
+    category: 'aparare',
     size: 1,
     costLemn: 8,
     buildTicks: 20,
@@ -145,6 +168,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   poarta: {
     kind: 'poarta',
     name: 'Poartă',
+    category: 'aparare',
     size: 1,
     costLemn: 15,
     buildTicks: 25,
@@ -157,6 +181,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   cherhana: {
     kind: 'cherhana',
     name: 'Cherhana',
+    category: 'economie',
     size: 2,
     costLemn: 40,
     buildTicks: 80,
@@ -171,6 +196,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   gater: {
     kind: 'gater',
     name: 'Gater',
+    category: 'economie',
     size: 2,
     costLemn: 80,
     buildTicks: 120,
@@ -183,6 +209,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   bloc: {
     kind: 'bloc',
     name: 'Bloc',
+    category: 'economie',
     size: 2,
     costLemn: 100,
     buildTicks: 140,
@@ -195,6 +222,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   mall: {
     kind: 'mall',
     name: 'Mall',
+    category: 'economie',
     size: 3,
     costLemn: 140,
     buildTicks: 200,
@@ -221,6 +249,39 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'bloc',
   'mall',
 ];
+
+export interface CategoryBuildingEntry {
+  readonly kind: BuildingKind;
+  readonly locked: boolean;
+  readonly unlockEra: number;
+}
+
+/** Buildings in a given category that are available to the faction (with era lock state). */
+export function buildingsInCategory(
+  category: BuildingCategory,
+  faction: FactionId,
+  era: number,
+  drinks: boolean,
+): CategoryBuildingEntry[] {
+  const entries: CategoryBuildingEntry[] = [];
+  for (const kind of BUILD_MENU) {
+    const def = BUILDINGS[kind];
+    if (def.category !== category) continue;
+    if (def.only && def.only !== faction) continue;
+    if (kind === 'cazan' && !drinks) continue;
+    entries.push({ kind, locked: def.era > era, unlockEra: def.era });
+  }
+  return entries;
+}
+
+/** Categories that contain at least one buildable (or upcoming-era) entry for this faction. */
+export function visibleBuildCategories(
+  faction: FactionId,
+  era: number,
+  drinks: boolean,
+): BuildingCategoryDef[] {
+  return BUILDING_CATEGORIES.filter((cat) => buildingsInCategory(cat.id, faction, era, drinks).length > 0);
+}
 
 /** How many peasants can pick plums in one orchard. */
 export const ORCHARD_CAPACITY = 3;

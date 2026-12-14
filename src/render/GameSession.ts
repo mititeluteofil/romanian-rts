@@ -1,6 +1,15 @@
 import { AI_THINK_EVERY, SkirmishAi, type Difficulty } from '../ai/skirmish';
 import { SoundEngine, type VoiceLineHook } from '../audio/sound';
-import { BUILD_MENU, BUILDINGS, ORCHARD_CAPACITY, TECHS, type BuildingKind, type TechId } from '../data/buildings';
+import {
+  BUILDINGS,
+  buildingsInCategory,
+  ORCHARD_CAPACITY,
+  TECHS,
+  visibleBuildCategories,
+  type BuildingCategory,
+  type BuildingKind,
+  type TechId,
+} from '../data/buildings';
 import { BRIBE_ERA, COURT_NAMES, ERAS, LAST_ERA } from '../data/eras';
 import {
   FACTION_IDS,
@@ -33,7 +42,9 @@ import {
 } from '../sim/world';
 import { Hud, type ActionButton } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
+import { OFF_SCREEN_MARGIN, type RadialBuildingItem, type RadialMenuState } from '../ui/radialMenu';
 import { IsoRenderer, type PlacementPreview } from './IsoRenderer';
+import { getBuildingThumbnailUrl } from './isoSprites';
 
 const MAX_FRAME_MS = 250;
 const AUTOSAVE_TICKS = 150;
@@ -118,7 +129,8 @@ export class GameSession {
   private placing: Placement | null = null;
   private rallyMode = false;
   private attackMoveMode = false;
-  private buildMenuOpen = false;
+  private radialOpen = false;
+  private radialCategory: BuildingCategory | null = null;
   private goalReached = false;
   private lost = false;
   private abandoned = false;
@@ -198,6 +210,25 @@ export class GameSession {
         this.sfx.unlock();
         this.handleAction(id);
       },
+      onRadialCategory: (cat) => {
+        this.sfx.unlock();
+        this.radialCategory = cat;
+        this.sfx.play('select');
+      },
+      onRadialBuild: (kind) => {
+        this.sfx.unlock();
+        this.closeRadial();
+        this.startPlacing(kind);
+      },
+      onRadialBack: () => {
+        this.sfx.unlock();
+        this.radialCategory = null;
+        this.sfx.play('select');
+      },
+      onRadialClose: () => {
+        this.sfx.unlock();
+        this.closeRadial();
+      },
       onHaraci: (pay) => {
         this.sfx.unlock();
         this.answerHaraci(pay);
@@ -243,6 +274,7 @@ export class GameSession {
     this.hud.setMuted(this.sfx.isMuted());
     if (this.online) this.hud.setOnline(true);
     this.hud.setBoxSelect(false);
+    this.hud.setFactionColor(FACTIONS[this.player].color);
 
     this.container.replaceChildren();
     this.renderer = new IsoRenderer(this.container, this.world, {
@@ -287,7 +319,19 @@ export class GameSession {
     window.addEventListener(
       'keydown',
       (e) => {
+        if (
+          e.target instanceof HTMLElement &&
+          (e.target.tagName === 'INPUT' ||
+            e.target.tagName === 'TEXTAREA' ||
+            e.target.tagName === 'SELECT' ||
+            e.target.isContentEditable)
+        ) {
+          return;
+        }
         if (e.code === 'Space' || e.code === 'KeyP') {
+          if (e.code === 'Space' && this.hud.containsRadialTarget(e.target)) {
+            return;
+          }
           e.preventDefault();
           this.sfx.unlock();
           this.togglePause();
@@ -295,7 +339,46 @@ export class GameSession {
           e.preventDefault();
           this.sfx.unlock();
           this.toggleBoxSelect();
+        } else if (e.code === 'KeyC') {
+          if (
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !e.repeat &&
+            !this.paused &&
+            !this.lost &&
+            this.world.winner === null &&
+            !this.placing &&
+            this.selected().some((u) => u.kind === 'taran')
+          ) {
+            e.preventDefault();
+            this.sfx.unlock();
+            this.toggleRadial();
+            this.sfx.play('select');
+          }
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          if (this.radialOpen) {
+            if (this.radialCategory !== null) {
+              this.radialCategory = null;
+              this.sfx.play('select');
+            } else {
+              this.closeRadial();
+            }
+          } else if (this.placing) {
+            this.placing = null;
+            this.hud.hideToast();
+          } else if (this.attackMoveMode || this.rallyMode) {
+            this.attackMoveMode = false;
+            this.rallyMode = false;
+            this.hud.hideToast();
+          }
         } else if (e.code === 'Tab' || e.code === 'KeyI') {
+          if (e.code === 'Tab' && this.radialOpen) {
+            e.preventDefault();
+            this.hud.focusRadial(e.shiftKey ? -1 : 1);
+            return;
+          }
           e.preventDefault();
           this.sfx.unlock();
           this.cycleIdlePeasant();
@@ -757,6 +840,7 @@ export class GameSession {
         if (event.faction === this.player) {
           this.lost = true;
           this.placing = null;
+          this.closeRadial();
           this.selectedUnits.clear();
           this.selectedBuilding = null;
           clearSave();
@@ -815,6 +899,7 @@ export class GameSession {
         break;
       case 'won':
         this.placing = null;
+        this.closeRadial();
         this.selectedUnits.clear();
         this.selectedBuilding = null;
         clearSave();
@@ -858,8 +943,29 @@ export class GameSession {
 
   // --- Controls & shortcuts ----------------------------------------------------
 
+  private closeRadial(): void {
+    this.radialOpen = false;
+    this.radialCategory = null;
+  }
+
+  private toggleRadial(): void {
+    if (this.radialOpen) {
+      this.closeRadial();
+    } else {
+      this.radialOpen = true;
+      this.radialCategory = null;
+      if (this.attackMoveMode || this.rallyMode) {
+        this.attackMoveMode = false;
+        this.rallyMode = false;
+        this.hud.hideToast();
+      }
+    }
+  }
+
   private toggleBoxSelect(): void {
-    this.renderer.controls.setBoxSelectMode(!this.renderer.controls.isBoxSelectMode);
+    const next = !this.renderer.controls.isBoxSelectMode;
+    this.renderer.controls.setBoxSelectMode(next);
+    if (next) this.closeRadial();
   }
 
   private cycleIdlePeasant(): void {
@@ -872,7 +978,7 @@ export class GameSession {
     this.idleCursor = (this.idleCursor + 1) % idle.length;
     this.selectedUnits.clear();
     this.selectedBuilding = null;
-    this.buildMenuOpen = false;
+    this.closeRadial();
     this.selectedUnits.add(next.id);
     this.renderer.controls.jumpToTile(next.x / SUB, next.y / SUB);
     this.sfx.play('select');
@@ -892,7 +998,7 @@ export class GameSession {
     if (ids.length === 0) return;
     this.selectedUnits.clear();
     this.selectedBuilding = null;
-    this.buildMenuOpen = false;
+    this.closeRadial();
     for (const id of ids) this.selectedUnits.add(id);
     this.sfx.play('select');
   }
@@ -900,6 +1006,7 @@ export class GameSession {
   private togglePause(): void {
     if (this.online) return; // Everyone shares one clock in lockstep.
     this.paused = !this.paused;
+    if (this.paused) this.closeRadial();
     this.hud.setPaused(this.paused);
   }
 
@@ -941,10 +1048,13 @@ export class GameSession {
     const caught = unitIds
       .map((id) => this.world.getUnit(id))
       .filter((u): u is Unit => u !== undefined && u.faction === this.player);
-    if (!additive) this.selectedUnits.clear();
+    if (!additive) {
+      this.selectedUnits.clear();
+      this.closeRadial();
+    }
     if (caught.length === 0) return;
     this.selectedBuilding = null;
-    this.buildMenuOpen = false;
+    this.closeRadial();
     for (const u of caught) this.selectedUnits.add(u.id);
     this.sfx.play('select');
     this.speak(caught[0], 'select', performance.now());
@@ -968,7 +1078,10 @@ export class GameSession {
       this.placing.ty = ty - (size >> 1);
       return;
     }
-    this.buildMenuOpen = false;
+    if (this.radialOpen) {
+      this.closeRadial();
+      return;
+    }
 
     if (this.rallyMode && this.selectedBuilding !== null && this.world.map.inBounds(tx, ty)) {
       this.issue({ type: 'rally', faction: this.player, buildingId: this.selectedBuilding, tx, ty });
@@ -1074,7 +1187,7 @@ export class GameSession {
     } else if (id === 'select:fighters') {
       this.selectedUnits.clear();
       this.selectedBuilding = null;
-      this.buildMenuOpen = false;
+      this.closeRadial();
       for (const u of this.world.units) {
         if (u.faction === player && isFighter(u.kind)) this.selectedUnits.add(u.id);
       }
@@ -1085,15 +1198,13 @@ export class GameSession {
         const u = this.world.getUnit(uid);
         if (!u || (u.kind === 'taran') !== wantPeasant) this.selectedUnits.delete(uid);
       }
-      if (!wantPeasant) this.buildMenuOpen = false;
+      if (!wantPeasant) this.closeRadial();
       this.sfx.play('select');
     } else if (id === 'menu:build') {
-      this.buildMenuOpen = true;
-    } else if (id === 'menu:back') {
-      this.buildMenuOpen = false;
-    } else if (id.startsWith('build:')) {
-      this.buildMenuOpen = false;
-      this.startPlacing(id.slice('build:'.length) as BuildingKind);
+      if (!this.paused && !this.lost && this.world.winner === null) {
+        this.toggleRadial();
+        this.sfx.play('select');
+      }
     } else if (id === 'place:line' && this.placing) {
       this.placing.startTx = this.placing.tx;
       this.placing.startTy = this.placing.ty;
@@ -1104,11 +1215,13 @@ export class GameSession {
       this.placing = null;
       this.hud.hideToast();
     } else if (id === 'mode:attackMove') {
+      this.closeRadial();
       this.attackMoveMode = !this.attackMoveMode;
       this.rallyMode = false;
       if (this.attackMoveMode) this.hud.toast('Atinge pe hartă unde să mărșăluiască și să atace.', now);
       else this.hud.hideToast();
     } else if (id === 'mode:rally') {
+      this.closeRadial();
       this.rallyMode = !this.rallyMode;
       this.attackMoveMode = false;
       if (this.rallyMode) this.hud.toast('Atinge pe hartă locul de adunare.', now);
@@ -1116,6 +1229,7 @@ export class GameSession {
     } else if (id === 'garrison:nearest') {
       const peasants = this.selected().filter((u) => u.kind === 'taran');
       if (peasants.length > 0) {
+        this.closeRadial();
         this.issue({ type: 'garrison', faction: player, unitIds: peasants.map((u) => u.id) });
         this.sfx.play('order');
         this.speak(peasants[0], 'move', now);
@@ -1146,7 +1260,7 @@ export class GameSession {
       this.useAbility();
     } else if (id === 'deselect') {
       this.selectedUnits.clear();
-      this.buildMenuOpen = false;
+      this.closeRadial();
       this.attackMoveMode = false;
     }
   }
@@ -1186,6 +1300,7 @@ export class GameSession {
   }
 
   private startPlacing(kind: BuildingKind): void {
+    this.closeRadial();
     const size = BUILDINGS[kind].size;
     const cam = this.renderer.controls.centerTile;
     const cx = Math.floor(cam.tx) - (size >> 1);
@@ -1271,19 +1386,30 @@ export class GameSession {
     const world = this.world;
     const player = this.player;
     const stock = world.stock[player];
+    const selectedPeasants = this.selected().filter((u) => u.kind === 'taran');
+    if (
+      this.radialOpen &&
+      (selectedPeasants.length === 0 || this.paused || this.lost || world.winner !== null || this.placing !== null)
+    ) {
+      this.closeRadial();
+    }
     const idleCount = world.units.filter(
       (u) => u.faction === player && u.kind === 'taran' && u.order.type === 'idle',
     ).length;
     this.hud.setIdleCount(idleCount);
     const cam = this.renderer.controls.centerTile;
     const region = world.map.regionAt(Math.floor(cam.tx), Math.floor(cam.ty));
-    const era = ERAS[world.era[player]]!;
-    this.hud.setTitle(`${REGION_NAMES[region]} · ${era.name}, ${era.year} · ${this.nickname}`);
+    const eraIndex = world.era[player];
+    const era = ERAS[eraIndex]!;
+    const factionName = FACTIONS[player].name;
+    this.hud.setTitle(
+      `${factionName} · ${era.name}, ${era.year}${this.nickname && this.nickname !== factionName ? ` · ${this.nickname}` : ''}`,
+    );
+    this.hud.setRegion(`Regiune: ${REGION_NAMES[region]}`);
     this.hud.setStock(
-      `Lemn ${stock.lemn} · ${FACTIONS[player].foodName} ${stock.prune} · ` +
-        (this.drinks ? `Pălincă ${stock.palinca} · ` : '') +
-        `Țărani ${world.unitCount(player, 'taran')} · Oșteni ${world.fighterCount(player)} ` +
-        `(loc: ${world.unitCap(player)})`,
+      `🪵 ${stock.lemn} · 🫐 ${stock.prune} ${FACTIONS[player].foodName}` +
+        (this.drinks ? ` · 🍺 ${stock.palinca}` : '') +
+        ` · 🧑‍🌾 ${world.unitCount(player, 'taran')} / ⚔️ ${world.fighterCount(player)} (${world.unitCap(player)})`,
     );
     const owed = world.haraci[player];
     this.hud.setHaraci(
@@ -1299,6 +1425,7 @@ export class GameSession {
     this.hud.setObjective(this.objectiveText(time));
     this.hud.setSelection(this.selectionText());
     this.hud.setActions(this.actionButtons());
+    this.hud.setRadial(this.radialMenuState());
     if (this.showPerf) {
       const p = this.lastPerf;
       this.hud.setDebug(
@@ -1308,7 +1435,76 @@ export class GameSession {
       this.hud.setDebug(`tick ${world.tick} · ${world.checksum().toString(16)}`);
     }
     const alpha = this.accumulator / TICK_MS;
-    this.hud.update(time, (key) => this.bubbleAnchor(key, alpha));
+    this.hud.update(time, (key) => this.bubbleAnchor(key, alpha), this.radialAnchor(selectedPeasants, alpha));
+  }
+
+  private radialMenuState(): RadialMenuState {
+    if (!this.radialOpen) {
+      return {
+        open: false,
+        activeCategory: null,
+        categories: [],
+        items: [],
+      };
+    }
+    const player = this.player;
+    const eraIndex = this.world.era[player];
+    const factionDef = FACTIONS[player];
+    const categories = visibleBuildCategories(player, eraIndex, this.drinks);
+    if (this.radialCategory !== null && !categories.some((c) => c.id === this.radialCategory)) {
+      this.radialCategory = null;
+    }
+    const items: RadialBuildingItem[] =
+      this.radialCategory === null
+        ? []
+        : buildingsInCategory(this.radialCategory, player, eraIndex, this.drinks).map((entry) => {
+            const def = BUILDINGS[entry.kind];
+            return {
+              kind: entry.kind,
+              name: def.name,
+              costLabel: entry.locked
+                ? `Ep.${entry.unlockEra}`
+                : `${this.world.buildingCost(player, entry.kind)} lemn`,
+              description: def.description,
+              thumbnailUrl: getBuildingThumbnailUrl(
+                entry.kind,
+                factionDef,
+                Math.max(eraIndex, entry.unlockEra),
+              ),
+              enabled: !entry.locked && this.world.canAfford(player, entry.kind),
+              locked: entry.locked,
+              eraLabel: entry.locked ? ERAS[entry.unlockEra]?.name : undefined,
+            };
+          });
+    return {
+      open: true,
+      activeCategory: this.radialCategory,
+      categories,
+      items,
+    };
+  }
+
+  private radialAnchor(selectedPeasants: readonly Unit[], alpha: number): { x: number; y: number } | null {
+    if (!this.radialOpen || selectedPeasants.length === 0) return null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (const u of selectedPeasants) {
+      const pos = this.renderer.unitToScreen(u, alpha);
+      if (
+        pos.x >= -OFF_SCREEN_MARGIN &&
+        pos.x <= vw + OFF_SCREEN_MARGIN &&
+        pos.y >= -OFF_SCREEN_MARGIN &&
+        pos.y <= vh + OFF_SCREEN_MARGIN
+      ) {
+        sumX += pos.x;
+        sumY += pos.y;
+        count++;
+      }
+    }
+    return count > 0 ? { x: sumX / count, y: sumY / count } : null;
   }
 
   private objectiveText(time: number): string {
@@ -1438,20 +1634,6 @@ export class GameSession {
     const peasantsSelected = units.filter((u) => u.kind === 'taran').length;
     const fightersSelected = units.length - peasantsSelected;
     const hasPeasant = peasantsSelected > 0;
-    if (this.buildMenuOpen && hasPeasant) {
-      const list: ActionButton[] = [];
-      for (const kind of BUILD_MENU) {
-        if (!world.canBuild(player, kind) || (kind === 'cazan' && !this.drinks)) continue;
-        list.push({
-          id: `build:${kind}`,
-          label: BUILDINGS[kind].name,
-          detail: `${world.buildingCost(player, kind)} lemn`,
-          enabled: world.canAfford(player, kind),
-        });
-      }
-      list.push({ id: 'menu:back', label: 'Înapoi', enabled: true });
-      return list;
-    }
 
     const buttons: ActionButton[] = [];
     if (hasPeasant) {
