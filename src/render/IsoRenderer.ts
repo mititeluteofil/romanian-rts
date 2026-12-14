@@ -1,4 +1,5 @@
 import { BUILDINGS, TECHS, type BuildingKind } from '../data/buildings';
+import { CHURCHES } from '../data/churches';
 import { ERAS } from '../data/eras';
 import { FACTIONS, type FactionId } from '../data/factions';
 import { Region } from '../data/romania';
@@ -22,6 +23,12 @@ const CHUNK_TILES = 16;
 const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
+
+function totalBuildTicks(b: Building): number {
+  let ticks = Math.floor((BUILDINGS[b.kind].buildTicks * FACTIONS[b.faction].buildTimePercent) / 100);
+  if (b.kind === 'biserica') ticks = Math.floor((ticks * CHURCHES[b.faction].buildTimePercent) / 100);
+  return Math.max(1, ticks);
+}
 
 export interface PlacementPreview {
   readonly kind: BuildingKind;
@@ -610,6 +617,27 @@ export class IsoRenderer {
       entities.push({
         depth,
         draw: (c) => {
+          if (b.done && b.kind === 'biserica' && world.faithCountdown[b.faction] > 0) {
+            const pulse = 0.5 + 0.5 * Math.sin(now * 0.006 + b.id);
+            c.save();
+            c.fillStyle = `rgba(255, 215, 64, ${(0.12 + 0.1 * pulse).toFixed(2)})`;
+            c.strokeStyle = `rgba(255, 224, 92, ${(0.65 + 0.32 * pulse).toFixed(2)})`;
+            c.lineWidth = 2.4 + pulse * 1.1;
+            c.beginPath();
+            c.ellipse(
+              iso.x,
+              iso.y + 2,
+              def.size * ISO_HALF_W * (0.98 + 0.1 * pulse),
+              def.size * ISO_HALF_H * (0.98 + 0.1 * pulse),
+              0,
+              0,
+              Math.PI * 2,
+            );
+            c.fill();
+            c.stroke();
+            c.restore();
+          }
+
           if (selected) {
             c.strokeStyle = '#fff176';
             c.lineWidth = 2;
@@ -620,7 +648,7 @@ export class IsoRenderer {
 
           if (!b.done) {
             // Rising construction reveal + wooden scaffolding stakes
-            const total = Math.max(1, Math.floor((def.buildTicks * faction.buildTimePercent) / 100));
+            const total = totalBuildTicks(b);
             const frac = Math.max(0.22, Math.min(1, 1 - b.buildLeft / total));
             const sx = iso.x - asset.anchorX;
             const sy = iso.y - asset.anchorY;
@@ -703,16 +731,20 @@ export class IsoRenderer {
 
     // Units
     this.lastUnits.length = 0;
+    const chanting: Array<{ unit: Unit; iso: { x: number; y: number } }> = [];
     for (const u of world.units) {
       const tx = (u.prevX + (u.x - u.prevX) * alpha) / SUB;
       const ty = (u.prevY + (u.y - u.prevY) * alpha) / SUB;
       const iso = tileToIso(tx, ty, this.elev);
+      if (u.chantLeft > 0 && u.chantTargetId > 0) {
+        chanting.push({ unit: u, iso });
+      }
       const scr = this.controls.isoToScreen(iso.x, iso.y);
       if (scr.x < -40 || scr.x > this.width + 40 || scr.y < -40 || scr.y > this.height + 40) continue;
       this.lastUnits.push({ unit: u, sx: scr.x, sy: scr.y });
 
       let anim: UnitAnimState = 'idle';
-      if (u.drink > 0) anim = 'work';
+      if (u.drink > 0 || u.chantLeft > 0) anim = 'work';
       else if (u.stun > 0) anim = 'idle';
       else if (world.isWorking(u)) anim = Math.floor(now / 260) % 2 === 0 ? 'work' : 'idle';
       else if (world.isMoving(u) && Math.floor(now / 160) % 2 === 0) anim = 'walk';
@@ -722,6 +754,16 @@ export class IsoRenderer {
       entities.push({
         depth: tx + ty + 0.15,
         draw: (c) => {
+          if (u.blessedTicks > 0) {
+            const pulse = 0.65 + 0.25 * Math.sin(now * 0.008 + u.id);
+            c.fillStyle = `rgba(255, 215, 79, ${(pulse * 0.22).toFixed(2)})`;
+            c.strokeStyle = `rgba(255, 224, 102, ${pulse.toFixed(2)})`;
+            c.lineWidth = 1.5;
+            c.beginPath();
+            c.ellipse(iso.x, iso.y + 1, 12, 6, 0, 0, Math.PI * 2);
+            c.fill();
+            c.stroke();
+          }
           if (selected) {
             c.strokeStyle = '#fff176';
             c.lineWidth = 1.6;
@@ -745,6 +787,14 @@ export class IsoRenderer {
           } else {
             c.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
           }
+          if (u.chantLeft > 0) {
+            const haloPulse = 0.5 + 0.5 * Math.sin(now * 0.012 + u.id);
+            c.strokeStyle = `rgba(255, 224, 88, ${(0.72 + 0.25 * haloPulse).toFixed(2)})`;
+            c.lineWidth = 1.7;
+            c.beginPath();
+            c.ellipse(iso.x, iso.y - 31, 6 + haloPulse * 1.4, 2.8 + haloPulse * 0.6, 0, 0, Math.PI * 2);
+            c.stroke();
+          }
           if (u.carryAmount > 0) {
             const bx = iso.x - u.facing * 7;
             const by = iso.y - 14;
@@ -761,6 +811,38 @@ export class IsoRenderer {
     for (const ent of entities) {
       ent.draw(ctx);
       drawOps++;
+    }
+
+    // Dashed golden chant beams from chanting Priests to conversion targets
+    if (chanting.length > 0) {
+      const unitMap = new Map<number, Unit>();
+      for (const u of world.units) unitMap.set(u.id, u);
+      ctx.save();
+      for (const { unit: p, iso: pIso } of chanting) {
+        const target = unitMap.get(p.chantTargetId);
+        if (!target || target.hp <= 0) continue;
+        const tTx = (target.prevX + (target.x - target.prevX) * alpha) / SUB;
+        const tTy = (target.prevY + (target.y - target.prevY) * alpha) / SUB;
+        const tIso = tileToIso(tTx, tTy, this.elev);
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.014 + p.id);
+
+        ctx.strokeStyle = `rgba(255, 224, 92, ${(0.68 + 0.28 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = -(now * 0.045);
+        ctx.beginPath();
+        ctx.moveTo(pIso.x + p.facing * 7, pIso.y - 25);
+        ctx.lineTo(tIso.x, tIso.y - 14);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.strokeStyle = `rgba(255, 215, 64, ${(0.55 + 0.35 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(tIso.x, tIso.y + 1, 10 + pulse * 2.5, 5 + pulse * 1.2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // 4. Placement isometric diamond preview
@@ -858,11 +940,11 @@ export class IsoRenderer {
       const def = BUILDINGS[b.kind];
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const top = this.tileToScreen(cx, cy, b.kind === 'turn' || b.kind === 'curte' ? 2.6 : 1.7);
+      const top = this.tileToScreen(cx, cy, b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' ? 2.6 : 1.7);
       const sel = selectedBuilding === b.id;
 
       if (!b.done) {
-        const total = Math.max(1, Math.floor((def.buildTicks * FACTIONS[b.faction].buildTimePercent) / 100));
+        const total = totalBuildTicks(b);
         drawBar(top.x, top.y - 6, 36, 1 - b.buildLeft / total, '#fff176');
       } else if (b.researching && (b.researchLeft ?? 0) > 0) {
         const tech = TECHS[b.researching];

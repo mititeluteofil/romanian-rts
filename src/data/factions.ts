@@ -29,7 +29,7 @@ export function perFaction<T>(make: (faction: FactionId) => T): Record<FactionId
   };
 }
 
-export type UnitKind = 'taran' | 'ostas' | 'smecher' | 'stegar' | 'iscoada';
+export type UnitKind = 'taran' | 'ostas' | 'smecher' | 'stegar' | 'iscoada' | 'preot';
 
 /** Everyone except the peasants marches with the army. */
 export function isFighter(kind: UnitKind): boolean {
@@ -44,6 +44,7 @@ export interface UnitDef {
   readonly cooldown: number;
   readonly costPrune: number;
   readonly costLemn: number;
+  readonly costCredinta?: number;
   readonly trainTicks: number;
   /** Walking speed in percent, if not the faction's usual. */
   readonly speedPercent?: number;
@@ -143,6 +144,18 @@ export const ISCOADA: UnitDef = {
   speedPercent: 145,
 };
 
+export const PREOT: UnitDef = {
+  name: 'Preot',
+  hp: 35,
+  damage: 0,
+  cooldown: 10,
+  costPrune: 20,
+  costLemn: 0,
+  costCredinta: 15,
+  trainTicks: 100,
+  speedPercent: 95,
+};
+
 /** Whether `attacker` gets the regional rivalry damage bonus against `victim` ("Oltenii cu toată lumea"). */
 export function isRival(attacker: FactionId, victim: FactionId): boolean {
   if (attacker === victim || victim === RAIDERS || attacker === RAIDERS) return false;
@@ -179,6 +192,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: {
       id: 'palinca',
@@ -257,6 +271,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: {
       id: 'taunt',
@@ -344,6 +359,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: { ...SMECHER, costPrune: 60, trainTicks: 90 },
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: {
       id: 'rezolva',
@@ -409,6 +425,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: {
       id: 'plaja',
@@ -463,6 +480,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: { ...SMECHER, costPrune: 75, trainTicks: 100 },
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: {
       id: 'iures',
@@ -513,6 +531,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
+      preot: PREOT,
     },
     ability: { id: 'none', name: '', costPalinca: 0, cooldownTicks: 0, description: '' },
     motto: '',
@@ -579,4 +598,31 @@ export const ISCOADA_LINES: Readonly<Record<LineKind, readonly string[]>> = {
   die: ['M-au dibuit…', 'Au văzut iscoada…'],
   taunt: ['Nici nu știi de unde vin!'],
   scandal: ['Stau în tufiș și iau notițe.'],
+};
+
+/** Comedic Romanian Priest lines routed by `LineKind` and Priest special actions. */
+export const PRIEST_LINES: Readonly<Record<LineKind, readonly string[]>> = {
+  select: ['Doamne-ajută, fiule!', 'Cu ce acatist vii?', 'Ascult, să fie primit!'],
+  move: ['Merg cu cădelnița!', 'Pe cărarea cea dreaptă!', 'Îndată, cu pace!'],
+  wood: ['Eu binecuvântez toporul, nu-l țin.'],
+  plums: ['Astea-s pentru prescură și colivă, nu?'],
+  build: ['Pun o rugăciune la temelie!'],
+  drink: ['Doar o gură de vin bisericesc!', 'Pentru sângele domniei tale!'],
+  full: ['Nu mai încape nici o strană acolo!'],
+  attack: ['Nu lovesc, doar îl spovedesc!', 'Stai să-i fac o sfeștanie!'],
+  die: ['Doamne, primește-mă…', 'A căzut cădelnița…'],
+  taunt: ['Pocăiește-te, păgânule!'],
+  scandal: ['Potoliți-vă, fraților, că-i păcat!', 'Sfeștanie la toată lumea!'],
+};
+
+export const PRIEST_SPECIAL_LINES: Readonly<{
+  readonly heal: readonly string[];
+  readonly chant: readonly string[];
+  readonly convert: readonly string[];
+  readonly blessing: readonly string[];
+}> = {
+  heal: ['Sfeștanie la oaste!', 'Sănătate și mântuire!', 'Să se lege rana!'],
+  chant: ['Miluiește, Doamne…', 'Wololo, fiule, vino la noi!', 'Lasă rătăcirea și treci încoa’!'],
+  convert: ['De azi ții cu noi, amin!', 'Bine ai venit în strană!', 'S-a spovedit și s-a întors!'],
+  blessing: ['Doamne miluiește…', 'Slujbă de protecție peste oaste!', 'Să fie cu pace și armură!'],
 };

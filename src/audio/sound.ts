@@ -23,9 +23,25 @@ export type SfxKind =
   | 'scandal'
   | 'win'
   | 'lose'
-  | 'save';
+  | 'save'
+  | 'chant'
+  | 'convert'
+  | 'blessing'
+  | 'faithCountdown';
 
-export type VoiceEventKind = LineKind | 'built' | 'bribe' | 'haraciRefuse' | 'era' | 'win' | 'lose';
+export type VoiceEventKind =
+  | LineKind
+  | 'built'
+  | 'bribe'
+  | 'haraciRefuse'
+  | 'era'
+  | 'win'
+  | 'lose'
+  | 'heal'
+  | 'chant'
+  | 'convert'
+  | 'blessing'
+  | 'faithCountdown';
 
 export interface VoiceLineContext {
   readonly faction: FactionId;
@@ -127,6 +143,15 @@ const VOICE_CLIPS: Readonly<Partial<Record<FactionId, Readonly<Partial<Record<Vo
   },
 };
 
+const PRIEST_CLIPS: Readonly<Partial<Record<VoiceEventKind, string>>> = {
+  select: 'priest/select.mp3',
+  chant: 'priest/chant.mp3',
+  convert: 'priest/convert.mp3',
+  heal: 'priest/heal.mp3',
+  blessing: 'priest/blessing.mp3',
+  die: 'priest/die.mp3',
+};
+
 function pickDistinct(options: readonly string[], avoidClip?: string, roll = Math.random): string | undefined {
   if (options.length === 0) return undefined;
   const filtered = avoidClip && options.length > 1 ? options.filter((c) => c !== avoidClip) : options;
@@ -136,6 +161,7 @@ function pickDistinct(options: readonly string[], avoidClip?: string, roll = Mat
 /** Match speech-bubble text directly to its matching clip when possible, avoiding back-to-back repeats. */
 export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Math.random): string | undefined {
   if (ctx.kind === 'haraciRefuse') return 'common/muie-baiazid.mp3';
+  if (ctx.unitKind === 'preot') return PRIEST_CLIPS[ctx.kind] ?? 'priest/select.mp3';
   const lower = ctx.text.toLowerCase();
   if (ctx.unitKind === 'stegar') {
     if (lower.includes('alergic')) return 'moldova/alergic.mp3';
@@ -214,6 +240,7 @@ export class SoundEngine {
   private voiceHook: VoiceLineHook | null = null;
   private readonly lastPlayed = new Map<string, number>();
   private readonly bufferCache = new Map<string, AudioBuffer | 'loading' | 'failed'>();
+  private priestManifest: Set<string> | 'loading' | null = null;
   private activeVoice: AudioBufferSourceNode | null = null;
   private lastClip: string | null = null;
 
@@ -422,11 +449,85 @@ export class SoundEngine {
       case 'save':
         this.tone(ctx, 587, 880, 0.09, 'sine', 0.06);
         break;
+      case 'chant':
+        this.tone(ctx, 294, 294, 0.24, 'sine', 0.055, 0);
+        this.tone(ctx, 440, 440, 0.24, 'triangle', 0.035, 0.03);
+        break;
+      case 'convert':
+        this.tone(ctx, 392, 392, 0.1, 'sine', 0.07, 0);
+        this.tone(ctx, 494, 494, 0.1, 'sine', 0.07, 0.08);
+        this.tone(ctx, 587, 587, 0.12, 'triangle', 0.07, 0.16);
+        this.tone(ctx, 784, 784, 0.26, 'sine', 0.08, 0.24);
+        break;
+      case 'blessing':
+        this.tone(ctx, 262, 262, 0.26, 'sine', 0.055, 0);
+        this.tone(ctx, 330, 330, 0.24, 'sine', 0.05, 0.04);
+        this.tone(ctx, 392, 392, 0.24, 'triangle', 0.045, 0.08);
+        this.tone(ctx, 523, 523, 0.28, 'sine', 0.05, 0.12);
+        break;
+      case 'faithCountdown':
+        this.tone(ctx, 220, 220, 0.36, 'triangle', 0.075, 0);
+        this.tone(ctx, 330, 330, 0.32, 'sine', 0.06, 0.02);
+        this.tone(ctx, 440, 440, 0.38, 'sine', 0.05, 0.18);
+        break;
     }
+  }
+
+  private playLiturgicalTone(ctx: AudioContext, kind: VoiceEventKind): void {
+    switch (kind) {
+      case 'convert':
+        this.tone(ctx, 349, 523, 0.14, 'sine', 0.055, 0);
+        this.tone(ctx, 523, 698, 0.18, 'triangle', 0.045, 0.09);
+        break;
+      case 'chant':
+        this.tone(ctx, 294, 294, 0.18, 'sine', 0.05, 0);
+        this.tone(ctx, 440, 440, 0.18, 'sine', 0.035, 0.02);
+        break;
+      case 'blessing':
+        this.tone(ctx, 262, 262, 0.2, 'sine', 0.045, 0);
+        this.tone(ctx, 330, 330, 0.18, 'sine', 0.04, 0.04);
+        this.tone(ctx, 392, 392, 0.2, 'sine', 0.04, 0.08);
+        break;
+      case 'heal':
+        this.tone(ctx, 392, 523, 0.14, 'sine', 0.05, 0);
+        break;
+      case 'die':
+        this.tone(ctx, 294, 220, 0.22, 'sine', 0.05, 0);
+        break;
+      default:
+        this.tone(ctx, 330, 330, 0.13, 'sine', 0.045, 0);
+        this.tone(ctx, 392, 392, 0.14, 'sine', 0.04, 0.04);
+        break;
+    }
+  }
+
+  private ensurePriestManifest(): void {
+    if (this.priestManifest !== null || typeof fetch === 'undefined') return;
+    this.priestManifest = 'loading';
+    void fetch('./voices/priest/manifest.json')
+      .then((res) => (res.ok ? (res.json() as Promise<{ clips?: unknown }>) : { clips: [] }))
+      .then((data) => {
+        const clips = Array.isArray(data?.clips) ? data.clips : [];
+        const set = new Set<string>();
+        for (const item of clips) {
+          if (typeof item !== 'string' || !item) continue;
+          set.add(item.startsWith('priest/') ? item : `priest/${item}`);
+        }
+        this.priestManifest = set;
+      })
+      .catch(() => {
+        this.priestManifest = new Set();
+      });
   }
 
   private playClip(ctx: AudioContext, relPath: string): boolean {
     if (typeof fetch === 'undefined') return false;
+    if (relPath.startsWith('priest/')) {
+      if (this.priestManifest === null) this.ensurePriestManifest();
+      if (!(this.priestManifest instanceof Set) || !this.priestManifest.has(relPath)) {
+        return false;
+      }
+    }
     const cached = this.bufferCache.get(relPath);
     if (cached === 'failed') return false;
     if (cached && cached !== 'loading') {
@@ -509,6 +610,11 @@ export class SoundEngine {
       } catch {
         // fall back to synth chirp
       }
+    }
+
+    if (context.unitKind === 'preot') {
+      this.playLiturgicalTone(ctx, context.kind);
+      return;
     }
 
     const base = FACTION_BASE_HZ[context.faction] + (context.unitKind === 'smecher' ? 75 : 0);

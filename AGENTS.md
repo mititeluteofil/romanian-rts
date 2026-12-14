@@ -41,6 +41,12 @@ Project-specific rules, architecture invariants, and living lessons for AI agent
 - **`bug-to-test`**: Self-improving bug-fix workflow (`Classify -> Deterministic RED repro -> Fix & GREEN -> Generalize invariant -> Update rules/checklist`).
 - **`cloudflare-e2e`**: Safe isolated deploy to `romanian-rts-e2e` + live HTTP/WebSocket & Playwright verification.
 
+### Integration with Superpowers
+`AGENTS.md` invariants and `.agents/hooks.json` always take precedence over plugin skills. Coordinate Superpowers and workspace skills automatically without duplicating steps:
+- **Big / ambiguous features**: Let Superpowers drive the outer loop (`brainstorming` -> `writing-plans` -> `using-git-worktrees` -> `subagent-driven-development` / `executing-plans` -> `requesting-code-review` -> `finishing-a-development-branch`), using `.agents/skills/feature-pipeline/references/checklist.md`, `npm run verify`, and `cloudflare-e2e` as the project verification backend.
+- **Small / clear features**: Run `feature-pipeline` directly without full multi-doc plan ceremony.
+- **Bugs, desyncs & regressions**: Use `systematic-debugging` to isolate the root cause (if non-trivial), then run `bug-to-test` to lock in a deterministic RED->GREEN regression test and persist the lesson in `AGENTS.md` / `checklist.md`.
+
 ## Known Pitfalls & Regression Invariants
 *(Living section — append concise, high-signal entries here via `bug-to-test` whenever a new class of bug is discovered.)*
 - **Wrangler non-inheritable bindings**: `durable_objects` and `assets` in `wrangler.jsonc` do not inherit into named environments. Any new binding added at top-level must also be mirrored under `env.e2e`.

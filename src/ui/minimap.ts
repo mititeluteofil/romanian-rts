@@ -120,6 +120,24 @@ export class Minimap {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x, y, 1, 1);
     }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : this.world.tick * 100;
+    const beaconPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.008);
+    for (const b of this.world.buildings) {
+      if (!b.done || b.kind !== 'biserica' || this.world.faithCountdown[b.faction] <= 0) continue;
+      const size = BUILDINGS[b.kind].size;
+      const cx = b.tx + size / 2;
+      const cy = b.ty + size / 2;
+      ctx.strokeStyle = `rgba(255, 215, 64, ${(0.55 + 0.45 * beaconPulse).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3 + beaconPulse * 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#fff176';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.strokeStyle = '#fff176';
     ctx.lineWidth = 1.25;
     if ('quad' in view && view.quad.length >= 3) {

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clipForLine, SoundEngine } from '../src/audio/sound';
 import { FACTIONS } from '../src/data/factions';
 import {
   computeElevationField,
@@ -81,6 +82,10 @@ describe('era building looks & art-ready SpriteRegistry', () => {
 
     expect(buildingLookForEra('turn', 0)).toBe(0);
     expect(buildingLookForEra('turn', 2)).toBe(1);
+
+    expect(buildingLookForEra('biserica', 1)).toBe(0);
+    expect(buildingLookForEra('biserica', 3)).toBe(0);
+    expect(buildingLookForEra('biserica', 4)).toBe(1);
   });
 
   it('prefers faction-specific override > neutral override (with banner overlay) in SpriteRegistry', () => {
@@ -139,9 +144,167 @@ describe('building thumbnail cache', () => {
     expect(thumbnailCacheKey('tabara', 'moldova', 0)).not.toBe(
       thumbnailCacheKey('tabara', 'ardeal', 0),
     );
+    expect(thumbnailCacheKey('biserica', 'moldova', 1)).not.toBe(
+      thumbnailCacheKey('biserica', 'ardeal', 1),
+    );
+    expect(thumbnailCacheKey('biserica', 'tara', 1)).not.toBe(
+      thumbnailCacheKey('biserica', 'tara', 4),
+    );
   });
 
   it('returns empty string in headless/non-DOM environments', () => {
     expect(getBuildingThumbnailUrl('casa', FACTIONS.moldova, 0)).toBe('');
+  });
+});
+
+function installAudioStubs(fetchImpl: typeof fetch): {
+  oscillators: number;
+  cleanup: () => void;
+} {
+  const stats = { oscillators: 0 };
+  const fakeWindow = {
+    localStorage: { getItem: () => null, setItem: () => {} },
+    AudioContext: class FakeAudioContext {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      resume = () => Promise.resolve();
+      createOscillator = () => {
+        stats.oscillators += 1;
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+          connect: () => ({ connect: () => {} }),
+          start: () => {},
+          stop: () => {},
+        };
+      };
+      createGain = () => ({
+        gain: { setValueAtTime: () => {}, linearRampToValueAtTime: () => {}, exponentialRampToValueAtTime: () => {}, value: 1 },
+        connect: () => ({ connect: () => {} }),
+      });
+      createBufferSource = () => ({
+        buffer: null,
+        connect: () => ({ connect: () => {} }),
+        start: () => {},
+        stop: () => {},
+        onended: null,
+      });
+      decodeAudioData = async () => ({}) as AudioBuffer;
+    },
+  };
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+  globalThis.fetch = fetchImpl;
+  return {
+    get oscillators() {
+      return stats.oscillators;
+    },
+    cleanup: () => {
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
+      }
+      globalThis.fetch = origFetch;
+    },
+  };
+}
+
+describe('priest audio routing & zero-404 guard', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('routes preot voice lines to priest/<kind>.mp3 with priest/select.mp3 fallback', () => {
+    expect(
+      clipForLine({ faction: 'moldova', unitKind: 'preot', kind: 'convert', text: 'Doamne miluiește!' }),
+    ).toBe('priest/convert.mp3');
+    expect(
+      clipForLine({ faction: 'moldova', unitKind: 'preot', kind: 'chant', text: 'Doamne miluiește!' }),
+    ).toBe('priest/chant.mp3');
+    expect(
+      clipForLine({ faction: 'ardeal', unitKind: 'preot', kind: 'select', text: 'Cu Dumnezeu înainte!' }),
+    ).toBe('priest/select.mp3');
+    expect(
+      clipForLine({ faction: 'oltenia', unitKind: 'preot', kind: 'heal', text: 'Sfeștanie la oaste!' }),
+    ).toBe('priest/heal.mp3');
+    expect(
+      clipForLine({ faction: 'tara', unitKind: 'preot', kind: 'blessing', text: 'Slujbă de protecție!' }),
+    ).toBe('priest/blessing.mp3');
+    expect(
+      clipForLine({ faction: 'dobrogea', unitKind: 'preot', kind: 'die', text: 'Amin...' }),
+    ).toBe('priest/die.mp3');
+    expect(
+      clipForLine({ faction: 'moldova', unitKind: 'preot', kind: 'move', text: 'Mergem cu crucea!' }),
+    ).toBe('priest/select.mp3');
+  });
+
+  it('fetches priest manifest once and never requests missing priest/*.mp3 clips when manifest is empty', async () => {
+    vi.useFakeTimers();
+    const fetchedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      fetchedUrls.push(String(input));
+      return new Response(JSON.stringify({ clips: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const stubs = installAudioStubs(fetchMock);
+    try {
+      const sound = new SoundEngine();
+      sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'convert', text: 'Doamne miluiește!' }, () => 0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchedUrls).toEqual(['./voices/priest/manifest.json']);
+      expect(stubs.oscillators).toBeGreaterThan(0);
+
+      const oscBeforeSecondCall = stubs.oscillators;
+      vi.advanceTimersByTime(1000);
+      sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'chant', text: 'Amin!' }, () => 0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchedUrls).toEqual(['./voices/priest/manifest.json']);
+      expect(stubs.oscillators).toBeGreaterThan(oscBeforeSecondCall);
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('fetches priest/*.mp3 clip only when listed in manifest.json', async () => {
+    vi.useFakeTimers();
+    const fetchedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith('manifest.json')) {
+        return new Response(JSON.stringify({ clips: ['priest/convert.mp3'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const stubs = installAudioStubs(fetchMock);
+    try {
+      const sound = new SoundEngine();
+      sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'convert', text: 'Doamne miluiește!' }, () => 0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchedUrls).toEqual(['./voices/priest/manifest.json']);
+
+      vi.advanceTimersByTime(1000);
+      sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'convert', text: 'Doamne miluiește!' }, () => 0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchedUrls).toEqual(['./voices/priest/manifest.json', './voices/priest/convert.mp3']);
+
+      vi.advanceTimersByTime(1000);
+      sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'chant', text: 'Amin!' }, () => 0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchedUrls).toEqual(['./voices/priest/manifest.json', './voices/priest/convert.mp3']);
+    } finally {
+      stubs.cleanup();
+    }
   });
 });

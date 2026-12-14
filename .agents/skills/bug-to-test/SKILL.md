@@ -11,6 +11,8 @@ description: >-
 
 Never apply an ad-hoc bug fix without locking in a deterministic regression test first.
 
+> **Superpowers handoff**: If the root cause is not immediately obvious, use `systematic-debugging` first to isolate it, then follow Steps 1–5 below to lock in the permanent deterministic regression test and update repo guardrails.
+
 ## Step 1: Classify to the Cheapest Deterministic Layer
 Pick the lowest layer that faithfully reproduces the issue:
 - **Simulation / Pathfinding / AI / Saves / Lockstep Desync** -> Vitest test in `tests/regressions/<slug>.test.ts` (or a dedicated `describe` block).
