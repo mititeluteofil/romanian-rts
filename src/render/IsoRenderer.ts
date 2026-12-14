@@ -537,6 +537,24 @@ export class IsoRenderer {
       drawOps++;
     }
 
+    // Subtle animated water shimmer glints in visible viewport (drawn beneath ground-deck bridges)
+    const view = this.controls.viewRectTiles();
+    const minTx = Math.max(0, Math.floor(view.x) - 2);
+    const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
+    const minTy = Math.max(0, Math.floor(view.y) - 2);
+    const maxTy = Math.min(this.map.height - 1, Math.ceil(view.y + view.height) + 2);
+    const shimmerPhase = Math.floor(now / 420);
+    ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
+    for (let ty = minTy; ty <= maxTy; ty += 2) {
+      for (let tx = minTx; tx <= maxTx; tx += 2) {
+        const idx = ty * this.map.width + tx;
+        if (this.map.tiles[idx] !== Terrain.Water || world.map.bridge[idx] === 1) continue;
+        if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
+        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
+        ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
+      }
+    }
+
     // 2. Ground markers & walkable / ground-deck buildings (livada, poarta, pod)
     this.markers = this.markers.filter((m) => now - m.bornAt < MARKER_MS);
     for (const m of this.markers) {
@@ -596,23 +614,6 @@ export class IsoRenderer {
 
     // 3. Collect all depth-sorted entities (forests, blocking buildings, units)
     const entities: DrawableEntity[] = [];
-    const view = this.controls.viewRectTiles();
-    const minTx = Math.max(0, Math.floor(view.x) - 2);
-    const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
-    const minTy = Math.max(0, Math.floor(view.y) - 2);
-    const maxTy = Math.min(this.map.height - 1, Math.ceil(view.y + view.height) + 2);
-
-    // Subtle animated water shimmer glints in visible viewport
-    const shimmerPhase = Math.floor(now / 420);
-    ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
-    for (let ty = minTy; ty <= maxTy; ty += 2) {
-      for (let tx = minTx; tx <= maxTx; tx += 2) {
-        if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Water) continue;
-        if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
-        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
-        ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
-      }
-    }
 
     // Forest tree clusters
     for (let ty = minTy; ty <= maxTy; ty++) {

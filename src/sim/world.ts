@@ -1582,6 +1582,17 @@ export class World {
     for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, building);
   }
 
+  private isTileReachable(unit: Unit, goalIdx: number): boolean {
+    const w = this.map.width;
+    const ux = Math.floor(unit.x / SUB);
+    const uy = Math.floor(unit.y / SUB);
+    if (goalIdx === this.map.index(ux, uy)) return true;
+    const gx = goalIdx % w;
+    const gy = (goalIdx - gx) / w;
+    const path = findPath(this.map, ux, uy, gx, gy, factionCode(unit.faction));
+    return path.length > 0 && path[path.length - 1] === goalIdx;
+  }
+
   private applyBuildLine(command: Extract<Command, { type: 'buildLine' }>): void {
     if (!this.canBuild(command.faction, command.kind)) return;
     const placed: Building[] = [];
@@ -1592,7 +1603,20 @@ export class World {
       placed.push(this.placeBuilding(command.kind, command.faction, tx, ty, false));
     }
     if (placed.length > 0) {
-      for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, placed[0]!);
+      const candidates =
+        placed.length > 1 ? [placed[0]!, placed[placed.length - 1]!, ...placed.slice(1, -1)] : placed;
+      for (const unit of this.ownUnits(command.faction, command.unitIds)) {
+        const taken = this.unitDestinations(unit.id);
+        let chosen: Building | undefined;
+        for (const b of candidates) {
+          const approach = this.approachTile(b, unit, taken);
+          if (approach !== -1 && (candidates.length === 1 || this.isTileReachable(unit, approach))) {
+            chosen = b;
+            break;
+          }
+        }
+        this.orderBuild(unit, chosen ?? placed[0]!);
+      }
     }
   }
 
@@ -2835,31 +2859,78 @@ export class World {
     return building.kind === 'pod';
   }
 
-  /** Nudge any living unit stranded on a now-impassable tile (e.g. collapsed bridge over water) to nearestPassable. */
+  /** Nudge any living unit stranded on a now-impassable tile and refresh or cancel in-flight paths crossing collapsed tiles. */
   private rescueStrandedUnits(): void {
+    const w = this.map.width;
     for (const u of this.units) {
       if (u.hp <= 0) continue;
       const fCode = factionCode(u.faction);
       const tx = Math.floor(u.x / SUB);
       const ty = Math.floor(u.y / SUB);
-      if (this.map.isPassable(tx, ty, fCode)) continue;
-      let spot = nearestPassable(this.map, tx, ty, undefined, fCode);
-      if (spot === -1) spot = nearestPassable(this.map, tx, ty);
-      if (spot === -1) continue;
-      const nx = spot % this.map.width;
-      const ny = (spot - nx) / this.map.width;
-      u.x = nx * SUB + HALF;
-      u.y = ny * SUB + HALF;
-      u.prevX = u.x;
-      u.prevY = u.y;
-      u.path.length = 0;
-      if (
-        u.order.type === 'move' ||
-        u.order.type === 'attackMove' ||
-        u.order.type === 'build' ||
-        u.order.type === 'garrison'
-      ) {
-        u.order = { type: 'idle' };
+      if (!this.map.isPassable(tx, ty, fCode)) {
+        let spot = nearestPassable(this.map, tx, ty, undefined, fCode);
+        if (spot === -1) spot = nearestPassable(this.map, tx, ty);
+        if (spot === -1) continue;
+        const nx = spot % w;
+        const ny = (spot - nx) / w;
+        u.x = nx * SUB + HALF;
+        u.y = ny * SUB + HALF;
+        u.prevX = u.x;
+        u.prevY = u.y;
+        u.path.length = 0;
+        if (
+          u.order.type === 'move' ||
+          u.order.type === 'attackMove' ||
+          u.order.type === 'build' ||
+          u.order.type === 'garrison'
+        ) {
+          u.order = { type: 'idle' };
+        }
+        continue;
+      }
+      if (u.path.length === 0) continue;
+      let pathBlocked = false;
+      for (let i = 0; i < u.path.length; i++) {
+        const idx = u.path[i]!;
+        const px = idx % w;
+        const py = (idx - px) / w;
+        if (!this.map.isPassable(px, py, fCode)) {
+          pathBlocked = true;
+          break;
+        }
+      }
+      if (!pathBlocked) continue;
+
+      const goal = u.path[0]!;
+      const gx = goal % w;
+      const gy = (goal - gx) / w;
+      if (!this.map.isPassable(gx, gy, fCode)) {
+        u.path.length = 0;
+        if (
+          u.order.type === 'move' ||
+          u.order.type === 'attackMove' ||
+          u.order.type === 'build' ||
+          u.order.type === 'garrison'
+        ) {
+          u.order = { type: 'idle' };
+        }
+        continue;
+      }
+
+      const rerouted = findPath(this.map, tx, ty, gx, gy, fCode).reverse();
+      if (rerouted.length === 0 || rerouted[0] !== goal) {
+        u.path =
+          rerouted.length > 0 && (u.order.type === 'gather' || u.order.type === 'attack' || u.order.type === 'convert')
+            ? rerouted
+            : [];
+        if (
+          u.path.length === 0 &&
+          (u.order.type === 'move' || u.order.type === 'attackMove' || u.order.type === 'build' || u.order.type === 'garrison')
+        ) {
+          u.order = { type: 'idle' };
+        }
+      } else {
+        u.path = rerouted;
       }
     }
   }
@@ -3482,10 +3553,17 @@ export class World {
       }
     }
 
+    const fCode = factionCode(unit.faction);
     while (budget > 0 && unit.path.length > 0) {
       const next = unit.path[unit.path.length - 1]!;
       const tx = next % w;
       const ty = (next - tx) / w;
+      const curTx = Math.floor(unit.x / SUB);
+      const curTy = Math.floor(unit.y / SUB);
+      if ((tx !== curTx || ty !== curTy) && !this.map.isPassable(tx, ty, fCode)) {
+        unit.path.length = 0;
+        break;
+      }
       const dx = tx * SUB + HALF - unit.x;
       const dy = ty * SUB + HALF - unit.y;
       if (dx !== 0) unit.facing = dx > 0 ? 1 : -1;

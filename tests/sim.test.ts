@@ -3670,7 +3670,7 @@ describe('buildable era-tiered bridges (pod) over fords and rivers', () => {
     expect(world.map.costAt(4, 2)).toBe(0);
     expect(world.map.costAt(4, 5)).toBe(3);
 
-    // Issue buildLine across river (including an invalid land tile [3,2] and an unreachable deep tile [6,4] to check sequential filtering)
+    // Issue buildLine across river (filtering out invalid land tile [3,2] while validating [4,2] -> [5,2] -> [6,2])
     world.issue({
       type: 'buildLine',
       faction: 'moldova',
@@ -3777,5 +3777,102 @@ describe('buildable era-tiered bridges (pod) over fords and rivers', () => {
     expect(world.map.isPassable(vx, vy, 2)).toBe(true);
     expect(victim.path).toHaveLength(0);
     expect(victim.order.type).toBe('idle');
+  });
+
+  it('prevents units with in-flight paths from walking into water when a pod collapses and reroutes if an alternate bridge exists', () => {
+    const map = mapFromRows([
+      '....~~~......',
+      '....~~~......',
+      '....~~~......',
+      '....~~~......',
+    ]);
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 0, 0, true);
+    world.placeBuilding('curte', 'ardeal', 10, 0, true);
+
+    // Primary bridge across row 2; no alternate bridge
+    const p4 = world.placeBuilding('pod', 'moldova', 4, 2, true);
+    world.placeBuilding('pod', 'moldova', 5, 2, true);
+    world.placeBuilding('pod', 'moldova', 6, 2, true);
+
+    const walker = world.spawnUnit('moldova', 1, 2, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [walker.id], tx: 8, ty: 2 });
+    world.step();
+    expect(walker.path.length).toBeGreaterThan(3);
+
+    // Advance partway across the grass approach, then destroy p4 while walker still has [4,2]..[8,2] in path
+    run(world, 10);
+    expect(Math.floor(walker.x / SUB)).toBeLessThan(4);
+    p4.hp = 0;
+    for (let t = 0; t < 40; t++) {
+      world.step();
+      const ux = Math.floor(walker.x / SUB);
+      const uy = Math.floor(walker.y / SUB);
+      expect(world.map.isPassable(ux, uy, 2)).toBe(true);
+      expect(world.map.terrainAt(ux, uy)).not.toBe(Terrain.Water);
+    }
+    expect(walker.path).toHaveLength(0);
+    expect(walker.order.type).toBe('idle');
+
+    // Now test rerouting when an alternate bridge exists on row 0
+    world.placeBuilding('pod', 'moldova', 4, 0, true);
+    world.placeBuilding('pod', 'moldova', 5, 0, true);
+    world.placeBuilding('pod', 'moldova', 6, 0, true);
+    const b4 = world.placeBuilding('pod', 'moldova', 4, 2, true);
+
+    const rerouter = world.spawnUnit('moldova', 1, 2, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [rerouter.id], tx: 8, ty: 2 });
+    world.step();
+    run(world, 6);
+    expect(Math.floor(rerouter.x / SUB)).toBeLessThan(4);
+    b4.hp = 0;
+
+    for (let t = 0; t < 160; t++) {
+      world.step();
+      const ux = Math.floor(rerouter.x / SUB);
+      const uy = Math.floor(rerouter.y / SUB);
+      expect(world.map.isPassable(ux, uy, 2)).toBe(true);
+    }
+    expect(Math.floor(rerouter.x / SUB)).toBe(8);
+    expect(Math.floor(rerouter.y / SUB)).toBe(2);
+  });
+
+  it('builds far-bank to near-bank pod buildLine spans by starting from the reachable shore tile and chaining across', () => {
+    const map = mapFromRows([
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+    ]);
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 0, 0, true);
+    world.placeBuilding('curte', 'ardeal', 8, 0, true);
+    world.stock.moldova.lemn = 200;
+
+    const peasant = world.spawnUnit('moldova', 2, 2, 'taran');
+    // Dragged from far bank [6,2] -> [5,2] -> near bank [4,2]
+    world.issue({
+      type: 'buildLine',
+      faction: 'moldova',
+      unitIds: [peasant.id],
+      kind: 'pod',
+      tiles: [
+        [6, 2],
+        [5, 2],
+        [4, 2],
+      ],
+    });
+    world.step();
+
+    const span = world.buildings.filter((b) => b.kind === 'pod');
+    expect(span).toHaveLength(3);
+    expect(peasant.order.type).toBe('build');
+
+    run(world, 250);
+    expect(span.every((b) => b.done)).toBe(true);
+    for (const x of [4, 5, 6]) {
+      expect(world.map.bridge[map.index(x, 2)]).toBe(1);
+      expect(world.map.isPassable(x, 2)).toBe(true);
+    }
   });
 });
