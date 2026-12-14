@@ -64,8 +64,8 @@ export class Minimap {
     const jump = (event: PointerEvent): void => {
       const rect = canvas.getBoundingClientRect();
       onJump(
-        ((event.clientX - rect.left) / rect.width) * (this.displayWidth / this.displayScale),
-        ((event.clientY - rect.top) / rect.height) * (this.displayHeight / this.displayScale),
+        ((event.clientX - rect.left) / rect.width) * this.map.width,
+        ((event.clientY - rect.top) / rect.height) * this.map.height,
       );
     };
     canvas.addEventListener(

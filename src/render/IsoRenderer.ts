@@ -272,7 +272,7 @@ export class IsoRenderer {
 
   // --- Chunked isometric terrain baker -----------------------------------------
 
-  private getOrBuildChunk(cx: number, cy: number): TerrainChunk {
+  private getOrBuildChunk(cx: number, cy: number, maxCachedChunks = MAX_CACHED_CHUNKS): TerrainChunk {
     const key = `${cx},${cy}`;
     let chunk = this.chunks.get(key);
     const x0 = cx * CHUNK_TILES;
@@ -284,7 +284,7 @@ export class IsoRenderer {
       this.chunks.delete(key);
       this.chunks.set(key, chunk);
     } else {
-      while (this.chunks.size >= MAX_CACHED_CHUNKS) {
+      while (this.chunks.size >= maxCachedChunks) {
         const oldestKey = this.chunks.keys().next().value;
         if (oldestKey === undefined) break;
         this.chunks.delete(oldestKey);
@@ -502,7 +502,7 @@ export class IsoRenderer {
     ctx.translate(-camIsoX, -camIsoY);
 
     // 1. Visible terrain chunks in isometric Painter's order (cx + cy)
-    const visibleChunks: TerrainChunk[] = [];
+    const visibleCoords: Array<readonly [number, number]> = [];
     for (let cy = 0; cy < this.chunksY; cy++) {
       for (let cx = 0; cx < this.chunksX; cx++) {
         const x0 = cx * CHUNK_TILES;
@@ -514,11 +514,25 @@ export class IsoRenderer {
         const minY = (x0 + y0) * ISO_HALF_H - 108;
         const maxY = (x1 + y1) * ISO_HALF_H + 28;
         if (maxX < visMinIsoX || minX > visMaxIsoX || maxY < visMinIsoY || minY > visMaxIsoY) continue;
-        visibleChunks.push(this.getOrBuildChunk(cx, cy));
+        visibleCoords.push([cx, cy]);
+        // Refresh cached visible chunks to MRU before any eviction so a frame never evicts itself.
+        const key = `${cx},${cy}`;
+        const existing = this.chunks.get(key);
+        if (existing) {
+          this.chunks.delete(key);
+          this.chunks.set(key, existing);
+        }
       }
     }
-    visibleChunks.sort((a, b) => a.cx + a.cy - (b.cx + b.cy) || a.cx - b.cx);
-    for (const chunk of visibleChunks) {
+    const chunkCacheCap = Math.max(MAX_CACHED_CHUNKS, visibleCoords.length);
+    while (this.chunks.size > chunkCacheCap) {
+      const oldestKey = this.chunks.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.chunks.delete(oldestKey);
+    }
+    visibleCoords.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
+    for (const [cx, cy] of visibleCoords) {
+      const chunk = this.getOrBuildChunk(cx, cy, chunkCacheCap);
       ctx.drawImage(chunk.canvas, chunk.originIsoX, chunk.originIsoY);
       drawOps++;
     }

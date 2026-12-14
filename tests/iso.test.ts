@@ -452,9 +452,10 @@ describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache'
     vi.restoreAllMocks();
   });
 
-  function installDomStubs(): { cleanup: () => void } {
+  function installDomStubs(): { cleanup: () => void; getChunkPaints: () => number; resetChunkPaints: () => void } {
     const origWindow = (globalThis as { window?: unknown }).window;
     const origDocument = (globalThis as { document?: unknown }).document;
+    let chunkPaints = 0;
     const noop = () => {};
     const makeCtx = () => ({
       fillStyle: '#000',
@@ -466,7 +467,9 @@ describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache'
       textAlign: 'left',
       imageSmoothingEnabled: true,
       setTransform: noop,
-      clearRect: noop,
+      clearRect: () => {
+        chunkPaints += 1;
+      },
       save: noop,
       restore: noop,
       translate: noop,
@@ -539,6 +542,10 @@ describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache'
     });
 
     return {
+      getChunkPaints: () => chunkPaints,
+      resetChunkPaints: () => {
+        chunkPaints = 0;
+      },
       cleanup: () => {
         if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
         else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
@@ -645,6 +652,60 @@ describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache'
       const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
       expect(chunks.size).toBeLessThanOrEqual(140);
       expect(chunks.size).toBeGreaterThan(20);
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('keeps all visible chunks cached without self-eviction across consecutive frames on 1920x1080 at minZoom 0.32', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const container = {
+        clientWidth: 1920,
+        clientHeight: 1080,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world432, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      renderer.controls.centerOnTile(216, 156, 0.32);
+      const frameState = {
+        world: world432,
+        player: 'ardeal' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+
+      stubs.resetChunkPaints();
+      renderer.render(frameState);
+      const frame1Paints = stubs.getChunkPaints();
+      expect(frame1Paints).toBeGreaterThan(140);
+
+      const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
+      expect(chunks.size).toBe(frame1Paints);
+
+      // Second consecutive stationary frame must reuse every cached chunk (zero self-eviction rebuilds).
+      stubs.resetChunkPaints();
+      renderer.render({ ...frameState, frame: 2, now: 1016 });
+      expect(stubs.getChunkPaints()).toBe(0);
+      expect(chunks.size).toBe(frame1Paints);
+
+      // Zooming back in to normal scale trims the cache back down to the 140-chunk cap.
+      renderer.controls.centerOnTile(216, 156, 1.0);
+      renderer.render({ ...frameState, frame: 3, now: 1032 });
+      expect(chunks.size).toBeLessThanOrEqual(140);
+
       renderer.destroy();
     } finally {
       stubs.cleanup();
