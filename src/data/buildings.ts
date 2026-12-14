@@ -32,20 +32,6 @@ export const BUILDING_CATEGORIES: readonly BuildingCategoryDef[] = [
   { id: 'cultura', label: 'Cultură' },
 ];
 
-export type BuildingCategory = 'economie' | 'militar' | 'aparare' | 'cultura';
-
-export interface BuildingCategoryDef {
-  readonly id: BuildingCategory;
-  readonly label: string;
-}
-
-export const BUILDING_CATEGORIES: readonly BuildingCategoryDef[] = [
-  { id: 'economie', label: 'Economie' },
-  { id: 'militar', label: 'Militar' },
-  { id: 'aparare', label: 'Apărare' },
-  { id: 'cultura', label: 'Cultură' },
-];
-
 export interface BuildingDef {
   readonly kind: BuildingKind;
   readonly name: string;
