@@ -2894,3 +2894,567 @@ describe('era monuments data', () => {
     expect(monumentDisplayName('moldova', 'monument_4', false)).toBe('Autostrada A8');
   });
 });
+
+describe('era monuments simulation mechanics, quirks, saves and AI', () => {
+  function monumentArena(options: { haraci?: boolean; rows?: string[] } = {}): World {
+    const map = mapFromRows(
+      options.rows ?? [
+        ...Array.from({ length: 24 }, () => '.'.repeat(42)),
+        '~'.repeat(42),
+      ],
+    );
+    const world = new World({ seed: 1600, map, haraci: options.haraci ?? false });
+    world.placeBuilding('curte', 'ardeal', 1, 1, true);
+    world.placeBuilding('curte', 'moldova', 36, 1, true);
+    world.placeBuilding('curte', 'tara', 1, 17, true);
+    world.placeBuilding('curte', 'oltenia', 18, 10, true);
+    world.placeBuilding('curte', 'dobrogea', 36, 17, true);
+    return world;
+  }
+
+  it('enforces limit-1 per faction per monument kind, allows rebuilding after destruction, and allows skipping earlier eras', () => {
+    const world = monumentArena();
+    const peasant = world.spawnUnit('moldova', 33, 5, 'taran');
+    world.stock.moldova.lemn = 500;
+    world.stock.moldova.prune = 500;
+
+    expect(world.canBuild('moldova', 'monument_0')).toBe(true);
+    expect(world.canPlace('monument_0', 30, 5, 'moldova')).toBe(true);
+
+    // Building monument_0 succeeds once and immediately locks canBuild + canPlace even while unfinished
+    world.issue({ type: 'build', faction: 'moldova', unitIds: [peasant.id], kind: 'monument_0', tx: 30, ty: 5 });
+    world.step();
+    const m0 = world.buildings.find((b) => b.faction === 'moldova' && b.kind === 'monument_0');
+    expect(m0).toBeDefined();
+    expect(m0!.done).toBe(false);
+    expect(world.finishedMonuments('moldova')).toHaveLength(0);
+    expect(world.canBuild('moldova', 'monument_0')).toBe(false);
+    expect(world.canPlace('monument_0', 25, 5, 'moldova')).toBe(false);
+    expect(world.drainEvents().some((e) => e.type === 'monumentStarted' && e.faction === 'moldova' && e.kind === 'monument_0')).toBe(true);
+
+    // Duplicate build command is rejected cleanly without deducting resources
+    const lemnBefore = world.stock.moldova.lemn;
+    const pruneBefore = world.stock.moldova.prune;
+    world.issue({ type: 'build', faction: 'moldova', unitIds: [peasant.id], kind: 'monument_0', tx: 25, ty: 5 });
+    world.step();
+    expect(world.buildings.filter((b) => b.faction === 'moldova' && b.kind === 'monument_0')).toHaveLength(1);
+    expect(world.stock.moldova.lemn).toBe(lemnBefore);
+    expect(world.stock.moldova.prune).toBe(pruneBefore);
+
+    // Another faction (ardeal) CAN still build its own monument_0
+    expect(world.canBuild('ardeal', 'monument_0')).toBe(true);
+
+    // Destroying moldova's monument_0 unlocks the slot so it can be rebuilt
+    m0!.hp = 0;
+    world.step();
+    expect(world.canBuild('moldova', 'monument_0')).toBe(true);
+    expect(world.canPlace('monument_0', 30, 5, 'moldova')).toBe(true);
+
+    // Advancing to Era 1 allows building monument_1 even with monument_0 unbuilt (catch-up friendly)
+    world.era.moldova = 1;
+    expect(world.canBuild('moldova', 'monument_1')).toBe(true);
+  });
+
+  it('applies monument costs, onStartPruneFee, pre-faction HP, buildTimePercent, garrison, arrows, and towerRangeFor', () => {
+    const world = monumentArena();
+
+    // Moldova Cetatea Neamțului: +15% cost (90->104, 40->46)
+    expect(world.buildingCost('moldova', 'monument_0')).toBe(104);
+    expect(world.buildingFoodCost('moldova', 'monument_0')).toBe(46);
+
+    // Moldova Palatul Culturii: +10% lemn (160->176), +15% prune (80->92)
+    world.era.moldova = 2;
+    expect(world.buildingCost('moldova', 'monument_2')).toBe(176);
+    expect(world.buildingFoodCost('moldova', 'monument_2')).toBe(92);
+
+    // Țara Ateneul Român: onStartPruneFee 15 included in buildingFoodCost (80 + 15 = 95)
+    world.era.tara = 2;
+    expect(world.buildingFoodCost('tara', 'monument_2')).toBe(95);
+    const tPeasant = world.spawnUnit('tara', 6, 15, 'taran');
+    world.stock.tara.lemn = 200;
+    world.stock.tara.prune = 94;
+    expect(world.canAfford('tara', 'monument_2')).toBe(false);
+    world.issue({ type: 'build', faction: 'tara', unitIds: [tPeasant.id], kind: 'monument_2', tx: 8, ty: 15 });
+    world.step();
+    expect(world.buildings.some((b) => b.faction === 'tara' && b.kind === 'monument_2')).toBe(false);
+    expect(world.stock.tara.prune).toBe(94);
+
+    // Invalid placement does NOT deduct fee
+    world.stock.tara.prune = 95;
+    expect(world.canAfford('tara', 'monument_2')).toBe(true);
+    world.issue({ type: 'build', faction: 'tara', unitIds: [tPeasant.id], kind: 'monument_2', tx: 1, ty: 17 }); // overlaps curte
+    world.step();
+    expect(world.stock.tara.prune).toBe(95);
+
+    // Valid placement deducts 95 prune and emits monumentStarted + monumentQuirk 'fee'
+    world.issue({ type: 'build', faction: 'tara', unitIds: [tPeasant.id], kind: 'monument_2', tx: 8, ty: 15 });
+    world.step();
+    expect(world.stock.tara.prune).toBe(0);
+    const evs = world.drainEvents();
+    expect(evs.some((e) => e.type === 'monumentStarted' && e.faction === 'tara' && e.kind === 'monument_2')).toBe(true);
+    expect(
+      evs.some((e) => e.type === 'monumentQuirk' && e.faction === 'tara' && e.kind === 'monument_2' && e.kindTag === 'fee'),
+    ).toBe(true);
+
+    // Pre-faction HP & buildTimePercent
+    world.era.ardeal = 1;
+    const alba = world.placeBuilding('monument_1', 'ardeal', 6, 1, false);
+    expect(alba.maxHp).toBe(1800); // 1200 * 1.5
+    expect(alba.buildLeft).toBe(304); // floor(floor(180 * 1.3) * 1.3)
+
+    world.era.tara = 3;
+    expect(world.buildingCost('tara', 'monument_3')).toBe(140); // floor(280 * 0.5)
+    expect(world.buildingFoodCost('tara', 'monument_3')).toBe(70); // floor(140 * 0.5)
+    const casaPop = world.placeBuilding('monument_3', 'tara', 13, 15, false);
+    expect(casaPop.maxHp).toBe(2200);
+    expect(casaPop.buildLeft).toBe(350);
+
+    // Cetatea Neamțului garrisonCap=4, describeTarget='garrison', firesArrows without & with garrison
+    const cetatea = world.placeBuilding('monument_0', 'moldova', 25, 2, true);
+    expect(world.garrisonCap(cetatea)).toBe(4);
+    expect(world.describeTarget('moldova', cetatea.tx, cetatea.ty)).toBe('garrison');
+    const foe = world.spawnUnit('ardeal', 26, 6, 'ostas');
+    const foeHpBefore = foe.hp;
+    world.step();
+    expect(foe.hp).toBeLessThan(foeHpBefore);
+
+    // Țara Turnul Chindiei: hpPercent=85 (595 HP), towerRangeBonus=+2 (6*SUB -> 8*SUB)
+    expect(world.towerRangeFor('tara')).toBe(6 * SUB);
+    const tTower = world.placeBuilding('turn', 'tara', 20, 17, true);
+    const farFoe = world.spawnUnit('moldova', 28, 17, 'ostas'); // center of tower (21, 18) to (28.5, 17.5) is ~7.52 tiles (>6, <8)
+    farFoe.drink = 200;
+    run(world, 15);
+    expect(farFoe.hp).toBe(farFoe.maxHp); // out of 6-tile range before Turnul Chindiei finishes
+
+    const chindia = world.placeBuilding('monument_0', 'tara', 20, 13, true);
+    expect(chindia.maxHp).toBe(595);
+    expect(world.towerRangeFor('tara')).toBe(8 * SUB);
+    tTower.sawLeft = 0;
+    run(world, 15);
+    expect(farFoe.hp).toBeLessThan(farFoe.maxHp);
+  });
+
+  it('applies wall/tower armor, nearby building/fighter armor, army damage, build speed, and movement bonuses', () => {
+    const world = monumentArena({
+      rows: [
+        '..........................................',
+        '..........................................',
+        '..........~~~~............................', // river north bank
+        '..........====............................', // row 3: ford along x=10..13
+        '..........~~~~............................', // river south bank
+        ...Array.from({ length: 19 }, () => '.'.repeat(42)),
+        '~'.repeat(42),
+      ],
+    });
+    // Patch row 3 '=' to Ford manually
+    for (let x = 10; x <= 13; x++) world.map.tiles[world.map.index(x, 3)] = Terrain.Ford;
+
+    // 1. Moldova wallTowerHpPercent (+20%): zid/turn take floor(dmg * 100 / 120), reversed if monument destroyed
+    const cetatea = world.placeBuilding('monument_0', 'moldova', 28, 1, true);
+    const mWall = world.placeBuilding('zid', 'moldova', 24, 5, true);
+    const mHouse = world.placeBuilding('casa', 'moldova', 24, 7, true);
+    const attacker = world.spawnUnit('ardeal', 24, 6, 'ostas'); // Ardeal Plăieș 10 dmg, non-rival to Moldova -> 10
+    const wallHp0 = mWall.hp;
+    const houseHp0 = mHouse.hp;
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [attacker.id], targetId: mWall.id });
+    run(world, 2);
+    expect(wallHp0 - mWall.hp).toBe(8); // floor(10 * 100 / 120) = 8
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [attacker.id], targetId: mHouse.id });
+    run(world, 14);
+    expect(houseHp0 - mHouse.hp).toBe(10); // casa unaffected
+
+    cetatea.hp = 0;
+    world.step(); // Cetatea destroyed -> wall takes full 10 dmg again
+    const wallHp1 = mWall.hp;
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [attacker.id], targetId: mWall.id });
+    run(world, 15);
+    expect(wallHp1 - mWall.hp).toBe(10);
+
+    // 2. Oltenia Cula de la Măldărești: nearbyBuildingArmorPercent (-15% within 6*SUB)
+    attacker.hp = 0; // remove Ardeal fighter from aggro range before Oltenia building test
+    world.step();
+    world.placeBuilding('monument_0', 'oltenia', 16, 6, true);
+    const nearB = world.placeBuilding('casa', 'oltenia', 19, 6, true);
+    const farB = world.placeBuilding('casa', 'oltenia', 30, 6, true);
+    const hitNear = world.spawnUnit('moldova', 21, 6, 'ostas'); // 7 dmg * 1.2 (vs oltenia) = 8 -> floor(8 * 85 / 100) = 6
+    const hitFar = world.spawnUnit('moldova', 32, 6, 'ostas'); // 8
+    const nearB0 = nearB.hp;
+    const farB0 = farB.hp;
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [hitNear.id], targetId: nearB.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [hitFar.id], targetId: farB.id });
+    run(world, 2);
+    expect(nearB0 - nearB.hp).toBe(6);
+    expect(farB0 - farB.hp).toBe(8);
+    hitNear.hp = 0;
+    hitFar.hp = 0;
+    world.step();
+
+    // 3. Ardeal Castelul Corvinilor: nearbyFighterArmorPercent (-15% within 6*SUB for fighters only)
+    world.placeBuilding('monument_0', 'ardeal', 6, 1, true);
+    const nearF = world.spawnUnit('ardeal', 9, 2, 'ostas');
+    const farF = world.spawnUnit('ardeal', 15, 2, 'ostas');
+    const nearP = world.spawnUnit('ardeal', 9, 3, 'taran');
+    nearF.drink = 100;
+    farF.drink = 100;
+    nearP.drink = 100;
+    const mHit1 = world.spawnUnit('moldova', 9, 1, 'ostas'); // 7 dmg -> floor(7 * 85 / 100) = 5
+    const mHit2 = world.spawnUnit('moldova', 15, 1, 'ostas'); // 7 dmg
+    const mHit3 = world.spawnUnit('moldova', 9, 4, 'ostas'); // 7 dmg vs peasant (unprotected)
+    const nf0 = nearF.hp;
+    const ff0 = farF.hp;
+    const np0 = nearP.hp;
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mHit1.id], targetId: nearF.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mHit2.id], targetId: farF.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mHit3.id], targetId: nearP.id });
+    run(world, 2);
+    expect(nf0 - nearF.hp).toBe(5);
+    expect(ff0 - farF.hp).toBe(7);
+    expect(np0 - nearP.hp).toBe(7);
+
+    // 4. Oltenia Coloana Infinitului: armyDamageBonusPercent (+15% -> Pandur 8 -> 9 even vs raiders)
+    world.placeBuilding('monument_2', 'oltenia', 18, 14, true);
+    const pandur = world.spawnUnit('oltenia', 22, 14, 'ostas');
+    const raider = world.spawnUnit('otomani', 23, 14, 'ostas');
+    raider.drink = 100;
+    const raiderHp0 = raider.hp;
+    world.issue({ type: 'attack', faction: 'oltenia', unitIds: [pandur.id], targetId: raider.id });
+    run(world, 2);
+    expect(raiderHp0 - raider.hp).toBe(9);
+
+    // 5. Ardeal Cetatea Alba Carolina: +20% buildSpeedBonusPercent
+    const siteNoBuff = world.placeBuilding('casa', 'moldova', 34, 6, false);
+    const siteBuff = world.placeBuilding('casa', 'ardeal', 2, 6, false);
+    siteNoBuff.buildLeft = 50;
+    siteBuff.buildLeft = 50;
+    world.placeBuilding('monument_1', 'ardeal', 1, 9, true);
+    const bNo = world.spawnUnit('moldova', 33, 6, 'taran');
+    const bYes = world.spawnUnit('ardeal', 1, 6, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [bNo.id], tx: siteNoBuff.tx, ty: siteNoBuff.ty });
+    world.issue({ type: 'act', faction: 'ardeal', unitIds: [bYes.id], tx: siteBuff.tx, ty: siteBuff.ty });
+    run(world, 45);
+    expect(siteBuff.done).toBe(true);
+    expect(siteNoBuff.done).toBe(false);
+
+    // 6. Podul lui Dumnezeu: fordFullSpeed, Stadionul Ion Oblemenco: fighterSpeedBonusPercent (fighters only), Pasajul Basarab: removeTraffic
+    const oPeasant = world.spawnUnit('oltenia', 10, 3, 'taran');
+    const oFighter = world.spawnUnit('oltenia', 10, 5, 'ostas');
+    const xPeasantBefore = oPeasant.x;
+    const xFighterBefore = oFighter.x;
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: [oPeasant.id], tx: 13, ty: 3 });
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: [oFighter.id], tx: 13, ty: 5 });
+    world.step();
+    const fordStepWithout = oPeasant.x - xPeasantBefore;
+    const fighterStepWithout = oFighter.x - xFighterBefore;
+
+    world.placeBuilding('monument_1', 'oltenia', 10, 14, true); // Podul lui Dumnezeu
+    world.placeBuilding('monument_4', 'oltenia', 14, 14, true); // Stadionul Ion Oblemenco (+15% fighters only)
+    const oPeasant2 = world.spawnUnit('oltenia', 10, 3, 'taran');
+    const oFighter2 = world.spawnUnit('oltenia', 10, 5, 'ostas');
+    const oPeasantGrass = world.spawnUnit('oltenia', 10, 6, 'taran');
+    const xP2 = oPeasant2.x;
+    const xF2 = oFighter2.x;
+    const xPG = oPeasantGrass.x;
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: [oPeasant2.id], tx: 13, ty: 3 });
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: [oFighter2.id], tx: 13, ty: 5 });
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: [oPeasantGrass.id], tx: 13, ty: 6 });
+    world.step();
+    expect(oPeasant2.x - xP2).toBeGreaterThan(fordStepWithout);
+    expect(oPeasant2.x - xP2).toBe(oPeasantGrass.x - xPG); // full grass speed across ford
+    expect(oFighter2.x - xF2).toBeGreaterThan(fighterStepWithout); // +15% fighter speed
+    expect(oPeasantGrass.x - xPG).toBe(oPeasantGrass.speed); // peasants did NOT get fighterSpeedBonusPercent
+
+    // Moldova Autostrada A8: +20% moveSpeedBonusPercent applies to ALL units (peasants & fighters)
+    const mPeasantBase = world.spawnUnit('moldova', 2, 12, 'taran');
+    const mp0 = mPeasantBase.x;
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [mPeasantBase.id], tx: 6, ty: 12 });
+    world.step();
+    const mStepNoA8 = mPeasantBase.x - mp0;
+    world.placeBuilding('monument_4', 'moldova', 26, 12, true);
+    const mPeasantFast = world.spawnUnit('moldova', 2, 13, 'taran');
+    const mpf0 = mPeasantFast.x;
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [mPeasantFast.id], tx: 6, ty: 13 });
+    world.step();
+    expect(mPeasantFast.x - mpf0).toBeGreaterThan(mStepNoA8);
+    expect(world.finishedMonuments('moldova').length).toBeGreaterThanOrEqual(1);
+
+    // Pasajul Basarab removes Era 4 Bucharest traffic near tara court
+    world.era.tara = LAST_ERA;
+    const tWalker = world.spawnUnit('tara', 4, 18, 'taran');
+    const tx0 = tWalker.x;
+    world.issue({ type: 'move', faction: 'tara', unitIds: [tWalker.id], tx: 8, ty: 18 });
+    world.step();
+    const slowStep = tWalker.x - tx0;
+    expect(slowStep).toBeLessThan(tWalker.speed);
+
+    world.placeBuilding('monument_4', 'tara', 6, 19, true);
+    const tWalkerFast = world.spawnUnit('tara', 4, 18, 'taran');
+    const txf0 = tWalkerFast.x;
+    world.issue({ type: 'move', faction: 'tara', unitIds: [tWalkerFast.id], tx: 8, ty: 18 });
+    world.step();
+    expect(tWalkerFast.x - txf0).toBe(tWalkerFast.speed);
+  });
+
+  it('applies gather/carry, faith, tech/era discounts, bribe overrides, industry speed, EU funds, popCap, smecher/iures/plaja, and healAura', () => {
+    const world = monumentArena();
+
+    // 1. Gather & carry: Palatul Culturii (+15% gather), Catedrala Încoronării (+2 carry)
+    const orchardM = world.placeBuilding('livada', 'moldova', 33, 2, true);
+    const pickerM = world.spawnUnit('moldova', 33, 2, 'taran');
+    world.placeBuilding('monument_2', 'moldova', 28, 2, true); // Palatul Culturii
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [pickerM.id], tx: orchardM.tx, ty: orchardM.ty });
+    run(world, 39);
+    expect(pickerM.carryAmount).toBe(5); // 400 / 11 = 37 ticks (< 40 base!)
+
+    const orchardA = world.placeBuilding('livada', 'ardeal', 4, 2, true);
+    const pickerA = world.spawnUnit('ardeal', 4, 2, 'taran');
+    world.placeBuilding('monument_2', 'ardeal', 6, 2, true); // Catedrala Încoronării (+2 carry, +20% faith)
+    const aPrune0 = world.stock.ardeal.prune;
+    world.issue({ type: 'act', faction: 'ardeal', unitIds: [pickerA.id], tx: orchardA.tx, ty: orchardA.ty });
+    run(world, 43); // adjacent to curte, completes pick (7) and drops it off
+    expect(world.stock.ardeal.prune - aPrune0).toBe(7); // 5 + 2
+
+    // 2. Faith bonus: Catedrala Încoronării (+20%) -> 120 frac per 20 ticks
+    world.placeBuilding('biserica', 'ardeal', 1, 5, true);
+    world.faithFrac.ardeal = 0;
+    world.stock.ardeal.credinta = 0;
+    run(world, 20);
+    expect(world.stock.ardeal.credinta).toBe(1);
+    expect(world.faithFrac.ardeal).toBe(20);
+
+    // 3. Bojdeuca techTimeDiscountPercent (20%): 80 -> 64 ticks (1 decremented on start tick)
+    world.placeBuilding('monument_1', 'moldova', 28, 6, true);
+    world.stock.moldova.lemn = 200;
+    world.stock.moldova.prune = 200;
+    const mCourt = world.courtOf('moldova')!;
+    world.issue({ type: 'research', faction: 'moldova', buildingId: mCourt.id, techId: 'topor' });
+    world.step();
+    expect(mCourt.researchLeft).toBe(63);
+    run(world, 63);
+    expect(world.hasTech('moldova', 'topor')).toBe(true);
+
+    // 4. Ateneul Român eraTechCostDiscountPercent (20%): eraCost & researchCost (not credinta)
+    world.era.tara = 2;
+    expect(world.eraCost('tara')).toEqual({ lemn: 150, prune: 150 });
+    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 40, prune: 30, credinta: 0 });
+    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40 });
+    world.placeBuilding('monument_2', 'tara', 6, 17, true);
+    expect(world.eraCost('tara')).toEqual({ lemn: 120, prune: 120 });
+    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 32, prune: 24, credinta: 0 });
+    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40 });
+    world.stock.tara.lemn = 120;
+    world.stock.tara.prune = 120;
+    expect(world.canAdvance('tara')).toBe(true);
+    world.issue({ type: 'advance', faction: 'tara' });
+    world.step();
+    expect(world.courtOf('tara')!.advanceLeft).toBeGreaterThan(0);
+    expect(world.stock.tara.lemn).toBe(0);
+
+    // Discounted research + cancelQueue refund matches discounted cost (no free resource exploit)
+    const tCourt = world.courtOf('tara')!;
+    world.stock.tara.lemn = 100;
+    world.stock.tara.prune = 100;
+    world.issue({ type: 'research', faction: 'tara', buildingId: tCourt.id, techId: 'zidarie' });
+    world.step();
+    expect(world.stock.tara.lemn).toBe(68);
+    expect(world.stock.tara.prune).toBe(76);
+    world.issue({ type: 'cancelQueue', faction: 'tara', buildingId: tCourt.id });
+    world.step();
+    expect(world.stock.tara.lemn).toBe(100);
+    expect(world.stock.tara.prune).toBe(100);
+
+    // 5. Palatul Mogoșoaia: bribeCost 20->15, bribeSuccessOverride=9 (9/10), onFinishPruneFee=10 capped at 0
+    expect(world.bribeCost('tara')).toBe(20);
+    const mogosoaia = world.placeBuilding('monument_1', 'tara', 10, 17, false);
+    mogosoaia.buildLeft = 1;
+    world.stock.tara.prune = 4; // less than 10 -> capped cleanly at 0
+    const tBuilder = world.spawnUnit('tara', 9, 17, 'taran');
+    world.issue({ type: 'act', faction: 'tara', unitIds: [tBuilder.id], tx: mogosoaia.tx, ty: mogosoaia.ty });
+    world.step();
+    expect(mogosoaia.done).toBe(true);
+    expect(world.stock.tara.prune).toBe(0);
+    expect(
+      world.drainEvents().some((e) => e.type === 'monumentQuirk' && e.faction === 'tara' && e.kind === 'monument_1' && e.kindTag === 'fee'),
+    ).toBe(true);
+    expect(world.bribeCost('tara')).toBe(15);
+
+    // Verify 9/10 bribe success rate vs default 4/5 deterministically
+    const countBribeSuccess = (withMogosoaia: boolean) => {
+      const w = monumentArena();
+      w.era.tara = 1;
+      if (withMogosoaia) w.placeBuilding('monument_1', 'tara', 6, 17, true);
+      w.stock.tara.prune = 5000;
+      let ok = 0;
+      for (let i = 0; i < 40; i++) {
+        const s = w.placeBuilding('casa', 'tara', 10, 17, false);
+        w.issue({ type: 'bribe', faction: 'tara', buildingId: s.id });
+        w.step();
+        if (s.done) ok++;
+        s.hp = 0;
+        w.step();
+      }
+      return ok;
+    };
+    expect(countBribeSuccess(true)).toBeGreaterThan(countBribeSuccess(false));
+
+    // 6. Industry speeds: Cetatea Enisala (+20% cherhana), Barajul Bicaz (+35% gater/cazan)
+    const cherhana = world.placeBuilding('cherhana', 'dobrogea', 36, 22, true);
+    world.stock.dobrogea.prune = 0;
+    run(world, 15);
+    const fishBase = world.stock.dobrogea.prune; // 1 tick triggers immediately, next at 16 -> 1 fish
+    world.placeBuilding('monument_0', 'dobrogea', 32, 17, true);
+    cherhana.sawLeft = 1;
+    world.stock.dobrogea.prune = 0;
+    run(world, 61);
+    expect(world.stock.dobrogea.prune).toBeGreaterThan(4); // 60 / 12 = 5 (+1 initial) > 60 / 15 = 4
+    expect(fishBase).toBeGreaterThanOrEqual(1);
+
+    world.placeBuilding('monument_3', 'moldova', 22, 10, true); // Barajul Bicaz (+35% gater/cazan, +10 popCap)
+    const gater = world.placeBuilding('gater', 'moldova', 22, 14, true);
+    gater.sawLeft = 1;
+    const cazan = world.placeBuilding('cazan', 'moldova', 25, 14, true);
+    world.stock.moldova.prune = 50;
+    world.stock.moldova.lemn = 50;
+    const gaterLemn0 = world.stock.moldova.lemn;
+    world.step(); // gater +1 lemn, cazan consumes 1 lemn and starts 59-tick batch (vs 80 base)
+    expect(cazan.distillLeft).toBe(59);
+    run(world, 60); // 1 batch finishes at tick 59 (-1 lemn for 2nd batch) + 4 more gater ticks -> net +3/+4
+    expect(world.stock.moldova.lemn - gaterLemn0).toBeGreaterThanOrEqual(3); // 5 gater wood minus 2 cazan wood
+    expect(world.stock.moldova.palinca).toBeGreaterThanOrEqual(1);
+
+    // 7. Pop cap expansion above ceiling: Barajul Bicaz (+10), Casa Poporului (+12)
+    expect(world.unitCap('moldova')).toBe(24 + 10);
+    world.placeBuilding('monument_3', 'tara', 14, 17, true);
+    for (let i = 0; i < 6; i++) world.placeBuilding('bloc', 'tara', 20 + i * 2, 19, true);
+    expect(world.unitCap('tara')).toBe(48 + 12); // expands above MAX_UNIT_CAP=48!
+
+    // 8. EU Funds: Ardeal Metroul din Cluj (+35% -> 60 -> 81), and 71 after Bucharest tax
+    world.era.ardeal = LAST_ERA;
+    world.era.tara = 3;
+    tCourt.advanceLeft = 0; // cancel earlier pending advance so tara stays Era 3 for pure 81 check
+    world.placeBuilding('monument_4', 'ardeal', 10, 1, true);
+    const aLemnBefore = world.stock.ardeal.lemn;
+    const ticksToFunds = FUNDS_EVERY - (world.tick % FUNDS_EVERY);
+    run(world, ticksToFunds);
+    expect(world.stock.ardeal.lemn - aLemnBefore).toBe(81);
+
+    world.era.tara = LAST_ERA;
+    const aLemnTaxed = world.stock.ardeal.lemn;
+    run(world, FUNDS_EVERY);
+    expect(world.stock.ardeal.lemn - aLemnTaxed).toBe(81 - CAPITAL_TAX);
+
+    // 9. Pasajul Basarab (smecher trainTime 90 -> 67), Oblemenco (iures cooldown 360 -> 234), Vama Veche (plaja radius & fee*2), Farul Genovez (healAuraPer10)
+    expect(world.trainTime('tara', 'smecher')).toBe(90);
+    world.placeBuilding('monument_4', 'tara', 6, 13, true);
+    expect(world.trainTime('tara', 'smecher')).toBe(67);
+
+    world.placeBuilding('monument_4', 'oltenia', 22, 14, true);
+    world.spawnUnit('oltenia', 18, 12, 'ostas');
+    world.issue({ type: 'ability', faction: 'oltenia' });
+    world.step();
+    expect(world.abilityCooldown.oltenia).toBe(233); // floor(360 * 65 / 100) = 234, minus 1 on step tick
+
+    // Vama Veche: enemy soldier at 10*SUB from dobrogea court gets stunned and pays 10 fish
+    world.placeBuilding('monument_4', 'dobrogea', 30, 17, true);
+    const farIntruder = world.spawnUnit('moldova', 26, 17, 'ostas'); // ~10.5 tiles from court center (37.5, 18.5)
+    farIntruder.drink = 200;
+    const dFish0 = world.stock.dobrogea.prune;
+    world.issue({ type: 'ability', faction: 'dobrogea' });
+    world.step();
+    expect(farIntruder.stun).toBeGreaterThan(0);
+    expect(world.stock.dobrogea.prune - dFish0).toBe(10);
+
+    // Farul Genovez: +2 HP per 10 ticks within 5*SUB
+    world.placeBuilding('monument_1', 'dobrogea', 32, 20, true);
+    const woundedD = world.spawnUnit('dobrogea', 33, 21, 'ostas');
+    woundedD.hp = 10;
+    run(world, 10);
+    expect(woundedD.hp).toBe(12);
+  });
+
+  it('runs periodic quirks (trickle, pause, Casino wear floor 150 HP), preserves monumentTick in snapshots & checksum, and restores legacy v1 saves', () => {
+    const world = monumentArena();
+    const bojdeuca = world.placeBuilding('monument_1', 'moldova', 30, 2, true);
+    const cazinou = world.placeBuilding('monument_2', 'dobrogea', 30, 18, true);
+    const nearM = world.spawnUnit('moldova', 31, 5, 'taran');
+
+    // Bojdeuca trickle at 500t (+15L/+15P) and pause at 600t (bowPause=20)
+    const mLemn0 = world.stock.moldova.lemn;
+    const mPrune0 = world.stock.moldova.prune;
+    run(world, 500);
+    expect(world.stock.moldova.lemn - mLemn0).toBe(15);
+    expect(world.stock.moldova.prune - mPrune0).toBe(15);
+    expect(
+      world.drainEvents().some((e) => e.type === 'monumentQuirk' && e.faction === 'moldova' && e.kind === 'monument_1' && e.kindTag === 'trickle'),
+    ).toBe(true);
+
+    // Cazinou also trickled at 450t (+10L/+25P) and wore -6 HP every 80t (6 times -> -36 HP)
+    expect(cazinou.hp).toBe(cazinou.maxHp - 36);
+
+    run(world, 100); // reaches monumentTick 600 for Bojdeuca -> pauses nearM
+    expect(nearM.bowPause).toBeGreaterThanOrEqual(19);
+    expect(
+      world.drainEvents().some((e) => e.type === 'monumentQuirk' && e.faction === 'moldova' && e.kind === 'monument_1' && e.kindTag === 'pause'),
+    ).toBe(true);
+
+    // Cazinou wear NEVER drops below 150 HP and never heals if already below 150 HP
+    cazinou.hp = 152;
+    cazinou.monumentTick = 79;
+    world.step();
+    expect(cazinou.hp).toBe(150);
+    cazinou.monumentTick = 79;
+    world.step();
+    expect(cazinou.hp).toBe(150);
+    cazinou.hp = 120;
+    cazinou.monumentTick = 79;
+    world.step();
+    expect(cazinou.hp).toBe(120);
+
+    // Snapshot round-trip keeps monumentTick and checksum identical across future ticks
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot()));
+    const restored = World.fromSnapshot(snap);
+    expect(restored.checksum()).toBe(world.checksum());
+    expect(restored.getBuilding(bojdeuca.id)?.monumentTick).toBe(bojdeuca.monumentTick);
+    run(world, 100);
+    run(restored, 100);
+    expect(restored.checksum()).toBe(world.checksum());
+
+    // Legacy v1 snapshot missing monumentTick restores cleanly with 0 default and integer checksum
+    const legacy = JSON.parse(JSON.stringify(world.toSnapshot()));
+    for (const b of legacy.buildings) delete b.monumentTick;
+    const fromLegacy = World.fromSnapshot(legacy);
+    expect(fromLegacy.getBuilding(bojdeuca.id)?.monumentTick).toBe(0);
+    expect(Number.isInteger(fromLegacy.checksum())).toBe(true);
+    run(fromLegacy, 20);
+    expect(Number.isInteger(fromLegacy.checksum())).toBe(true);
+
+    // onFinishPauseTicks: Catedrala Încoronării pauses nearby friendly units 25 ticks & emits monumentFinished + pause
+    const ardealNear = world.spawnUnit('ardeal', 6, 4, 'taran');
+    const catedrala = world.placeBuilding('monument_2', 'ardeal', 6, 1, false);
+    catedrala.buildLeft = 1;
+    world.issue({ type: 'act', faction: 'ardeal', unitIds: [ardealNear.id], tx: catedrala.tx, ty: catedrala.ty });
+    world.step();
+    expect(catedrala.done).toBe(true);
+    expect(ardealNear.bowPause).toBeGreaterThanOrEqual(24);
+    const finEvs = world.drainEvents();
+    expect(finEvs.some((e) => e.type === 'monumentFinished' && e.faction === 'ardeal' && e.kind === 'monument_2')).toBe(true);
+    expect(finEvs.some((e) => e.type === 'monumentQuirk' && e.faction === 'ardeal' && e.kind === 'monument_2' && e.kindTag === 'pause')).toBe(true);
+  });
+
+  it('SkirmishAi builds its current-era Monument once core camp/economy and surplus thresholds are met without duplicates', () => {
+    const world = new World({ seed: 1600, haraci: false });
+    const ai = new SkirmishAi('moldova', { attacks: true });
+    world.stock.moldova.lemn = 300;
+    world.stock.moldova.prune = 250;
+
+    for (let i = 0; i < 4500; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+    }
+
+    const builtMonuments = world.buildings.filter((b) => b.faction === 'moldova' && isMonumentKind(b.kind));
+    expect(builtMonuments.length).toBeGreaterThanOrEqual(1);
+    const kindCounts = new Map<string, number>();
+    for (const m of builtMonuments) kindCounts.set(m.kind, (kindCounts.get(m.kind) ?? 0) + 1);
+    for (const count of kindCounts.values()) expect(count).toBe(1);
+  });
+});
