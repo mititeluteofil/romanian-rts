@@ -19,7 +19,7 @@ import {
   type SpriteAsset,
 } from '../src/render/isoSprites';
 import { SpriteRegistry } from '../src/render/spriteRegistry';
-import { generateRomania, Terrain } from '../src/sim/map';
+import { GameMap, generateRomania, Terrain } from '../src/sim/map';
 import { World } from '../src/sim/world';
 import { Minimap } from '../src/ui/minimap';
 
@@ -98,6 +98,12 @@ describe('era building looks & art-ready SpriteRegistry', () => {
     expect(buildingLookForEra('biserica', 1)).toBe(0);
     expect(buildingLookForEra('biserica', 3)).toBe(0);
     expect(buildingLookForEra('biserica', 4)).toBe(1);
+
+    expect(buildingLookForEra('pod', 0)).toBe(0);
+    expect(buildingLookForEra('pod', 1)).toBe(1);
+    expect(buildingLookForEra('pod', 2)).toBe(1);
+    expect(buildingLookForEra('pod', 3)).toBe(2);
+    expect(buildingLookForEra('pod', 4)).toBe(2);
   });
 
   it('prefers faction-specific override > neutral override (with banner overlay) in SpriteRegistry', () => {
@@ -150,6 +156,13 @@ describe('building thumbnail cache', () => {
     expect(k1).not.toBe(k3);
 
     expect(thumbnailCacheKey('turn', 'tara', 0)).not.toBe(thumbnailCacheKey('turn', 'tara', 2));
+
+    const pod0 = thumbnailCacheKey('pod', 'moldova', 0);
+    const pod1 = thumbnailCacheKey('pod', 'moldova', 1);
+    const pod3 = thumbnailCacheKey('pod', 'moldova', 3);
+    expect(pod0).not.toBe(pod1);
+    expect(pod0).not.toBe(pod3);
+    expect(pod1).not.toBe(pod3);
   });
 
   it('caches faction colors separately', () => {
@@ -447,113 +460,113 @@ describe('25 procedural Era Monument silhouettes & build ticks', () => {
   });
 });
 
+function installDomStubs(): { cleanup: () => void; getChunkPaints: () => number; resetChunkPaints: () => void } {
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origDocument = (globalThis as { document?: unknown }).document;
+  let chunkPaints = 0;
+  const noop = () => {};
+  const makeCtx = () => ({
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    globalAlpha: 1,
+    font: '',
+    textAlign: 'left',
+    imageSmoothingEnabled: true,
+    setTransform: noop,
+    clearRect: () => {
+      chunkPaints += 1;
+    },
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    setLineDash: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    fill: noop,
+    stroke: noop,
+    rect: noop,
+    clip: noop,
+    fillRect: noop,
+    strokeRect: noop,
+    arc: noop,
+    ellipse: noop,
+    drawImage: noop,
+    fillText: noop,
+    measureText: () => ({ width: 20 }),
+    createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: noop,
+  });
+  const makeCanvas = () => {
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const canvas = {
+      width: 0,
+      height: 0,
+      clientWidth: 1280,
+      clientHeight: 720,
+      className: '',
+      style: { width: '', height: '', imageRendering: '', aspectRatio: '' },
+      getContext: () => makeCtx(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: canvas.width || 216, height: canvas.height || 156 }),
+      setPointerCapture: noop,
+      hasPointerCapture: () => false,
+      remove: noop,
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        const arr = listeners.get(type) ?? [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      _dispatch: (type: string, event: unknown) => {
+        for (const fn of listeners.get(type) ?? []) fn(event);
+      },
+    };
+    return canvas;
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      addEventListener: noop,
+      removeEventListener: noop,
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') throw new Error(`Unexpected tag: ${tag}`);
+        return makeCanvas();
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    getChunkPaints: () => chunkPaints,
+    resetChunkPaints: () => {
+      chunkPaints = 0;
+    },
+    cleanup: () => {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
+      if (origDocument === undefined) delete (globalThis as { document?: unknown }).document;
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
+    },
+  };
+}
+
 describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
-
-  function installDomStubs(): { cleanup: () => void; getChunkPaints: () => number; resetChunkPaints: () => void } {
-    const origWindow = (globalThis as { window?: unknown }).window;
-    const origDocument = (globalThis as { document?: unknown }).document;
-    let chunkPaints = 0;
-    const noop = () => {};
-    const makeCtx = () => ({
-      fillStyle: '#000',
-      strokeStyle: '#000',
-      lineWidth: 1,
-      lineCap: 'butt',
-      globalAlpha: 1,
-      font: '',
-      textAlign: 'left',
-      imageSmoothingEnabled: true,
-      setTransform: noop,
-      clearRect: () => {
-        chunkPaints += 1;
-      },
-      save: noop,
-      restore: noop,
-      translate: noop,
-      scale: noop,
-      setLineDash: noop,
-      beginPath: noop,
-      closePath: noop,
-      moveTo: noop,
-      lineTo: noop,
-      fill: noop,
-      stroke: noop,
-      rect: noop,
-      clip: noop,
-      fillRect: noop,
-      strokeRect: noop,
-      arc: noop,
-      ellipse: noop,
-      drawImage: noop,
-      fillText: noop,
-      measureText: () => ({ width: 20 }),
-      createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
-      putImageData: noop,
-    });
-    const makeCanvas = () => {
-      const listeners = new Map<string, Array<(e: unknown) => void>>();
-      const canvas = {
-        width: 0,
-        height: 0,
-        clientWidth: 1280,
-        clientHeight: 720,
-        className: '',
-        style: { width: '', height: '', imageRendering: '', aspectRatio: '' },
-        getContext: () => makeCtx(),
-        getBoundingClientRect: () => ({ left: 0, top: 0, width: canvas.width || 216, height: canvas.height || 156 }),
-        setPointerCapture: noop,
-        hasPointerCapture: () => false,
-        remove: noop,
-        addEventListener: (type: string, fn: (e: unknown) => void) => {
-          const arr = listeners.get(type) ?? [];
-          arr.push(fn);
-          listeners.set(type, arr);
-        },
-        _dispatch: (type: string, event: unknown) => {
-          for (const fn of listeners.get(type) ?? []) fn(event);
-        },
-      };
-      return canvas;
-    };
-
-    Object.defineProperty(globalThis, 'window', {
-      value: {
-        innerWidth: 1280,
-        innerHeight: 720,
-        devicePixelRatio: 1,
-        addEventListener: noop,
-        removeEventListener: noop,
-      },
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'document', {
-      value: {
-        createElement: (tag: string) => {
-          if (tag !== 'canvas') throw new Error(`Unexpected tag: ${tag}`);
-          return makeCanvas();
-        },
-      },
-      configurable: true,
-      writable: true,
-    });
-
-    return {
-      getChunkPaints: () => chunkPaints,
-      resetChunkPaints: () => {
-        chunkPaints = 0;
-      },
-      cleanup: () => {
-        if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
-        else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
-        if (origDocument === undefined) delete (globalThis as { document?: unknown }).document;
-        else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
-      },
-    };
-  }
 
   it('scales IsoCameraControls.minZoom down to 0.32 on 432x312 while preserving 0.36 (216) and 0.45 (144)', () => {
     const stubs = installDomStubs();
@@ -709,6 +722,86 @@ describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache'
       renderer.destroy();
     } finally {
       stubs.cleanup();
+    }
+  });
+});
+
+describe('era-tiered bridge (pod) sprites & deck draw order', () => {
+  it('draws 3 distinct era-tiered procedural pod sprites (wood, stone arch, steel/concrete) and thumbnails', () => {
+    const stub = installCanvasDocumentStub();
+    try {
+      const fingerprints = new Set<string>();
+      for (const era of [0, 1, 3]) {
+        const look = buildingLookForEra('pod', era);
+        const sprite = buildProceduralBuildingSprite('pod', FACTIONS.moldova, look);
+        expect(sprite.width).toBe(88);
+        expect(sprite.height).toBe(130);
+        const ops = stub.opsByCanvas.get(sprite.image as object) ?? [];
+        expect(ops.length).toBeGreaterThan(5);
+        fingerprints.add(ops.join('|'));
+
+        const thumb = getBuildingThumbnailUrl('pod', FACTIONS.moldova, era);
+        expect(thumb).toContain('data:image/png');
+      }
+      expect(fingerprints.size).toBe(3);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders pod bridges in the ground/deck pass beneath units walking on top of them', () => {
+    const stub = installDomStubs();
+    try {
+      const map = new GameMap(10, 10);
+      map.tiles.fill(Terrain.Grass);
+      map.tiles[map.index(4, 4)] = Terrain.Water;
+      const world = new World({ seed: 1, map });
+      world.placeBuilding('curte', 'moldova', 0, 0, true);
+      const pod = world.placeBuilding('pod', 'moldova', 4, 4, true);
+      const walker = world.spawnUnit('moldova', 4, 4, 'ostas');
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const drawOrder: string[] = [];
+      const podAsset = renderer.sprites.getBuilding(pod.kind, FACTIONS.moldova, world.era.moldova).asset.image;
+      const unitAsset = renderer.sprites.getUnit(FACTIONS.moldova, walker.kind, 'idle').image;
+      const ctx = (renderer as unknown as { ctx: { drawImage: (img: unknown, ...rest: unknown[]) => void } }).ctx;
+      const origDrawImage = ctx.drawImage;
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        if (img === podAsset) drawOrder.push('pod');
+        else if (img === unitAsset) drawOrder.push('unit');
+        origDrawImage(img, ...rest);
+      };
+
+      renderer.controls.centerOnTile(4.5, 4.5, 1.0);
+      renderer.render({
+        world,
+        player: 'moldova',
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+
+      expect(drawOrder).toContain('pod');
+      expect(drawOrder).toContain('unit');
+      expect(drawOrder.indexOf('pod')).toBeLessThan(drawOrder.indexOf('unit'));
+      renderer.destroy();
+    } finally {
+      stub.cleanup();
     }
   });
 });

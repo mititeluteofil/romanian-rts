@@ -701,6 +701,7 @@ export class World {
           world.occupant[idx] = copy.id;
           if (def.blocks) world.map.blocked[idx] = 1;
           if (copy.kind === 'poarta') world.map.gateOwner[idx] = factionCode(copy.faction);
+          if (copy.kind === 'pod' && copy.done) world.map.bridge[idx] = 1;
         }
       }
     }
@@ -803,9 +804,51 @@ export class World {
     return n;
   }
 
-  canPlace(kind: BuildingKind, tx: number, ty: number, faction?: FactionId): boolean {
+  canPlace(
+    kind: BuildingKind,
+    tx: number,
+    ty: number,
+    faction?: FactionId,
+    pendingExtras?: ReadonlyArray<{ readonly tx: number; readonly ty: number }>,
+  ): boolean {
     if (faction && isMonumentKind(kind) && !this.canBuild(faction, kind)) return false;
-    const size = BUILDINGS[kind].size;
+    const def = BUILDINGS[kind];
+    const size = def.size;
+    if (def.needsWaterOrFord) {
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          const x = tx + dx;
+          const y = ty + dy;
+          if (!this.map.inBounds(x, y)) return false;
+          const t = this.map.terrainAt(x, y);
+          if (t !== Terrain.Water && t !== Terrain.Ford) return false;
+          if (this.occupant[this.map.index(x, y)] !== 0) return false;
+          if (pendingExtras?.some((p) => p.tx === x && p.ty === y)) return false;
+        }
+      }
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ] as const;
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          const x = tx + dx;
+          const y = ty + dy;
+          for (const [ox, oy] of dirs) {
+            const nx = x + ox;
+            const ny = y + oy;
+            if (!this.map.inBounds(nx, ny)) continue;
+            const nt = this.map.terrainAt(nx, ny);
+            if (nt === Terrain.Grass || nt === Terrain.Forest || nt === Terrain.Ford) return true;
+            if (this.buildingAt(nx, ny)?.kind === 'pod') return true;
+            if (pendingExtras?.some((p) => p.tx === nx && p.ty === ny)) return true;
+          }
+        }
+      }
+      return false;
+    }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         const x = tx + dx;
@@ -815,7 +858,7 @@ export class World {
         if (this.occupant[this.map.index(x, y)] !== 0) return false;
       }
     }
-    if (!BUILDINGS[kind].needsWater) return true;
+    if (!def.needsWater) return true;
     // A fishery needs a shore: some water right next to the footprint.
     for (let dy = -1; dy <= size; dy++) {
       for (let dx = -1; dx <= size; dx++) {
@@ -1240,6 +1283,7 @@ export class World {
         this.occupant[i] = building.id;
         if (def.blocks) this.map.blocked[i] = 1;
         if (kind === 'poarta') this.map.gateOwner[i] = fCode;
+        if (kind === 'pod' && done) this.map.bridge[i] = 1;
       }
     }
     return building;
@@ -1542,7 +1586,7 @@ export class World {
     if (!this.canBuild(command.faction, command.kind)) return;
     const placed: Building[] = [];
     for (const [tx, ty] of command.tiles) {
-      if (!this.canPlace(command.kind, tx, ty, command.faction) || !this.canAfford(command.faction, command.kind)) continue;
+      if (!this.canPlace(command.kind, tx, ty, command.faction, placed) || !this.canAfford(command.faction, command.kind)) continue;
       this.stock[command.faction].lemn -= this.buildingCost(command.faction, command.kind);
       this.stock[command.faction].prune -= this.buildingFoodCost(command.faction, command.kind);
       placed.push(this.placeBuilding(command.kind, command.faction, tx, ty, false));
@@ -1676,6 +1720,14 @@ export class World {
   private finishBuilding(building: Building): void {
     building.buildLeft = 0;
     building.done = true;
+    if (building.kind === 'pod') {
+      const def = BUILDINGS[building.kind];
+      for (let dy = 0; dy < def.size; dy++) {
+        for (let dx = 0; dx < def.size; dx++) {
+          this.map.bridge[this.map.index(building.tx + dx, building.ty + dy)] = 1;
+        }
+      }
+    }
     this.events.push({ type: 'built', buildingId: building.id });
     if (building.kind === 'biserica' && CHURCHES[building.faction].quirk === 'voronet') {
       this.triggerChurchPeasantBuff(building, 'voronet');
@@ -2711,12 +2763,13 @@ export class World {
       this.units.splice(i, 1);
     }
     const fallen: FactionId[] = [];
+    let bridgeRemoved = false;
     for (let i = this.buildings.length - 1; i >= 0; i--) {
       const building = this.buildings[i]!;
       if (building.hp > 0) continue;
       const wasFinishedChurch = building.kind === 'biserica' && building.done;
       const owner = building.faction;
-      this.removeBuilding(i);
+      if (this.removeBuilding(i)) bridgeRemoved = true;
       if (wasFinishedChurch) {
         const lost = Math.min(this.stock[owner].credinta, FAITH_CHURCH_LOSS);
         this.stock[owner].credinta -= lost;
@@ -2736,7 +2789,7 @@ export class World {
       // No court, no principality: its buildings stand empty no more and its people go home.
       // Buildings first: tearing down a shelter lets its peasants out, and they must go home too.
       for (let i = this.buildings.length - 1; i >= 0; i--) {
-        if (this.buildings[i]!.faction === faction) this.removeBuilding(i);
+        if (this.buildings[i]!.faction === faction && this.removeBuilding(i)) bridgeRemoved = true;
       }
       for (let i = this.units.length - 1; i >= 0; i--) {
         const unit = this.units[i]!;
@@ -2751,6 +2804,7 @@ export class World {
       }
       this.events.push({ type: 'eliminated', faction });
     }
+    if (bridgeRemoved) this.rescueStrandedUnits();
     if (fallen.length > 0 && this.winner === null) {
       const alive = this.alive();
       if (alive.length === 1) {
@@ -2761,7 +2815,7 @@ export class World {
     }
   }
 
-  private removeBuilding(index: number): void {
+  private removeBuilding(index: number): boolean {
     const building = this.buildings[index]!;
     if (building.garrison && building.garrison.length > 0) {
       this.applyUngarrison(building.faction, building.id, false, true);
@@ -2773,10 +2827,41 @@ export class World {
         this.occupant[t] = 0;
         this.map.blocked[t] = 0;
         this.map.gateOwner[t] = 0;
+        this.map.bridge[t] = 0;
       }
     }
     this.buildings.splice(index, 1);
     this.events.push({ type: 'destroyed', buildingId: building.id, faction: building.faction });
+    return building.kind === 'pod';
+  }
+
+  /** Nudge any living unit stranded on a now-impassable tile (e.g. collapsed bridge over water) to nearestPassable. */
+  private rescueStrandedUnits(): void {
+    for (const u of this.units) {
+      if (u.hp <= 0) continue;
+      const fCode = factionCode(u.faction);
+      const tx = Math.floor(u.x / SUB);
+      const ty = Math.floor(u.y / SUB);
+      if (this.map.isPassable(tx, ty, fCode)) continue;
+      let spot = nearestPassable(this.map, tx, ty, undefined, fCode);
+      if (spot === -1) spot = nearestPassable(this.map, tx, ty);
+      if (spot === -1) continue;
+      const nx = spot % this.map.width;
+      const ny = (spot - nx) / this.map.width;
+      u.x = nx * SUB + HALF;
+      u.y = ny * SUB + HALF;
+      u.prevX = u.x;
+      u.prevY = u.y;
+      u.path.length = 0;
+      if (
+        u.order.type === 'move' ||
+        u.order.type === 'attackMove' ||
+        u.order.type === 'build' ||
+        u.order.type === 'garrison'
+      ) {
+        u.order = { type: 'idle' };
+      }
+    }
   }
 
   // --- Economy ----------------------------------------------------------------
@@ -2878,13 +2963,18 @@ export class World {
     unit.order = { type: 'idle' };
   }
 
-  private findAdjacentUnfinishedWall(faction: FactionId, tx: number, ty: number): Building | undefined {
+  private findAdjacentUnfinishedChain(
+    unit: Unit,
+    tx: number,
+    ty: number,
+    kinds: readonly BuildingKind[],
+  ): Building | undefined {
     let best: Building | undefined;
     let bestDist = Infinity;
     for (const b of this.buildings) {
-      if (b.done || b.faction !== faction || (b.kind !== 'zid' && b.kind !== 'poarta')) continue;
+      if (b.done || b.faction !== unit.faction || !kinds.includes(b.kind)) continue;
       const dist = Math.abs(b.tx - tx) + Math.abs(b.ty - ty);
-      if (dist <= 3 && dist < bestDist) {
+      if (dist <= 3 && dist < bestDist && this.approachTile(b, unit) !== -1) {
         bestDist = dist;
         best = b;
       }
@@ -2919,11 +3009,17 @@ export class World {
       building.buildLeft -= progress;
       if (building.buildLeft <= 0) {
         this.finishBuilding(building);
-        if (building.kind === 'zid' || building.kind === 'poarta') {
-          const nextWall = this.findAdjacentUnfinishedWall(unit.faction, building.tx, building.ty);
-          if (nextWall) {
+        const chainKinds: readonly BuildingKind[] | null =
+          building.kind === 'zid' || building.kind === 'poarta'
+            ? ['zid', 'poarta']
+            : building.kind === 'pod'
+              ? ['pod']
+              : null;
+        if (chainKinds) {
+          const nextLink = this.findAdjacentUnfinishedChain(unit, building.tx, building.ty, chainKinds);
+          if (nextLink) {
             const savedResume = order.resume;
-            this.orderBuild(unit, nextWall);
+            this.orderBuild(unit, nextLink);
             if (unit.order.type === 'build' && savedResume) {
               unit.order.resume = savedResume;
             }
@@ -3343,7 +3439,9 @@ export class World {
   private walk(unit: Unit): void {
     if (unit.path.length === 0) return;
     const w = this.map.width;
-    const terrain = this.map.tiles[this.tileOf(unit)];
+    const tileIdx = this.tileOf(unit);
+    const terrain = this.map.tiles[tileIdx];
+    const onBridge = this.map.bridge[tileIdx] === 1;
     let moveBonus = 0;
     let fordFullSpeed = false;
     let removeTraffic = false;
@@ -3359,8 +3457,10 @@ export class World {
     }
 
     let budget = unit.speed;
-    if (terrain === Terrain.Forest) budget = unit.speed >> 1;
-    else if (terrain === Terrain.Ford && !fordFullSpeed) budget = Math.floor(unit.speed / 3);
+    if (!onBridge) {
+      if (terrain === Terrain.Forest) budget = unit.speed >> 1;
+      else if (terrain === Terrain.Ford && !fordFullSpeed) budget = Math.floor(unit.speed / 3);
+    }
     if (unit.speedBoost > 0) {
       budget = Math.floor((budget * 120) / 100);
     }

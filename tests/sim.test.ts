@@ -3579,3 +3579,203 @@ describe('432x312 big map, extended water margin, and zero-alloc pathfinding', (
     expect(findPath(tiny, 1, 2, 5, 2)).toEqual(refTiny);
   });
 });
+
+describe('buildable era-tiered bridges (pod) over fords and rivers', () => {
+  it('registers pod in BUILDINGS and BUILD_MENU under aparare unlocked in Era 0', () => {
+    expect(BUILDINGS.pod).toMatchObject({
+      kind: 'pod',
+      name: 'Pod',
+      category: 'aparare',
+      size: 1,
+      costLemn: 20,
+      buildTicks: 35,
+      hp: 300,
+      blocks: false,
+      trains: [],
+      era: 0,
+      needsWaterOrFord: true,
+    });
+    expect(BUILD_MENU).toContain('pod');
+    expect(buildingsInCategory('aparare', 'moldova', 0, true)).toContainEqual({
+      kind: 'pod',
+      locked: false,
+      unlockEra: 0,
+    });
+  });
+
+  it('enforces water/ford and 4-way shore/pod/pendingExtras adjacency in canPlace', () => {
+    const map = mapFromRows([
+      '....~~~~~....',
+      '....~~~~~....',
+      '....~~~~~....',
+      '....~~~~~....',
+      '....~~~~~....',
+      '....~~~~~....',
+    ]);
+    // Place a ford on (4..8, 4) and mountain / abroad edges for negative checks
+    for (let x = 4; x <= 8; x++) map.tiles[map.index(x, 4)] = Terrain.Ford;
+    map.tiles[map.index(1, 1)] = Terrain.Mountain;
+    map.tiles[map.index(0, 0)] = Terrain.Abroad;
+    map.tiles[map.index(2, 1)] = Terrain.Forest;
+
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 0, 2, true);
+
+    // Rejects Grass, Forest, Mountain, Abroad
+    expect(world.canPlace('pod', 3, 2, 'moldova')).toBe(false);
+    expect(world.canPlace('pod', 2, 1, 'moldova')).toBe(false);
+    expect(world.canPlace('pod', 1, 1, 'moldova')).toBe(false);
+    expect(world.canPlace('pod', 0, 0, 'moldova')).toBe(false);
+
+    // Accepts Water adjacent (4-way) to Grass
+    expect(world.canPlace('pod', 4, 2, 'moldova')).toBe(true);
+    expect(world.canPlace('pod', 8, 2, 'moldova')).toBe(true);
+
+    // Accepts Ford (adjacent to Grass and Ford)
+    expect(world.canPlace('pod', 4, 4, 'moldova')).toBe(true);
+    expect(world.canPlace('pod', 6, 4, 'moldova')).toBe(true);
+
+    // Rejects deep mid-river Water with no adjacent land/ford/pod/pendingExtras
+    expect(world.canPlace('pod', 6, 1, 'moldova')).toBe(false);
+
+    // Accepts mid-river Water when chaining via pendingExtras or existing pod
+    expect(world.canPlace('pod', 5, 2, 'moldova', [{ tx: 4, ty: 2 }])).toBe(true);
+    expect(world.canPlace('pod', 4, 2, 'moldova', [{ tx: 4, ty: 2 }])).toBe(false); // duplicate
+
+    const existing = world.placeBuilding('pod', 'moldova', 4, 2, false);
+    expect(existing.kind).toBe('pod');
+    expect(world.canPlace('pod', 4, 2, 'moldova')).toBe(false); // already occupied
+    expect(world.canPlace('pod', 5, 2, 'moldova')).toBe(true); // adjacent to blueprint pod
+  });
+
+  it('builds a river bridge span via buildLine, grants full grass speed over water & ford, and chains builders', () => {
+    const map = mapFromRows([
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+    ]);
+    // Also place a ford on row 5 for speed comparison
+    for (let x = 4; x <= 6; x++) map.tiles[map.index(x, 5)] = Terrain.Ford;
+
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 0, 0, true);
+    world.placeBuilding('curte', 'ardeal', 8, 0, true);
+    world.stock.moldova.lemn = 200;
+    const peasant = world.spawnUnit('moldova', 3, 2, 'taran');
+
+    // Before bridge: river is impassable, ford costs 3
+    expect(world.map.costAt(4, 2)).toBe(0);
+    expect(world.map.costAt(4, 5)).toBe(3);
+
+    // Issue buildLine across river (including an invalid land tile [3,2] and an unreachable deep tile [6,4] to check sequential filtering)
+    world.issue({
+      type: 'buildLine',
+      faction: 'moldova',
+      unitIds: [peasant.id],
+      kind: 'pod',
+      tiles: [
+        [3, 2],
+        [4, 2],
+        [5, 2],
+        [6, 2],
+      ],
+    });
+    world.step();
+
+    // Only 3 valid river tiles placed (60 wood deducted), blueprints still impassable on water
+    expect(world.stock.moldova.lemn).toBe(140);
+    const span = world.buildings.filter((b) => b.kind === 'pod');
+    expect(span).toHaveLength(3);
+    expect(world.map.costAt(4, 2)).toBe(0);
+    expect(world.map.bridge[map.index(4, 2)]).toBe(0);
+
+    // One peasant chains through all 3 bridge tiles across the river
+    run(world, 250);
+    expect(span.every((b) => b.done)).toBe(true);
+    for (const x of [4, 5, 6]) {
+      expect(world.map.bridge[map.index(x, 2)]).toBe(1);
+      expect(world.map.costAt(x, 2)).toBe(1);
+      expect(world.map.isPassable(x, 2)).toBe(true);
+    }
+
+    // Unit crosses the river over the finished bridge
+    const walker = world.spawnUnit('moldova', 2, 2, 'ostas');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [walker.id], tx: 8, ty: 3 });
+    run(world, 120);
+    expect(Math.floor(walker.x / SUB)).toBe(8);
+    expect(Math.floor(walker.y / SUB)).toBe(3);
+
+    // Bridge over Ford gives full grass speed (costAt === 1 and faster than wading ford)
+    const fordWalker = world.spawnUnit('moldova', 3, 5, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [fordWalker.id], tx: 7, ty: 5 });
+    run(world, 20);
+    const fordProgressX = fordWalker.x;
+
+    world.placeBuilding('pod', 'moldova', 4, 5, true);
+    world.placeBuilding('pod', 'moldova', 5, 5, true);
+    world.placeBuilding('pod', 'moldova', 6, 5, true);
+    expect(world.map.costAt(5, 5)).toBe(1);
+    const bridgeWalker = world.spawnUnit('moldova', 3, 5, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [bridgeWalker.id], tx: 7, ty: 5 });
+    run(world, 20);
+    expect(bridgeWalker.x).toBeGreaterThan(fordProgressX);
+  });
+
+  it('allows repairing and attacking pods, nudges stranded units on destruction, and reconstructs map.bridge from snapshot', () => {
+    const map = mapFromRows([
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+      '....~~~....',
+    ]);
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 0, 0, true);
+    world.placeBuilding('curte', 'ardeal', 8, 0, true);
+    world.stock.moldova.lemn = 100;
+
+    const b1 = world.placeBuilding('pod', 'moldova', 4, 2, true);
+    const b2 = world.placeBuilding('pod', 'moldova', 5, 2, true);
+    const bUnfinished = world.placeBuilding('pod', 'moldova', 6, 2, false);
+    b1.hp = 100;
+
+    // Repair target & builder reach from shore
+    expect(world.describeTarget('moldova', 4, 2)).toBe('build');
+    expect(world.describeTarget('moldova', 5, 2)).toBe('move');
+    expect(world.describeTarget('ardeal', 5, 2)).toBe('attack');
+    const peasant = world.spawnUnit('moldova', 3, 2, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [peasant.id], tx: 4, ty: 2 });
+    run(world, 60);
+    expect(b1.hp).toBe(b1.maxHp);
+
+    // Snapshot & restore preserves map.bridge ONLY for finished pods and identical checksum
+    const snap = world.toSnapshot();
+    const restored = World.fromSnapshot(snap);
+    expect(restored.map.bridge[map.index(4, 2)]).toBe(1);
+    expect(restored.map.bridge[map.index(5, 2)]).toBe(1);
+    expect(restored.map.bridge[map.index(6, 2)]).toBe(0);
+    expect(restored.checksum()).toBe(world.checksum());
+    expect(bUnfinished.done).toBe(false);
+
+    // Enemy melee unit attacks finished pod b2 from shore/adjacent pod; unit standing on b2 is nudged safely on collapse
+    const victim = world.spawnUnit('moldova', 5, 2, 'taran');
+    world.issue({ type: 'act', faction: 'moldova', unitIds: [victim.id], tx: 4, ty: 2 });
+    b2.hp = 1;
+    const raider = world.spawnUnit('ardeal', 4, 2, 'ostas');
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [raider.id], targetId: b2.id });
+    run(world, 5);
+
+    expect(world.getBuilding(b2.id)).toBeUndefined();
+    expect(world.map.bridge[map.index(5, 2)]).toBe(0);
+    expect(world.map.isPassable(5, 2)).toBe(false);
+
+    // Stranded unit was nudged onto a passable tile with clean path/order
+    const vx = Math.floor(victim.x / SUB);
+    const vy = Math.floor(victim.y / SUB);
+    expect(world.map.isPassable(vx, vy, 2)).toBe(true);
+    expect(victim.path).toHaveLength(0);
+    expect(victim.order.type).toBe('idle');
+  });
+});

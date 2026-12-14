@@ -54,6 +54,8 @@ export class GameMap {
   readonly blocked: Uint8Array;
   /** Faction code (1..6) of a finished or under-construction Gate on this tile, 0 if none. */
   readonly gateOwner: Uint8Array;
+  /** 1 where a finished bridge (`pod`) spans water or a ford at full grass speed. */
+  readonly bridge: Uint8Array;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -63,6 +65,7 @@ export class GameMap {
     this.wood = new Uint8Array(width * height);
     this.blocked = new Uint8Array(width * height);
     this.gateOwner = new Uint8Array(width * height);
+    this.bridge = new Uint8Array(width * height);
   }
 
   inBounds(x: number, y: number): boolean {
@@ -88,6 +91,7 @@ export class GameMap {
     if (this.blocked[i]) return 0;
     const gate = this.gateOwner[i]!;
     if (gate !== 0 && forFactionCode !== undefined && gate !== forFactionCode) return 0;
+    if (this.bridge[i] === 1) return 1;
     return MOVE_COST[this.tiles[i]!] ?? 0;
   }
 

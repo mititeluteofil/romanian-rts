@@ -537,7 +537,7 @@ export class IsoRenderer {
       drawOps++;
     }
 
-    // 2. Ground markers & walkable buildings (livada)
+    // 2. Ground markers & walkable / ground-deck buildings (livada, poarta, pod)
     this.markers = this.markers.filter((m) => now - m.bornAt < MARKER_MS);
     for (const m of this.markers) {
       const t = (now - m.bornAt) / MARKER_MS;
@@ -551,6 +551,14 @@ export class IsoRenderer {
 
     this.lastBuildings.length = 0;
 
+    const groundBuildings: Array<{
+      building: Building;
+      cx: number;
+      cy: number;
+      depth: number;
+      iso: { x: number; y: number };
+      size: number;
+    }> = [];
     for (const b of world.buildings) {
       const def = BUILDINGS[b.kind];
       if (def.blocks) continue;
@@ -558,17 +566,29 @@ export class IsoRenderer {
       const cy = b.ty + def.size / 2;
       const iso = tileToIso(cx, cy, this.elev);
       if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
+      groundBuildings.push({ building: b, cx, cy, depth: cx + cy, iso, size: def.size });
+    }
+    groundBuildings.sort((a, b) => a.depth - b.depth || a.building.id - b.building.id);
+    for (const item of groundBuildings) {
+      const { building: b, cx, cy, iso, size } = item;
       const { asset } = this.sprites.getBuilding(b.kind, FACTIONS[b.faction], world.era[b.faction]);
+      if (selectedBuilding === b.id) {
+        ctx.strokeStyle = '#fff176';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(iso.x, iso.y + 1, size * ISO_HALF_W * 0.78, size * ISO_HALF_H * 0.78, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.globalAlpha = b.done ? 1 : 0.55;
       ctx.drawImage(asset.image, iso.x - asset.anchorX, iso.y - asset.anchorY);
       ctx.globalAlpha = 1;
       const scr = this.controls.isoToScreen(iso.x, iso.y);
       this.lastBuildings.push({
         building: b,
-        minX: scr.x - def.size * ISO_HALF_W * 0.75 * zoom,
-        maxX: scr.x + def.size * ISO_HALF_W * 0.75 * zoom,
-        minY: scr.y - def.size * ISO_HALF_H * 0.85 * zoom,
-        maxY: scr.y + def.size * ISO_HALF_H * 0.75 * zoom,
+        minX: scr.x - size * ISO_HALF_W * 0.75 * zoom,
+        maxX: scr.x + size * ISO_HALF_W * 0.75 * zoom,
+        minY: scr.y - size * ISO_HALF_H * 0.85 * zoom,
+        maxY: scr.y + size * ISO_HALF_H * 0.75 * zoom,
         depth: cx + cy - 10,
       });
       drawOps++;
@@ -987,11 +1007,13 @@ export class IsoRenderer {
       const def = BUILDINGS[b.kind];
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const top = this.tileToScreen(
-        cx,
-        cy,
-        b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind) ? 2.6 : 1.7,
-      );
+      const barZ =
+        b.kind === 'pod'
+          ? 0.9
+          : b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind)
+            ? 2.6
+            : 1.7;
+      const top = this.tileToScreen(cx, cy, barZ);
       const sel = selectedBuilding === b.id;
 
       if (!b.done) {

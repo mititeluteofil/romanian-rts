@@ -98,6 +98,10 @@ function withJoke(description: string, joke?: string): string {
   return joke ? `${description} — ${joke}` : description;
 }
 
+function isLineBuildable(kind: BuildingKind): boolean {
+  return kind === 'zid' || kind === 'poarta' || kind === 'pod';
+}
+
 /**
  * Main interactive RTS session: drives fixed-step World + SkirmishAi simulation,
  * isometric renderer, HUD, minimap, sound, saves, and keyboard/touch commands.
@@ -685,18 +689,27 @@ export class GameSession {
     };
   }
 
+  private validateLineTiles(placing: Placement): {
+    readonly tiles: ReadonlyArray<{ readonly tx: number; readonly ty: number; readonly ok: boolean }>;
+    readonly accepted: ReadonlyArray<{ readonly tx: number; readonly ty: number }>;
+  } {
+    const accepted: Array<{ tx: number; ty: number }> = [];
+    const tiles = this.wallLineTiles(placing).map((pt) => {
+      const ok = this.world.canPlace(placing.kind, pt.tx, pt.ty, this.player, accepted);
+      if (ok) accepted.push(pt);
+      return { tx: pt.tx, ty: pt.ty, ok };
+    });
+    return { tiles, accepted };
+  }
+
   private placementPreview(): PlacementPreview | null {
     if (!this.placing) return null;
-    const pts = this.wallLineTiles(this.placing);
+    const { tiles } = this.validateLineTiles(this.placing);
     return {
       kind: this.placing.kind,
       tx: this.placing.tx,
       ty: this.placing.ty,
-      tiles: pts.map((pt) => ({
-        tx: pt.tx,
-        ty: pt.ty,
-        ok: this.world.canPlace(this.placing!.kind, pt.tx, pt.ty, this.player),
-      })),
+      tiles,
     };
   }
 
@@ -1462,7 +1475,7 @@ export class GameSession {
     }
     const kind = this.world.describeTarget(this.player, targetTx, targetTy);
     const hasPeasantSelected = this.selected().some((u) => u.kind === 'taran');
-    if (building && (kind === 'move' || (kind === 'garrison' && !hasPeasantSelected))) {
+    if (building && building.kind !== 'pod' && (kind === 'move' || (kind === 'garrison' && !hasPeasantSelected))) {
       this.sfx.play('select');
       this.selectedUnits.clear();
       this.selectedBuilding = building.id;
@@ -1671,12 +1684,10 @@ export class GameSession {
   private confirmPlacing(): void {
     const placing = this.placing;
     if (!placing) return;
-    const tiles = this.wallLineTiles(placing).filter((pt) =>
-      this.world.canPlace(placing.kind, pt.tx, pt.ty, this.player),
-    );
+    const { accepted: tiles } = this.validateLineTiles(placing);
     if (tiles.length === 0) return;
     const builders = this.selected().filter((u) => u.kind === 'taran');
-    if (tiles.length > 1 && (placing.kind === 'zid' || placing.kind === 'poarta')) {
+    if (tiles.length > 1 && isLineBuildable(placing.kind)) {
       this.issue({
         type: 'buildLine',
         faction: this.player,
@@ -1988,8 +1999,8 @@ export class GameSession {
     const world = this.world;
     if (this.placing) {
       const name = this.placingName(this.placing.kind);
-      const ok = world.canPlace(this.placing.kind, this.placing.tx, this.placing.ty, this.player);
-      return ok ? `${name}: aici se poate.` : `${name}: aici nu se poate, atinge alt loc.`;
+      const { accepted } = this.validateLineTiles(this.placing);
+      return accepted.length > 0 ? `${name}: aici se poate.` : `${name}: aici nu se poate, atinge alt loc.`;
     }
     const units = this.selected();
     if (units.length === 1) {
@@ -2040,19 +2051,19 @@ export class GameSession {
       return [{ id: 'restart', label: 'Joacă din nou', enabled: true, primary: true }];
     }
     if (this.placing) {
-      const isWall = this.placing.kind === 'zid' || this.placing.kind === 'poarta';
+      const lineBuildable = isLineBuildable(this.placing.kind);
       const lineStarted = this.placing.startTx !== undefined && this.placing.startTy !== undefined;
-      const tiles = this.wallLineTiles(this.placing);
-      const anyOk = tiles.some((pt) => world.canPlace(this.placing!.kind, pt.tx, pt.ty, player));
+      const { accepted } = this.validateLineTiles(this.placing);
+      const anyOk = accepted.length > 0;
       const buttons: ActionButton[] = [
         {
           id: 'place:ok',
-          label: lineStarted ? `Construiește șirul (${tiles.length})` : 'Construiește aici',
+          label: lineStarted ? `Construiește șirul (${accepted.length})` : 'Construiește aici',
           enabled: anyOk,
           primary: true,
         },
       ];
-      if (isWall && !lineStarted) {
+      if (lineBuildable && !lineStarted) {
         buttons.push({ id: 'place:line', label: 'Trage șir de aici', enabled: anyOk });
       }
       buttons.push({ id: 'place:cancel', label: 'Renunță', enabled: true });

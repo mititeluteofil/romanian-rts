@@ -12,6 +12,7 @@ export type BuildingKind =
   | 'turn'
   | 'zid'
   | 'poarta'
+  | 'pod'
   | 'cherhana'
   | 'gater'
   | 'bloc'
@@ -62,6 +63,8 @@ export interface BuildingDef {
   readonly only?: FactionId;
   /** Has to stand next to water. */
   readonly needsWater?: boolean;
+  /** Must be placed on Water or Ford tiles, adjacent to passable shore or another bridge. */
+  readonly needsWaterOrFord?: boolean;
   /** How many villagers (`taran`) can take shelter inside this defensive building. */
   readonly garrisonCap?: number;
   readonly description: string;
@@ -186,6 +189,20 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     trains: [],
     era: 0,
     description: 'Lasă ai tăi să treacă, dar ține dușmanii afară.',
+  },
+  pod: {
+    kind: 'pod',
+    name: 'Pod',
+    category: 'aparare',
+    size: 1,
+    costLemn: 20,
+    buildTicks: 35,
+    hp: 300,
+    blocks: false,
+    trains: [],
+    era: 0,
+    needsWaterOrFord: true,
+    description: 'Punte peste apă sau vad: treci cu oastea fără să înoți.',
   },
   cherhana: {
     kind: 'cherhana',
@@ -338,6 +355,7 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'turn',
   'zid',
   'poarta',
+  'pod',
   'gater',
   'bloc',
   'mall',

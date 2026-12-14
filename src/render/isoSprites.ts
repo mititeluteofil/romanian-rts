@@ -6,10 +6,10 @@ import { hexToCss, ISO_ELEV_PX, ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W }
 /** How the court looks in each era (index = era). */
 export const COURT_LOOKS: readonly number[] = [0, 0, 1, 2, 3];
 
-/** Visual era tier for defenses (`zid` palisade -> stone -> concrete; `turn` timber -> stone). */
+/** Visual era tier for defenses (`zid` / `pod` wood -> stone -> concrete/steel; `turn` timber -> stone). */
 export function buildingLookForEra(kind: BuildingKind, era: number): number {
   if (kind === 'curte') return COURT_LOOKS[era] ?? 0;
-  if (kind === 'zid') return era >= 3 ? 2 : era >= 1 ? 1 : 0;
+  if (kind === 'zid' || kind === 'pod') return era >= 3 ? 2 : era >= 1 ? 1 : 0;
   if (kind === 'turn') return era >= 2 ? 1 : 0;
   if (kind === 'biserica') return era >= 4 ? 1 : 0;
   return 0;
@@ -1422,6 +1422,79 @@ export function buildProceduralBuildingSprite(kind: BuildingKind, faction: Facti
       d.box(0.22, -0.34, 0.48, 0.34, 0, 1.15, 0x857f73);
       d.box(-0.5, -0.36, 0.5, 0.36, 1.12, 1.42, 0x5a381c);
       d.frontLeftRect(-0.2, 0.2, 0.365, 1.16, 1.38, hexToCss(faction.color));
+      break;
+    }
+
+    case 'pod': {
+      const trimCss = hexToCss(faction.color);
+      d.poly(
+        [d.pt(-0.46, -0.46, -0.18), d.pt(0.46, -0.46, -0.18), d.pt(0.46, 0.46, -0.18), d.pt(-0.46, 0.46, -0.18)],
+        'rgba(14, 42, 68, 0.36)',
+      );
+      if (look >= 2) {
+        // Era 3-4: Concrete piers + steel girder + asphalt roadway deck
+        d.box(-0.42, -0.38, -0.16, 0.38, -0.18, 0.14, 0x7b8085);
+        d.box(0.16, -0.38, 0.42, 0.38, -0.18, 0.14, 0x7b8085);
+        d.box(-0.5, -0.48, 0.5, 0.48, 0.12, 0.24, 0x626e7a);
+        d.box(-0.5, -0.5, 0.5, 0.5, 0.24, 0.3, 0x454950);
+        d.line3D(-0.36, 0, 0.305, -0.08, 0, 0.305, '#f2f2ea', 1.5);
+        d.line3D(0.08, 0, 0.305, 0.36, 0, 0.305, '#f2f2ea', 1.5);
+        for (const [pu, pv] of [
+          [-0.46, -0.46],
+          [0.36, -0.46],
+          [-0.46, 0.36],
+          [0.36, 0.36],
+        ] as const) {
+          d.box(pu, pv, pu + 0.1, pv + 0.1, 0.3, 0.48, 0xb8bec4);
+        }
+        d.frontLeftRect(-0.46, -0.36, 0.465, 0.36, 0.44, trimCss);
+        d.frontLeftRect(0.36, 0.46, 0.465, 0.36, 0.44, trimCss);
+      } else if (look === 1) {
+        // Era 1-2: Masonry pier with vaulted arch + cobblestone deck & stone parapets
+        d.box(-0.48, -0.46, 0.48, 0.46, -0.18, 0.16, 0x7c776c);
+        d.frontLeftRect(-0.24, 0.24, 0.465, -0.18, 0.11, '#1f4460');
+        d.frontRightRect(0.485, -0.22, 0.22, -0.18, 0.11, '#17354c');
+        d.box(-0.5, -0.5, 0.5, 0.5, 0.16, 0.28, 0xb8b2a3);
+        for (const u of [-0.25, 0, 0.25]) {
+          d.line3D(u, -0.48, 0.285, u, 0.48, 0.285, '#7e786b', 1);
+        }
+        d.line3D(-0.48, 0, 0.285, 0.48, 0, 0.285, '#7e786b', 1);
+        for (const [pu, pv] of [
+          [-0.48, -0.48],
+          [0.34, -0.48],
+          [-0.48, 0.34],
+          [0.34, 0.34],
+        ] as const) {
+          d.box(pu, pv, pu + 0.14, pv + 0.14, 0.28, 0.5, 0x9c9688);
+        }
+        d.frontLeftRect(-0.48, -0.34, 0.485, 0.36, 0.44, trimCss);
+        d.frontLeftRect(0.34, 0.48, 0.485, 0.36, 0.44, trimCss);
+      } else {
+        // Era 0: Timber pilings + stringer beams + wooden plank deck
+        for (const [pu, pv] of [
+          [-0.44, -0.44],
+          [0.32, -0.44],
+          [-0.44, 0.32],
+          [0.32, 0.32],
+        ] as const) {
+          d.box(pu, pv, pu + 0.12, pv + 0.12, -0.22, 0.14, 0x4b2f17);
+        }
+        d.box(-0.48, -0.34, 0.48, 0.34, 0.06, 0.14, 0x5f3c1e);
+        d.box(-0.5, -0.46, 0.5, 0.46, 0.14, 0.24, 0x8e5f35);
+        for (const u of [-0.34, -0.17, 0, 0.17, 0.34]) {
+          d.line3D(u, -0.44, 0.245, u, 0.44, 0.245, '#52341a', 1.1);
+        }
+        for (const [pu, pv] of [
+          [-0.46, -0.46],
+          [0.36, -0.46],
+          [-0.46, 0.36],
+          [0.36, 0.36],
+        ] as const) {
+          d.box(pu, pv, pu + 0.1, pv + 0.1, 0.24, 0.5, 0x684221);
+        }
+        d.frontLeftRect(-0.46, -0.36, 0.465, 0.4, 0.47, trimCss);
+        d.frontLeftRect(0.36, 0.46, 0.465, 0.4, 0.47, trimCss);
+      }
       break;
     }
 
