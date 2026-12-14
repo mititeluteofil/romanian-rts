@@ -2,6 +2,7 @@ import { BUILDINGS, TECHS, type BuildingKind } from '../data/buildings';
 import { CHURCHES } from '../data/churches';
 import { ERAS } from '../data/eras';
 import { FACTIONS, type FactionId } from '../data/factions';
+import { isMonumentKind, monumentProfile } from '../data/monuments';
 import { Region } from '../data/romania';
 import { IsoCameraControls, type ScreenRect, type TilePoint } from '../input/IsoCameraControls';
 import { Terrain, type GameMap } from '../sim/map';
@@ -24,9 +25,11 @@ const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
 
-function totalBuildTicks(b: Building): number {
+export function totalBuildTicks(b: Building): number {
   let ticks = Math.floor((BUILDINGS[b.kind].buildTicks * FACTIONS[b.faction].buildTimePercent) / 100);
   if (b.kind === 'biserica') ticks = Math.floor((ticks * CHURCHES[b.faction].buildTimePercent) / 100);
+  const mProfile = monumentProfile(b.faction, b.kind);
+  if (mProfile?.buildTimePercent) ticks = Math.floor((ticks * mProfile.buildTimePercent) / 100);
   return Math.max(1, ticks);
 }
 
@@ -617,6 +620,27 @@ export class IsoRenderer {
       entities.push({
         depth,
         draw: (c) => {
+          if (b.done && isMonumentKind(b.kind)) {
+            const p0 = tileToIso(b.tx, b.ty, this.elev);
+            const p1 = tileToIso(b.tx + def.size, b.ty, this.elev);
+            const p2 = tileToIso(b.tx + def.size, b.ty + def.size, this.elev);
+            const p3 = tileToIso(b.tx, b.ty + def.size, this.elev);
+            const pulse = 0.5 + 0.5 * Math.sin(now * 0.003 + b.id);
+            c.save();
+            c.fillStyle = `rgba(242, 194, 48, ${(0.08 + 0.04 * pulse).toFixed(2)})`;
+            c.strokeStyle = `rgba(242, 194, 48, ${(0.42 + 0.16 * pulse).toFixed(2)})`;
+            c.lineWidth = 1.8;
+            c.beginPath();
+            c.moveTo(p0.x, p0.y);
+            c.lineTo(p1.x, p1.y);
+            c.lineTo(p2.x, p2.y);
+            c.lineTo(p3.x, p3.y);
+            c.closePath();
+            c.fill();
+            c.stroke();
+            c.restore();
+          }
+
           if (b.done && b.kind === 'biserica' && world.faithCountdown[b.faction] > 0) {
             const pulse = 0.5 + 0.5 * Math.sin(now * 0.006 + b.id);
             c.save();
@@ -940,7 +964,11 @@ export class IsoRenderer {
       const def = BUILDINGS[b.kind];
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const top = this.tileToScreen(cx, cy, b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' ? 2.6 : 1.7);
+      const top = this.tileToScreen(
+        cx,
+        cy,
+        b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind) ? 2.6 : 1.7,
+      );
       const sel = selectedBuilding === b.id;
 
       if (!b.done) {

@@ -1,5 +1,6 @@
 import { BUILDINGS, type BuildingKind } from '../data/buildings';
 import type { FactionDef, FactionId, UnitKind } from '../data/factions';
+import { monumentEraIndex, type MonumentEra, type MonumentKind } from '../data/monuments';
 import { hexToCss, ISO_ELEV_PX, ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W } from './elevation';
 
 /** How the court looks in each era (index = era). */
@@ -33,7 +34,7 @@ function shadeHex(color: number, factor: number): string {
 }
 
 /** Local isometric projection inside a sprite canvas where (u, v) are in tiles centered at (0,0) and z is height in tiles. */
-class IsoDrawer {
+export class IsoDrawer {
   constructor(
     readonly ctx: CanvasRenderingContext2D,
     readonly ox: number,
@@ -209,6 +210,51 @@ class IsoDrawer {
     ctx.lineWidth = 0.9;
     ctx.stroke();
   }
+
+  /** 3D line segment between isometric points. */
+  line3D(u0: number, v0: number, z0: number, u1: number, v1: number, z1: number, stroke: string, width = 1.5): void {
+    const ctx = this.ctx;
+    const [x0, y0] = this.pt(u0, v0, z0);
+    const [x1, y1] = this.pt(u1, v1, z1);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  /** Decorative tree with optional ripe cherries/fruit. */
+  orchardTree(u: number, v: number, z: number, crown: string, highlight: string, fruit?: string): void {
+    const ctx = this.ctx;
+    const [cx, cy] = this.pt(u, v, z);
+    ctx.fillStyle = 'rgba(18, 28, 14, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 3, cy + 2, 10, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#5c3b1e';
+    ctx.fillRect(cx - 2, cy - 13, 4, 13);
+    ctx.fillStyle = crown;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 17, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = highlight;
+    ctx.beginPath();
+    ctx.arc(cx - 3, cy - 20, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (fruit) {
+      ctx.fillStyle = fruit;
+      for (const [dx, dy] of [
+        [-5, -16],
+        [4, -19],
+        [-1, -13],
+        [5, -14],
+        [-3, -22],
+      ] as const) {
+        ctx.fillRect(cx + dx, cy + dy, 2.6, 2.6);
+      }
+    }
+  }
 }
 
 /** Per-principality procedural church architecture + Era 4 Catedrala Neamului for Țara Românească. */
@@ -366,6 +412,786 @@ function drawBisericaSprite(d: IsoDrawer, faction: FactionDef, look: number): vo
       d.dome(0, 0, 1.75, 11, 11, '#c99c3c', '#826320');
       d.cross(0, 0, 2.35, 0.55);
       break;
+    }
+  }
+}
+
+function drawMoldovaMonument(
+  d: IsoDrawer,
+  era: MonumentEra,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+  switch (era) {
+    case 0: {
+      // Cetatea Neamțului: craggy rock terrace, stone keep & 4 corner bastions
+      d.groundPad(1.42, 'rgba(122, 118, 96, 0.62)', 'rgba(84, 78, 60, 0.5)');
+      d.shadow(-1.26, -1.2, 1.26, 1.2, 0.28);
+      d.box(-1.25, -1.18, 1.25, 1.18, 0, 0.34, 0x76746a);
+      d.box(-1.05, -0.98, 1.05, 0.98, 0.34, 1.45, 0x9b9587);
+      d.frontLeftRect(-0.22, 0.22, 0.985, 0.34, 0.92, '#3a2414');
+      d.frontLeftRect(-0.88, 0.88, 0.988, 1.24, 1.34, trimCss);
+      for (const [tu, tv] of [
+        [-1.08, -1.0],
+        [0.84, -1.0],
+        [-1.08, 0.76],
+        [0.84, 0.76],
+      ] as const) {
+        d.box(tu, tv, tu + 0.36, tv + 0.36, 0.34, 1.85, 0x878175);
+        d.pyramidRoof(tu - 0.05, tv - 0.05, tu + 0.41, tv + 0.41, 1.85, 2.48, 0x56341c);
+      }
+      d.box(-0.46, -0.46, 0.46, 0.46, 1.45, 2.68, 0xa8a293);
+      d.frontLeftRect(-0.14, 0.14, 0.465, 1.82, 2.34, '#242c34');
+      d.pyramidRoof(-0.54, -0.54, 0.54, 0.54, 2.68, 3.45, 0x62391d);
+      return d.banner(0, 0, 3.45, 0.95, faction.color);
+    }
+
+    case 1: {
+      // Bojdeuca lui Creangă: cozy whitewashed cottage, shingle roof, cherry tree & coin pouch
+      d.groundPad(1.4, 'rgba(104, 152, 74, 0.65)', 'rgba(72, 108, 48, 0.45)');
+      d.shadow(-1.1, -0.82, 0.52, 0.85, 0.24);
+      d.box(-1.08, -0.68, 0.42, 0.78, 0, 0.22, 0x7a7366);
+      d.box(-0.98, -0.58, 0.32, 0.52, 0.22, 1.12, 0xf6f0df);
+      // Prispă veranda posts & porch floor
+      d.box(-1.02, 0.52, 0.36, 0.82, 0.16, 0.24, 0x8a5e32);
+      for (const u of [-0.92, -0.48, -0.04, 0.26]) {
+        d.box(u - 0.04, 0.72, u + 0.04, 0.8, 0.24, 1.08, 0x5e3c1e);
+      }
+      d.frontLeftRect(-0.44, -0.18, 0.525, 0.24, 0.82, '#4a2e16');
+      d.frontLeftRect(-0.84, -0.6, 0.525, 0.52, 0.82, '#2d68a8');
+      d.frontLeftRect(-0.02, 0.22, 0.525, 0.52, 0.82, '#2d68a8');
+      d.frontLeftRect(-0.92, 0.28, 0.528, 0.96, 1.04, trimCss);
+      d.pyramidRoof(-1.18, -0.78, 0.52, 0.9, 1.08, 2.28, 0x623b1e);
+      d.box(-0.18, -0.35, 0.06, -0.12, 1.65, 2.38, 0xeae2ce);
+      // Punguța cu doi bani (gold coin pouch on porch)
+      d.box(0.08, 0.56, 0.26, 0.74, 0.24, 0.44, 0xd4a428);
+      // Cherry tree ("La cireșe!")
+      d.orchardTree(0.88, 0.18, 0, '#2c7e39', '#3f9d4c', '#e53935');
+      return undefined;
+    }
+
+    case 2: {
+      // Palatul Culturii (Iași): neo-Gothic palace with symmetrical wings & central clock tower
+      d.groundPad(1.44, 'rgba(136, 128, 108, 0.58)', 'rgba(92, 86, 72, 0.45)');
+      d.shadow(-1.32, -1.05, 1.32, 1.05, 0.25);
+      d.box(-1.3, -0.95, 1.3, 0.95, 0, 0.22, 0x8a8376);
+      // Left & right neo-Gothic wings
+      d.box(-1.24, -0.82, 1.24, 0.82, 0.22, 1.48, 0xe2d0ad);
+      d.pyramidRoof(-1.28, -0.86, -0.42, 0.86, 1.48, 2.22, 0x454d5c);
+      d.pyramidRoof(0.42, -0.86, 1.28, 0.86, 1.48, 2.22, 0x454d5c);
+      // Gothic windows & faction banner band
+      for (const u of [-1.02, -0.72, 0.72, 1.02]) {
+        d.frontLeftRect(u - 0.09, u + 0.09, 0.825, 0.42, 1.18, '#384654');
+      }
+      d.frontLeftRect(-1.18, 1.18, 0.828, 1.32, 1.42, trimCss);
+      // Corner slender turrets
+      for (const tu of [-1.22, 0.98]) {
+        d.box(tu, 0.66, tu + 0.24, 0.9, 0.22, 2.02, 0xd8c39b);
+        d.pyramidRoof(tu - 0.04, 0.62, tu + 0.28, 0.94, 2.02, 2.78, 0x3b4250);
+      }
+      // Tall central clock tower
+      d.box(-0.38, -0.45, 0.38, 0.88, 0.22, 3.05, 0xebdcb9);
+      d.frontLeftRect(-0.18, 0.18, 0.885, 0.24, 0.98, '#3b2615');
+      const [cx, cy] = d.pt(0, 0.888, 2.48);
+      ctx.fillStyle = '#fff6d8';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#2d261e';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      d.pyramidRoof(-0.44, -0.5, 0.44, 0.92, 3.05, 4.35, 0x363d4a);
+      return d.banner(0, 0.2, 4.35, 0.85, faction.color);
+    }
+
+    case 3: {
+      // Barajul Bicaz: deep turquoise reservoir behind massive concrete dam wall & spillway
+      d.groundPad(1.44, 'rgba(84, 96, 86, 0.56)', 'rgba(56, 66, 58, 0.45)');
+      // Upper lake basin (back-left)
+      d.poly(
+        [d.pt(-1.38, -1.38, 0.85), d.pt(1.32, -1.38, 0.85), d.pt(1.32, -0.1, 0.85), d.pt(-1.38, -0.1, 0.85)],
+        '#1f7a9e',
+        '#175d79',
+      );
+      // Lower tailrace river (front-right)
+      d.poly(
+        [d.pt(-1.1, 0.22, 0), d.pt(1.1, 0.22, 0), d.pt(1.1, 1.38, 0), d.pt(-1.1, 1.38, 0)],
+        '#2c92b6',
+        '#1e6b87',
+      );
+      // Massive concrete gravity dam wall
+      d.box(-1.38, -0.22, 1.38, 0.34, 0, 1.72, 0xafb4b8);
+      d.box(-1.4, -0.26, 1.4, 0.38, 1.72, 1.92, 0xcfd4d8);
+      // Buttress ribs & white water foam chutes
+      for (const u of [-0.95, -0.35, 0.25, 0.85]) {
+        d.box(u - 0.08, 0.32, u + 0.08, 0.62, 0, 1.5, 0x93989c);
+      }
+      for (const u of [-0.65, -0.05, 0.55]) {
+        d.frontLeftRect(u - 0.14, u + 0.14, 0.345, 0.1, 1.62, '#dcf5ff');
+        d.poly(
+          [d.pt(u - 0.22, 0.4, 0.02), d.pt(u + 0.22, 0.4, 0.02), d.pt(u + 0.28, 0.95, 0.02), d.pt(u - 0.28, 0.95, 0.02)],
+          'rgba(235, 250, 255, 0.82)',
+        );
+      }
+      // Powerhouse & control room on top
+      d.box(-0.55, -0.18, 0.55, 0.28, 1.92, 2.52, 0xdce0e4);
+      d.frontLeftRect(-0.38, 0.38, 0.285, 2.08, 2.34, '#ffcf54');
+      return d.banner(0.8, 0.05, 1.92, 0.85, faction.color);
+    }
+
+    case 4: {
+      // Autostrada A8: unfinished elevated viaduct ("Șantier etern · 12%") + cones + mini crane
+      d.groundPad(1.42, 'rgba(130, 114, 78, 0.68)', 'rgba(92, 78, 52, 0.5)');
+      // Dirt earthwork mound at unfinished front-right end
+      d.box(0.38, -0.65, 1.32, 0.72, 0, 0.56, 0x8f6b42);
+      // Concrete bridge piers
+      d.box(-1.05, -0.42, -0.72, 0.42, 0, 1.25, 0xa8aca8);
+      d.box(-0.18, -0.42, 0.15, 0.42, 0, 1.25, 0xa8aca8);
+      // Finished asphalt half-deck ending sharply at u=0.45
+      d.box(-1.35, -0.58, 0.48, 0.58, 1.25, 1.48, 0x3f4348);
+      d.frontLeftRect(-1.35, 0.48, 0.585, 1.28, 1.44, '#c7cac6');
+      // Dashed white highway lane stripe
+      for (const u of [-1.15, -0.68, -0.2, 0.24]) {
+        d.poly(
+          [d.pt(u, -0.05, 1.49), d.pt(u + 0.24, -0.05, 1.49), d.pt(u + 0.24, 0.05, 1.49), d.pt(u, 0.05, 1.49)],
+          '#f2f2ee',
+        );
+      }
+      // Exposed steel rebar rods jutting out of unfinished slab edge
+      for (const v of [-0.36, -0.12, 0.12, 0.36]) {
+        d.line3D(0.48, v, 1.38, 0.72, v, 1.38, '#7a3c22', 1.6);
+      }
+      // Red/white road barrier & orange safety cones
+      d.box(0.32, -0.48, 0.42, 0.48, 1.48, 1.78, 0xd8432e);
+      for (const [cu, cv] of [
+        [-0.35, 0.4],
+        [0.05, -0.38],
+        [0.65, 0.45],
+        [0.95, -0.25],
+      ] as const) {
+        const zBase = cu > 0.45 ? 0.56 : 1.48;
+        d.pyramidRoof(cu - 0.1, cv - 0.1, cu + 0.1, cv + 0.1, zBase, zBase + 0.38, 0xf26c1d);
+      }
+      // Yellow construction crane jib
+      d.box(0.72, -0.95, 1.1, -0.56, 0.56, 1.05, 0xe8a820);
+      d.line3D(0.9, -0.75, 1.05, 0.9, -0.75, 3.05, '#e8a820', 2.4);
+      d.line3D(0.9, -0.75, 3.05, 0.1, -0.25, 2.7, '#d49012', 2);
+      return undefined;
+    }
+  }
+}
+
+function drawArdealMonument(
+  d: IsoDrawer,
+  era: MonumentEra,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+  switch (era) {
+    case 0: {
+      // Castelul Corvinilor: moat + timber drawbridge, red-spired Gothic turrets & tall keep
+      d.groundPad(1.42, 'rgba(116, 118, 92, 0.55)', 'rgba(82, 82, 62, 0.45)');
+      // Front moat strip + wooden drawbridge
+      d.poly([d.pt(-1.25, 0.72, 0), d.pt(1.25, 0.72, 0), d.pt(1.25, 1.24, 0), d.pt(-1.25, 1.24, 0)], '#2a6884');
+      d.box(-0.24, 0.58, 0.24, 1.28, 0.04, 0.2, 0x734924);
+      d.shadow(-1.1, -1.1, 1.1, 0.66, 0.24);
+      // Stone curtain walls & gothic gatehouse
+      d.box(-1.08, -0.98, 1.08, 0.62, 0, 1.52, 0xcfc7b4);
+      d.frontLeftRect(-0.2, 0.2, 0.625, 0.2, 0.85, '#3b2513');
+      d.frontLeftRect(-0.88, 0.88, 0.628, 1.25, 1.36, trimCss);
+      // Twin slender red-roofed Gothic corner towers
+      for (const [tu, tv] of [
+        [-1.12, 0.34],
+        [0.74, -0.96],
+      ] as const) {
+        d.box(tu, tv, tu + 0.38, tv + 0.38, 0, 2.45, 0xd8d0bd);
+        d.pyramidRoof(tu - 0.06, tv - 0.06, tu + 0.44, tv + 0.44, 2.45, 3.65, 0xa83624);
+      }
+      // Tall central knight's hall & pitched roof
+      d.box(-0.48, -0.62, 0.52, 0.28, 1.52, 2.68, 0xdfd7c4);
+      d.pyramidRoof(-0.56, -0.7, 0.6, 0.36, 2.68, 3.85, 0x9c3020);
+      return d.banner(0, -0.15, 3.85, 0.9, faction.color);
+    }
+
+    case 1: {
+      // Cetatea Alba Carolina: Vauban star-fortress bastions + Baroque triumphal gate
+      d.groundPad(1.44, 'rgba(116, 146, 86, 0.56)', 'rgba(82, 102, 58, 0.44)');
+      d.shadow(-1.18, -1.18, 1.18, 1.18, 0.24);
+      // Four projecting pointed triangular Vauban ravelins
+      const pts: Array<[number, number]> = [
+        [0, -1.42],
+        [0.52, -0.78],
+        [1.42, 0],
+        [0.78, 0.52],
+        [0, 1.42],
+        [-0.52, 0.78],
+        [-1.42, 0],
+        [-0.78, -0.52],
+      ];
+      d.poly(
+        pts.map(([u, v]) => d.pt(u, v, 0)),
+        '#b85f40',
+        '#5a2d1c',
+      );
+      d.poly(
+        pts.map(([u, v]) => d.pt(u * 0.92, v * 0.92, 0.65)),
+        '#6f9e48',
+        '#4c6e2f',
+      );
+      // Inner brick rampart octagon & Baroque citadel pavilion
+      d.box(-0.74, -0.74, 0.74, 0.74, 0.65, 1.18, 0xeae0c8);
+      d.frontLeftRect(-0.22, 0.22, 0.745, 0.65, 1.08, '#4a301a');
+      d.box(-0.42, -0.42, 0.42, 0.42, 1.18, 1.98, 0xf2e8d2);
+      d.frontLeftRect(-0.34, 0.34, 0.425, 1.65, 1.78, trimCss);
+      d.pyramidRoof(-0.5, -0.5, 0.5, 0.5, 1.98, 2.68, 0xa83c26);
+      return d.banner(0, 0, 2.68, 0.95, faction.color);
+    }
+
+    case 2: {
+      // Catedrala Încoronării (Alba Iulia): monumental white basilica + twin towers + golden dome
+      d.groundPad(1.44, 'rgba(138, 130, 108, 0.58)', 'rgba(92, 84, 68, 0.45)');
+      d.shadow(-1.2, -1.0, 1.2, 1.0, 0.25);
+      d.box(-1.2, -0.95, 1.2, 0.95, 0, 0.25, 0x9b9282);
+      d.box(-1.05, -0.78, 1.05, 0.78, 0.25, 1.48, 0xf3ebda);
+      d.frontLeftRect(-0.24, 0.24, 0.785, 0.25, 1.04, '#5a381d');
+      d.frontLeftRect(-0.92, 0.92, 0.788, 1.28, 1.38, trimCss);
+      // Twin flanking bell towers with golden domes
+      for (const tu of [-0.95, 0.61]) {
+        d.box(tu, 0.42, tu + 0.34, 0.76, 1.48, 2.38, 0xede2cb);
+        d.dome(tu + 0.17, 0.59, 2.38, 9, 9, '#e8b62e', '#9c7410');
+        d.cross(tu + 0.17, 0.59, 2.82, 0.42);
+      }
+      // Tall grand central drum & Byzantine coronation dome
+      d.box(-0.42, -0.42, 0.42, 0.42, 1.48, 2.68, 0xf7efe0);
+      d.frontLeftRect(-0.22, 0.22, 0.425, 1.82, 2.42, '#4a6478');
+      d.dome(0, 0, 2.68, 17, 17, '#f2c134', '#ad8012');
+      d.cross(0, 0, 3.48, 0.65);
+      return undefined;
+    }
+
+    case 3: {
+      // Transfăgărășan: snow-capped Carpathian peaks with hairpin asphalt switchbacks & viaduct
+      d.groundPad(1.42, 'rgba(92, 108, 72, 0.62)', 'rgba(62, 74, 48, 0.45)');
+      // Jagged Carpathian mountain mass
+      d.poly(
+        [d.pt(-1.35, -0.2, 0), d.pt(-0.35, -1.25, 3.85), d.pt(0.78, -0.88, 0)],
+        '#696d68',
+        '#464945',
+      );
+      d.poly(
+        [d.pt(-0.35, -1.25, 3.85), d.pt(0.78, -0.88, 0), d.pt(1.32, 0.25, 0)],
+        '#4f534e',
+        '#383b37',
+      );
+      d.poly(
+        [d.pt(-0.62, -0.58, 2.2), d.pt(-0.35, -1.25, 3.85), d.pt(0.28, -0.82, 1.95)],
+        '#eef3f6',
+      );
+      // Secondary sunlit peak
+      d.poly([d.pt(0.05, -0.6, 0), d.pt(0.75, -0.35, 2.8), d.pt(1.28, 0.68, 0)], '#767a72', '#4d504a');
+      d.poly([d.pt(0.45, -0.45, 1.8), d.pt(0.75, -0.35, 2.8), d.pt(1.02, 0.18, 1.6)], '#eef3f6');
+      // Hairpin asphalt switchbacks climbing the front slope
+      const roadPts: Array<[number, number, number]> = [
+        [-1.18, 1.12, 0.08],
+        [0.45, 0.92, 0.42],
+        [0.88, 0.42, 0.88],
+        [-0.78, 0.35, 1.38],
+        [-0.55, -0.18, 1.88],
+        [0.32, -0.22, 2.22],
+      ];
+      for (let i = 0; i < roadPts.length - 1; i++) {
+        const a = roadPts[i]!;
+        const b = roadPts[i + 1]!;
+        d.line3D(a[0], a[1], a[2], b[0], b[1], b[2], '#2c3035', 7);
+        d.line3D(a[0], a[1], a[2], b[0], b[1], b[2], '#f2f2eb', 1.2);
+      }
+      // Concrete viaduct bridge arch spanning front gorge
+      d.box(-0.35, 0.72, 0.35, 1.05, 0.16, 0.56, 0xb8bcb8);
+      return d.banner(0.75, -0.35, 2.8, 0.72, faction.color);
+    }
+
+    case 4: {
+      // Metroul din Cluj: plaza glass canopy, subterranean escalator shaft, crisp M totem & "Gata la anul" sign
+      d.groundPad(1.42, 'rgba(176, 180, 182, 0.72)', 'rgba(118, 122, 126, 0.5)');
+      d.shadow(-1.1, -0.9, 1.1, 0.9, 0.22);
+      // Dark underground tunnel stairwell pit
+      d.box(-0.92, -0.58, 0.35, 0.52, 0, 0.22, 0x868a90);
+      d.poly([d.pt(-0.82, -0.45, 0.22), d.pt(0.22, -0.45, 0.22), d.pt(0.22, 0.42, 0.22), d.pt(-0.82, 0.42, 0.22)], '#191d22');
+      // Stepped escalator treads descending inside
+      for (let s = 0; s < 4; s++) {
+        d.box(-0.68 + s * 0.2, -0.32, -0.54 + s * 0.2, 0.3, 0.22, 0.28 + s * 0.08, 0x5c6876);
+      }
+      // Sleek curved blue glass metro entrance canopy
+      d.box(-0.96, -0.62, 0.4, 0.56, 1.18, 1.38, 0x3b88c8);
+      d.line3D(-0.9, 0.54, 0.22, -0.9, 0.54, 1.2, '#cfd6dc', 2);
+      d.line3D(0.34, 0.54, 0.22, 0.34, 0.54, 1.2, '#cfd6dc', 2);
+      // Blue circular "M" metro sign totem on right
+      d.box(0.68, 0.48, 0.84, 0.64, 0, 1.55, 0x26323e);
+      const [mx, my] = d.pt(0.76, 0.56, 1.85);
+      ctx.fillStyle = '#1864b8';
+      ctx.beginPath();
+      ctx.arc(mx, my, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      // Vector "M" inside blue disc
+      ctx.beginPath();
+      ctx.moveTo(mx - 4, my + 4);
+      ctx.lineTo(mx - 4, my - 4);
+      ctx.lineTo(mx, my + 1);
+      ctx.lineTo(mx + 4, my - 4);
+      ctx.lineTo(mx + 4, my + 4);
+      ctx.stroke();
+      // Cheerful orange "Gata la anul!" construction barrier & billboard
+      d.box(0.55, -0.88, 1.25, -0.35, 0, 1.32, 0xef8322);
+      d.frontLeftRect(0.62, 1.18, -0.345, 0.55, 1.18, '#fff7dc');
+      d.frontLeftRect(0.68, 1.12, -0.34, 0.72, 0.84, trimCss);
+      return undefined;
+    }
+  }
+}
+
+function drawTaraMonument(
+  d: IsoDrawer,
+  era: MonumentEra,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const trimCss = hexToCss(faction.color);
+  switch (era) {
+    case 0: {
+      // Turnul Chindiei: octagonal/stepped stone terrace + tall brick watchtower + timber gallery
+      d.groundPad(1.38, 'rgba(132, 122, 92, 0.56)', 'rgba(88, 80, 58, 0.44)');
+      d.shadow(-0.88, -0.88, 0.88, 0.88, 0.3);
+      d.box(-1.05, -1.05, 1.05, 1.05, 0, 0.42, 0x8d877a);
+      d.box(-0.72, -0.72, 0.72, 0.72, 0.42, 1.18, 0xa89f8e);
+      d.box(-0.56, -0.56, 0.56, 0.56, 1.18, 2.92, 0xb55e3c);
+      for (const z of [1.55, 2.25]) {
+        d.frontLeftRect(-0.1, 0.1, 0.565, z, z + 0.34, '#241a14');
+        d.frontRightRect(0.565, -0.1, 0.1, z, z + 0.34, '#1b1410');
+      }
+      d.frontLeftRect(-0.48, 0.48, 0.568, 2.7, 2.82, trimCss);
+      // Overhanging timber defense gallery + steep shingle roof
+      d.box(-0.68, -0.68, 0.68, 0.68, 2.92, 3.26, 0x5c3a1c);
+      d.pyramidRoof(-0.76, -0.76, 0.76, 0.76, 3.26, 4.18, 0x4b2c15);
+      return d.banner(0, 0, 4.18, 0.9, faction.color);
+    }
+
+    case 1: {
+      // Palatul Mogoșoaia: lakeside Brâncovenesc palace with arched cream loggia & red brick body
+      d.groundPad(1.42, 'rgba(122, 142, 92, 0.56)', 'rgba(82, 96, 60, 0.42)');
+      // Decorative lake edge at front
+      d.poly([d.pt(-1.35, 0.92, 0), d.pt(1.35, 0.92, 0), d.pt(1.35, 1.38, 0), d.pt(-1.35, 1.38, 0)], '#3c84a8');
+      d.shadow(-1.22, -0.95, 1.22, 0.85, 0.24);
+      d.box(-1.22, -0.92, 1.22, 0.82, 0, 0.32, 0xb5aca0);
+      d.box(-1.12, -0.82, 1.12, 0.72, 0.32, 1.56, 0xb85636);
+      // Cream Brâncovenesc arched loggia projecting on front
+      d.box(-0.62, 0.68, 0.62, 0.95, 0.32, 1.52, 0xf2ead6);
+      for (const u of [-0.4, 0, 0.4]) {
+        d.frontLeftRect(u - 0.12, u + 0.12, 0.955, 0.62, 1.34, '#3c2516');
+      }
+      d.frontLeftRect(-0.56, 0.56, 0.958, 1.38, 1.48, trimCss);
+      d.pyramidRoof(-1.24, -0.94, 1.24, 0.96, 1.56, 2.52, 0x8e3a20);
+      return d.banner(0, -0.1, 2.52, 0.88, faction.color);
+    }
+
+    case 2: {
+      // Ateneul Român: circular marble podium, 6 Ionic columns, classical pediment & ribbed green/gold dome
+      d.groundPad(1.44, 'rgba(148, 144, 132, 0.62)', 'rgba(102, 98, 88, 0.45)');
+      d.shadow(-1.18, -1.05, 1.18, 1.05, 0.25);
+      d.box(-1.2, -1.1, 1.2, 1.1, 0, 0.3, 0xd8d2c5);
+      // Main circular/polygonal concert hall rotunda
+      d.box(-0.96, -0.92, 0.96, 0.75, 0.3, 1.75, 0xf2ece0);
+      // Front classical portico with 6 white columns + pediment
+      d.box(-0.76, 0.75, 0.76, 1.08, 0.3, 0.48, 0xe4decb);
+      for (const u of [-0.62, -0.37, -0.12, 0.12, 0.37, 0.62]) {
+        d.box(u - 0.05, 0.92, u + 0.05, 1.04, 0.48, 1.48, 0xfaf6ec);
+      }
+      d.box(-0.82, 0.75, 0.82, 1.08, 1.48, 1.66, 0xf2ece0);
+      d.pyramidRoof(-0.82, 0.75, 0.82, 1.08, 1.66, 2.08, 0xded5c2);
+      d.frontLeftRect(-0.68, 0.68, 1.085, 1.5, 1.6, trimCss);
+      // Ribbed verdigris-copper & gold cupola dome + lyre finial
+      d.box(-0.62, -0.62, 0.62, 0.56, 1.75, 2.15, 0xeae3d2);
+      d.dome(0, -0.04, 2.15, 26, 22, '#4c8e74', '#d4ad3c');
+      d.cross(0, -0.04, 3.2, 0.52, '#f2c230');
+      return undefined;
+    }
+
+    case 3: {
+      // Casa Poporului: colossal symmetrical white-marble tiered palace dwarfing the 3×3 pad
+      d.groundPad(1.46, 'rgba(154, 150, 142, 0.68)', 'rgba(104, 100, 94, 0.5)');
+      d.shadow(-1.38, -1.32, 1.38, 1.32, 0.24);
+      // Grand podium terrace
+      d.box(-1.38, -1.3, 1.38, 1.3, 0, 0.34, 0xd8d3c8);
+      // Lower massive palace wings
+      d.box(-1.32, -1.12, 1.32, 1.02, 0.34, 1.45, 0xf0ece2);
+      // Vertical Neo-Classical colonnade pilasters across the broad facade
+      for (let u = -1.16; u <= 1.18; u += 0.24) {
+        d.frontLeftRect(u - 0.05, u + 0.05, 1.025, 0.42, 1.34, '#c4bfb4');
+      }
+      d.frontLeftRect(-0.24, 0.24, 1.028, 0.34, 0.92, '#3a3834');
+      // Second monumental stepped tier
+      d.box(-0.98, -0.82, 0.98, 0.72, 1.45, 2.38, 0xf5f2e8);
+      for (let u = -0.82; u <= 0.84; u += 0.24) {
+        d.frontLeftRect(u - 0.05, u + 0.05, 0.725, 1.54, 2.26, '#88949c');
+      }
+      // Top central attic block & twin flags
+      d.box(-0.56, -0.48, 0.56, 0.46, 2.38, 2.98, 0xeae5d9);
+      d.frontLeftRect(-0.48, 0.48, 0.465, 2.74, 2.86, trimCss);
+      d.banner(-0.32, 0, 2.98, 0.75, 0x1a4ca8);
+      return d.banner(0.32, 0, 2.98, 0.75, faction.color);
+    }
+
+    case 4: {
+      // Pasajul Basarab: sleek white cable-stayed urban overpass with twin A-frame pylons
+      d.groundPad(1.42, 'rgba(98, 100, 102, 0.68)', 'rgba(64, 66, 68, 0.5)');
+      // Ground-level asphalt road + tram rails running along v-axis
+      d.poly([d.pt(-0.48, -1.38, 0), d.pt(0.48, -1.38, 0), d.pt(0.48, 1.38, 0), d.pt(-0.48, 1.38, 0)], '#3d4044');
+      // Elevated white highway deck sweeping across u-axis
+      d.box(-1.38, -0.45, 1.38, 0.45, 0.98, 1.18, 0xeceee8);
+      d.frontLeftRect(-1.38, 1.38, 0.455, 1.0, 1.16, '#cfd4d8');
+      d.poly([d.pt(-1.36, -0.35, 1.19), d.pt(1.36, -0.35, 1.19), d.pt(1.36, 0.35, 1.19), d.pt(-1.36, 0.35, 1.19)], '#43484e');
+      // Piers supporting the overpass
+      d.box(-1.02, -0.34, -0.82, 0.34, 0, 0.98, 0xd4d8dc);
+      d.box(0.82, -0.34, 1.02, 0.34, 0, 0.98, 0xd4d8dc);
+      // Twin dramatic white A-frame concrete pylons rising from center
+      for (const v of [-0.44, 0.44]) {
+        d.line3D(-0.22, v, 1.18, 0, v, 4.1, '#f4f6f2', 3.4);
+        d.line3D(0.22, v, 1.18, 0, v, 4.1, '#f4f6f2', 3.4);
+      }
+      d.line3D(0, -0.44, 4.05, 0, 0.44, 4.05, '#dce0e2', 3.2);
+      // Radiating steel stay cables
+      for (const u of [-1.25, -0.9, -0.55, 0.55, 0.9, 1.25]) {
+        d.line3D(0, -0.42, 3.85, u, -0.42, 1.18, '#c5d0d8', 1.1);
+        d.line3D(0, 0.42, 3.85, u, 0.42, 1.18, '#c5d0d8', 1.1);
+      }
+      return d.banner(0, 0, 4.08, 0.72, faction.color);
+    }
+  }
+}
+
+function drawOlteniaMonument(
+  d: IsoDrawer,
+  era: MonumentEra,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const trimCss = hexToCss(faction.color);
+  switch (era) {
+    case 0: {
+      // Cula de la Măldărești: fortified 3-story white Oltenian boyar tower with open wooden cerdac
+      d.groundPad(1.38, 'rgba(132, 122, 92, 0.56)', 'rgba(88, 80, 58, 0.44)');
+      d.shadow(-0.92, -0.92, 0.92, 0.92, 0.26);
+      d.box(-0.92, -0.92, 0.92, 0.92, 0, 0.36, 0x8c8472);
+      // Tall whitewashed defensive lower tower
+      d.box(-0.74, -0.74, 0.74, 0.74, 0.36, 2.05, 0xf3eee0);
+      d.frontLeftRect(-0.14, 0.14, 0.745, 0.36, 0.92, '#4c2e16');
+      d.frontLeftRect(-0.48, -0.34, 0.745, 1.28, 1.56, '#23282e');
+      d.frontLeftRect(0.34, 0.48, 0.745, 1.28, 1.56, '#23282e');
+      // Open arched top wooden cerdac gallery
+      d.box(-0.84, -0.84, 0.84, 0.84, 2.05, 2.2, 0x6b4423);
+      d.box(-0.76, -0.76, 0.76, 0.76, 2.2, 2.86, 0xf6f2e4);
+      for (const u of [-0.46, 0, 0.46]) {
+        d.frontLeftRect(u - 0.14, u + 0.14, 0.765, 2.25, 2.74, '#382414');
+      }
+      d.frontLeftRect(-0.68, 0.68, 0.768, 2.78, 2.88, trimCss);
+      d.pyramidRoof(-0.96, -0.96, 0.96, 0.96, 2.86, 3.92, 0x5c361a);
+      return d.banner(0, 0, 3.92, 0.85, faction.color);
+    }
+
+    case 1: {
+      // Podul lui Dumnezeu: natural Karst limestone arch bridge over rushing river ford
+      d.groundPad(1.42, 'rgba(98, 134, 72, 0.56)', 'rgba(66, 92, 48, 0.44)');
+      // Rushing river water cutting front-left to back-right
+      d.poly(
+        [d.pt(-1.38, -0.62, 0), d.pt(1.38, -0.62, 0), d.pt(1.38, 0.62, 0), d.pt(-1.38, 0.62, 0)],
+        '#2e8eb0',
+        '#1e647d',
+      );
+      // Karst limestone boulder abutments on both banks
+      d.box(-1.36, -1.16, -0.45, 1.16, 0, 1.48, 0xc9c0aa);
+      d.box(0.45, -1.16, 1.36, 1.16, 0, 1.48, 0xc9c0aa);
+      // Sculpted natural stone arch spanning the stream
+      d.box(-0.56, -0.78, 0.56, 0.78, 0.88, 1.62, 0xd8cfba);
+      d.frontLeftRect(-0.36, 0.36, 0.785, 0.04, 0.92, '#287a98');
+      // Mossy green karst turf cap across the natural stone bridge
+      d.poly(
+        [d.pt(-1.36, -1.16, 1.62), d.pt(1.36, -1.16, 1.62), d.pt(1.36, 1.16, 1.62), d.pt(-1.36, 1.16, 1.62)],
+        '#5d9444',
+        '#3d682a',
+      );
+      d.poly(
+        [d.pt(-1.25, -0.35, 1.64), d.pt(1.25, -0.35, 1.64), d.pt(1.25, 0.35, 1.64), d.pt(-1.25, 0.35, 1.64)],
+        '#c7b589',
+      );
+      return d.banner(-0.9, -0.7, 1.62, 0.88, faction.color);
+    }
+
+    case 2: {
+      // Coloana Infinitului: Brâncuși's gleaming stacked golden rhomboids in a tidy park square
+      d.groundPad(1.38, 'rgba(136, 146, 102, 0.62)', 'rgba(90, 96, 66, 0.45)');
+      // Park paved square + 4 ornamental shrubs + long dramatic shadow
+      d.box(-0.85, -0.85, 0.85, 0.85, 0, 0.12, 0xbab4a4);
+      d.poly(
+        [d.pt(-0.1, -0.1, 0.13), d.pt(0.15, -0.1, 0.13), d.pt(1.35, 1.15, 0.13), d.pt(1.1, 1.15, 0.13)],
+        'rgba(18, 28, 14, 0.34)',
+      );
+      for (const [su, sv] of [
+        [-1.08, -1.08],
+        [1.08, -1.08],
+        [-1.08, 1.08],
+        [1.08, 1.08],
+      ] as const) {
+        d.orchardTree(su, sv, 0, '#2d7636', '#42964c');
+      }
+      // Stone plinth & 6 stacked golden tapered rhomboid modules
+      d.box(-0.28, -0.28, 0.28, 0.28, 0.12, 0.42, 0x999284);
+      for (let i = 0; i < 6; i++) {
+        const z0 = 0.42 + i * 0.82;
+        const zMid = z0 + 0.41;
+        const z1 = z0 + 0.82;
+        d.box(-0.16, -0.16, 0.16, 0.16, z0, zMid, 0xd8a322);
+        d.box(-0.22, -0.22, 0.22, 0.22, zMid - 0.18, zMid + 0.18, 0xf2c63c);
+        d.box(-0.16, -0.16, 0.16, 0.16, zMid, z1, 0xdfa926);
+      }
+      return undefined;
+    }
+
+    case 3: {
+      // Porțile de Fier: monumental Danube hydroelectric dam with 5 spillway piers & gantry crane
+      d.groundPad(1.44, 'rgba(84, 96, 86, 0.56)', 'rgba(56, 66, 58, 0.45)');
+      d.poly(
+        [d.pt(-1.38, -1.38, 0.45), d.pt(1.38, -1.38, 0.45), d.pt(1.38, 0, 0.45), d.pt(-1.38, 0, 0.45)],
+        '#206d92',
+      );
+      d.poly(
+        [d.pt(-1.38, 0.2, 0), d.pt(1.38, 0.2, 0), d.pt(1.38, 1.38, 0), d.pt(-1.38, 1.38, 0)],
+        '#2c8ab2',
+      );
+      // Barrage concrete roadway deck
+      d.box(-1.38, -0.28, 1.38, 0.34, 0, 1.15, 0xb8bec2);
+      // 5 rhythmic spillway gate piers + foaming chutes
+      for (const u of [-1.1, -0.62, -0.14, 0.34, 0.82]) {
+        d.box(u, -0.34, u + 0.2, 0.42, 0.2, 1.88, 0xd4d8dc);
+        d.frontLeftRect(u - 0.22, u - 0.02, 0.345, 0.05, 0.95, '#def5ff');
+      }
+      // Yellow/blue gantry rail crane riding along the crest
+      d.box(-0.48, -0.22, 0.05, 0.28, 1.88, 2.38, 0xe8b422);
+      // Turbine powerhouse on right abutment
+      d.box(0.86, -0.62, 1.36, 0.46, 0.2, 1.62, 0xc8ccd0);
+      d.frontLeftRect(0.95, 1.28, 0.465, 0.85, 1.32, '#ffe066');
+      return d.banner(1.12, 0.1, 1.62, 0.78, faction.color);
+    }
+
+    case 4: {
+      // Stadionul Ion Oblemenco: white & blue bowl stadium, bright striped pitch & 4 corner floodlights
+      d.groundPad(1.44, 'rgba(130, 134, 138, 0.62)', 'rgba(86, 90, 94, 0.45)');
+      d.shadow(-1.3, -1.2, 1.3, 1.2, 0.22);
+      // Outer white stadium bowl + Oltenia blue facade stripe
+      d.box(-1.3, -1.16, 1.3, 1.16, 0, 1.25, 0xedf2f6);
+      d.frontLeftRect(-1.26, 1.26, 1.165, 0.56, 0.86, '#1f64c4');
+      d.frontRightRect(1.305, -1.12, 1.12, 0.56, 0.86, '#1850a0');
+      // Bright green striped football pitch inside open roof rim
+      d.poly(
+        [d.pt(-0.98, -0.84, 1.26), d.pt(0.98, -0.84, 1.26), d.pt(0.98, 0.84, 1.26), d.pt(-0.98, 0.84, 1.26)],
+        '#38a448',
+        '#eef5ee',
+      );
+      for (const u of [-0.6, -0.15, 0.3, 0.75]) {
+        d.poly(
+          [d.pt(u, -0.82, 1.27), d.pt(u + 0.18, -0.82, 1.27), d.pt(u + 0.18, 0.82, 1.27), d.pt(u, 0.82, 1.27)],
+          '#44b856',
+        );
+      }
+      // 4 glowing corner floodlight towers
+      for (const [fu, fv] of [
+        [-1.24, -1.1],
+        [1.24, -1.1],
+        [-1.24, 1.1],
+        [1.24, 1.1],
+      ] as const) {
+        d.line3D(fu, fv, 1.25, fu, fv, 2.75, '#7e8894', 2.2);
+        d.box(fu - 0.14, fv - 0.14, fu + 0.14, fv + 0.14, 2.72, 2.94, 0xfff6be);
+      }
+      return d.banner(0, -1.12, 1.25, 0.78, faction.color);
+    }
+  }
+}
+
+function drawDobrogeaMonument(
+  d: IsoDrawer,
+  era: MonumentEra,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+  switch (era) {
+    case 0: {
+      // Cetatea Enisala: limestone cliff above turquoise lagoon, weathered fortress walls & look-out tower
+      d.groundPad(1.42, 'rgba(182, 168, 118, 0.62)', 'rgba(128, 116, 78, 0.45)');
+      // Turquoise Razim coastal water lapping front edge
+      d.poly([d.pt(-1.36, 0.76, 0), d.pt(1.36, 0.76, 0), d.pt(1.36, 1.38, 0), d.pt(-1.36, 1.38, 0)], '#26949c');
+      d.shadow(-1.14, -1.14, 1.14, 0.78, 0.24);
+      // Craggy pale-ochre limestone cliff promontory
+      d.box(-1.18, -1.1, 1.18, 0.72, 0, 0.78, 0xcfc098);
+      // Medieval limestone curtain walls + polygonal keep
+      d.box(-0.95, -0.88, 0.95, 0.56, 0.78, 1.72, 0xe4d5ad);
+      d.frontLeftRect(-0.8, 0.8, 0.565, 1.52, 1.62, trimCss);
+      d.box(0.28, -0.78, 0.88, -0.18, 1.72, 2.78, 0xecdcb6);
+      d.pyramidRoof(0.22, -0.84, 0.94, -0.12, 2.78, 3.35, 0xb8663a);
+      return d.banner(0.58, -0.48, 3.35, 0.92, faction.color);
+    }
+
+    case 1: {
+      // Farul Genovez: coastal stone terrace, tall banded octagonal lighthouse & glowing golden lantern beams
+      d.groundPad(1.4, 'rgba(176, 166, 132, 0.58)', 'rgba(118, 110, 86, 0.45)');
+      d.poly([d.pt(-1.35, 0.82, 0), d.pt(1.35, 0.82, 0), d.pt(1.35, 1.38, 0), d.pt(-1.35, 1.38, 0)], '#227c92');
+      d.shadow(-0.76, -0.76, 0.76, 0.76, 0.28);
+      d.box(-0.88, -0.88, 0.88, 0.88, 0, 0.56, 0xc2b89e);
+      d.box(-0.56, -0.56, 0.56, 0.56, 0.56, 2.65, 0xf2ead6);
+      // Horizontal maritime bands
+      d.frontLeftRect(-0.56, 0.56, 0.565, 1.15, 1.38, '#286472');
+      d.frontLeftRect(-0.56, 0.56, 0.565, 1.92, 2.15, trimCss);
+      // Iron gallery + glowing amber lantern chamber + golden light rays
+      d.box(-0.68, -0.68, 0.68, 0.68, 2.65, 2.86, 0x383c42);
+      d.box(-0.42, -0.42, 0.42, 0.42, 2.86, 3.45, 0xffe46b);
+      const [lx, ly] = d.pt(0, 0, 3.18);
+      ctx.fillStyle = 'rgba(255, 232, 118, 0.34)';
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx - 44, ly - 14);
+      ctx.lineTo(lx - 44, ly + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + 44, ly - 10);
+      ctx.lineTo(lx + 44, ly + 12);
+      ctx.closePath();
+      ctx.fill();
+      d.dome(0, 0, 3.45, 11, 10, '#2e4a52', '#1c2e34');
+      return undefined;
+    }
+
+    case 2: {
+      // Cazinoul din Constanța: Art Nouveau seaside palace + oxidized domes + timber renovation scaffolding!
+      d.groundPad(1.44, 'rgba(182, 174, 146, 0.6)', 'rgba(122, 116, 94, 0.45)');
+      d.poly([d.pt(-1.38, 0.88, 0), d.pt(1.38, 0.88, 0), d.pt(1.38, 1.38, 0), d.pt(-1.38, 1.38, 0)], '#288ca0');
+      d.shadow(-1.26, -0.96, 1.26, 0.84, 0.24);
+      d.box(-1.24, -0.88, 1.24, 0.78, 0, 0.3, 0xcbc2ae);
+      // Grand white Art Nouveau central hall & side pavilions
+      d.box(-1.16, -0.78, 1.16, 0.7, 0.3, 1.56, 0xf6f2e6);
+      d.frontLeftRect(-0.32, 0.32, 0.705, 0.42, 1.38, '#4e788a');
+      d.frontLeftRect(-1.05, 1.05, 0.708, 1.4, 1.5, trimCss);
+      // Twin verdigris-green Art Nouveau mansard domes
+      for (const tu of [-0.82, 0.82]) {
+        d.box(tu - 0.32, -0.32, tu + 0.32, 0.66, 1.56, 1.98, 0xf0ead8);
+        d.dome(tu, 0.18, 1.98, 13, 13, '#3c7a7c', '#265254');
+      }
+      // Central scalloped seashell dome
+      d.dome(0, 0.05, 1.68, 16, 15, '#468a8c', '#c9a642');
+      // Humorous renovation scaffolding ("În renovare din 1918") on right wing!
+      for (const u of [0.35, 0.78, 1.18]) {
+        d.line3D(u, 0.78, 0.3, u, 0.78, 2.05, '#8c5d2c', 1.8);
+      }
+      for (const z of [0.85, 1.45, 1.92]) {
+        d.line3D(0.32, 0.78, z, 1.22, 0.78, z, '#b37e42', 1.6);
+      }
+      return undefined;
+    }
+
+    case 3: {
+      // Canalul Dunăre–Marea Neagră: navigable concrete-banked canal + red cargo barge + overhead steel truss bridge
+      d.groundPad(1.44, 'rgba(148, 144, 118, 0.62)', 'rgba(98, 94, 76, 0.45)');
+      // Concrete canal walls flanking deep blue maritime channel
+      d.box(-1.38, -1.32, 1.38, -0.62, 0, 0.62, 0xbabcb8);
+      d.box(-1.38, 0.62, 1.38, 1.32, 0, 0.62, 0xbabcb8);
+      d.poly(
+        [d.pt(-1.38, -0.62, 0), d.pt(1.38, -0.62, 0), d.pt(1.38, 0.62, 0), d.pt(-1.38, 0.62, 0)],
+        '#1b6c94',
+        '#14506e',
+      );
+      // Cargo barge steaming along the canal
+      d.box(-1.12, -0.28, -0.22, 0.28, 0.02, 0.34, 0xb53c2c);
+      d.box(-1.05, -0.2, -0.78, 0.2, 0.34, 0.68, 0xf2eee4);
+      // Overhead arched steel truss road bridge crossing v-axis
+      d.box(-0.22, -1.26, 0.22, 1.26, 1.05, 1.24, 0x5c6670);
+      d.line3D(-0.18, -0.68, 1.24, -0.18, 0, 2.35, '#8a98a4', 2.2);
+      d.line3D(-0.18, 0, 2.35, -0.18, 0.68, 1.24, '#8a98a4', 2.2);
+      d.line3D(0.18, -0.68, 1.24, 0.18, 0, 2.35, '#8a98a4', 2.2);
+      d.line3D(0.18, 0, 2.35, 0.18, 0.68, 1.24, '#8a98a4', 2.2);
+      d.line3D(-0.18, 0, 2.35, 0.18, 0, 2.35, '#8a98a4', 2);
+      return d.banner(0.85, 0.95, 0.62, 0.85, faction.color);
+    }
+
+    case 4: {
+      // Scena de la Vama Veche: golden sand + sea surf, wooden concert stage + lighting truss + umbrellas
+      d.groundPad(1.44, 'rgba(222, 198, 134, 0.78)', 'rgba(166, 144, 92, 0.5)');
+      // Sea surf & golden beach front edge
+      d.poly([d.pt(-1.38, 0.88, 0), d.pt(1.38, 0.88, 0), d.pt(1.38, 1.38, 0), d.pt(-1.38, 1.38, 0)], '#2296aa');
+      d.shadow(-0.98, -0.98, 0.98, 0.22, 0.22);
+      // Wooden festival stage deck & twin black speaker stacks
+      d.box(-0.95, -0.95, 0.95, 0.18, 0, 0.42, 0x7a4e26);
+      d.box(-0.9, -0.82, -0.62, -0.45, 0.42, 1.22, 0x222228);
+      d.box(0.62, -0.82, 0.9, -0.45, 0.42, 1.22, 0x222228);
+      // Black steel lighting truss gantry + colorful concert spotlights
+      d.line3D(-0.88, 0.12, 0.42, -0.88, 0.12, 2.45, '#2b2c32', 2.4);
+      d.line3D(0.88, 0.12, 0.42, 0.88, 0.12, 2.45, '#2b2c32', 2.4);
+      d.line3D(-0.92, 0.12, 2.45, 0.92, 0.12, 2.45, '#3b3d46', 2.6);
+      d.frontLeftRect(-0.82, 0.82, 0.125, 2.25, 2.38, trimCss);
+      for (const [su, col] of [
+        [-0.5, 'rgba(255, 84, 184, 0.42)'],
+        [0, 'rgba(255, 224, 92, 0.44)'],
+        [0.5, 'rgba(84, 226, 255, 0.42)'],
+      ] as const) {
+        const [sx, sy] = d.pt(su, 0.12, 2.42);
+        const [bx, by] = d.pt(su, 0.12, 0.42);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(bx - 12, by);
+        ctx.lineTo(bx + 12, by);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Beach umbrellas & tiny sunset bonfire on the sand
+      d.pyramidRoof(-0.82, 0.35, -0.38, 0.78, 0.55, 0.92, 0xd84638);
+      d.pyramidRoof(0.38, 0.35, 0.82, 0.78, 0.55, 0.92, 0x2a88c8);
+      d.box(-0.08, 0.46, 0.08, 0.62, 0, 0.24, 0xff8c24);
+      return undefined;
+    }
+  }
+}
+
+/** Procedural 3×3 isometric landmark silhouettes for all 25 (faction, monument_0..4) Monuments. */
+export function drawMonumentSprite(
+  d: IsoDrawer,
+  kind: MonumentKind,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const era = monumentEraIndex(kind) ?? 0;
+  switch (faction.id) {
+    case 'moldova':
+      return drawMoldovaMonument(d, era, faction);
+    case 'ardeal':
+      return drawArdealMonument(d, era, faction);
+    case 'tara':
+      return drawTaraMonument(d, era, faction);
+    case 'oltenia':
+      return drawOlteniaMonument(d, era, faction);
+    case 'dobrogea':
+      return drawDobrogeaMonument(d, era, faction);
+    default: {
+      // Neutral/Ottoman fallback pavilion monument
+      const trimCss = hexToCss(faction.color);
+      d.groundPad(1.38, 'rgba(136, 126, 98, 0.55)', 'rgba(92, 82, 60, 0.42)');
+      d.shadow(-1.1, -1.1, 1.1, 1.1, 0.24);
+      d.box(-1.05, -0.95, 1.05, 0.95, 0, 0.26, 0x9c927d);
+      d.box(-0.88, -0.78, 0.88, 0.78, 0.26, 1.42 + era * 0.14, 0xefe6d2);
+      d.frontLeftRect(-0.72, 0.72, 0.785, 1.18, 1.32, trimCss);
+      d.dome(0, 0, 1.42 + era * 0.14, 18, 16, '#27999c', '#d4ad3c');
+      return d.banner(0, 0, 2.25 + era * 0.14, 0.75, faction.color);
     }
   }
 }
@@ -657,6 +1483,15 @@ export function buildProceduralBuildingSprite(kind: BuildingKind, faction: Facti
 
     case 'biserica': {
       drawBisericaSprite(d, faction, look);
+      break;
+    }
+
+    case 'monument_0':
+    case 'monument_1':
+    case 'monument_2':
+    case 'monument_3':
+    case 'monument_4': {
+      bannerAnchor = drawMonumentSprite(d, kind, faction);
       break;
     }
   }

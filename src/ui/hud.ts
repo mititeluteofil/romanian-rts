@@ -29,6 +29,7 @@ export interface HudCallbacks {
   readonly onAction: (id: string) => void;
   readonly onRadialCategory: (cat: BuildingCategory) => void;
   readonly onRadialBuild: (kind: BuildingKind) => void;
+  readonly onRadialJumpBuilding?: (buildingId: number) => void;
   readonly onRadialBack: () => void;
   readonly onRadialClose: () => void;
   readonly onHaraci: (pay: boolean) => void;
@@ -91,6 +92,7 @@ export class Hud {
     this.radial = new RadialBuildMenu(byId('radial-menu'), {
       onSelectCategory: (cat) => callbacks.onRadialCategory(cat),
       onSelectBuilding: (kind) => callbacks.onRadialBuild(kind),
+      onSelectBuiltBuilding: (buildingId) => callbacks.onRadialJumpBuilding?.(buildingId),
       onBack: () => callbacks.onRadialBack(),
       onClose: () => callbacks.onRadialClose(),
     });

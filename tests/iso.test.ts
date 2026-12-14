@@ -1,15 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clipForLine, SoundEngine } from '../src/audio/sound';
-import { FACTIONS } from '../src/data/factions';
+import { FACTIONS, PLAYABLE_FACTION_IDS } from '../src/data/factions';
+import { MONUMENTS, type MonumentKind } from '../src/data/monuments';
 import {
   computeElevationField,
   isoToTile,
   LEGACY_SAVE_TILE_PX,
   tileToIso,
 } from '../src/render/elevation';
-import { buildingLookForEra, getBuildingThumbnailUrl, thumbnailCacheKey, type SpriteAsset } from '../src/render/isoSprites';
+import { totalBuildTicks } from '../src/render/IsoRenderer';
+import {
+  buildingLookForEra,
+  buildProceduralBuildingSprite,
+  drawMonumentSprite,
+  getBuildingThumbnailUrl,
+  thumbnailCacheKey,
+  type SpriteAsset,
+} from '../src/render/isoSprites';
 import { SpriteRegistry } from '../src/render/spriteRegistry';
 import { generateRomania, Terrain } from '../src/sim/map';
+import { World } from '../src/sim/world';
 
 describe('isometric elevation & projection', () => {
   const map = generateRomania(1600, 1);
@@ -306,5 +316,131 @@ describe('priest audio routing & zero-404 guard', () => {
     } finally {
       stubs.cleanup();
     }
+  });
+});
+
+function installCanvasDocumentStub(): {
+  opsByCanvas: WeakMap<object, string[]>;
+  cleanup: () => void;
+} {
+  const opsByCanvas = new WeakMap<object, string[]>();
+  const origDocument = (globalThis as { document?: unknown }).document;
+  const fakeDocument = {
+    createElement: (tag: string) => {
+      if (tag !== 'canvas') throw new Error(`Unexpected element: ${tag}`);
+      const ops: string[] = [];
+      const canvas = {
+        width: 0,
+        height: 0,
+        toDataURL: (type = 'image/png') => `data:${type};base64,${ops.length}`,
+        getContext: () => ({
+          fillStyle: '#000',
+          strokeStyle: '#000',
+          lineWidth: 1,
+          imageSmoothingEnabled: true,
+          beginPath: () => ops.push('bp'),
+          closePath: () => ops.push('cp'),
+          moveTo: (x: number, y: number) => ops.push(`m:${x.toFixed(1)},${y.toFixed(1)}`),
+          lineTo: (x: number, y: number) => ops.push(`l:${x.toFixed(1)},${y.toFixed(1)}`),
+          fill: function (this: { fillStyle: string }) {
+            ops.push(`f:${this.fillStyle}`);
+          },
+          stroke: function (this: { strokeStyle: string }) {
+            ops.push(`s:${this.strokeStyle}`);
+          },
+          fillRect: function (this: { fillStyle: string }, x: number, y: number, w: number, h: number) {
+            ops.push(`fr:${this.fillStyle}:${x.toFixed(1)},${y.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)}`);
+          },
+          strokeRect: function (this: { strokeStyle: string }, x: number, y: number, w: number, h: number) {
+            ops.push(`sr:${this.strokeStyle}:${x.toFixed(1)},${y.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)}`);
+          },
+          arc: (x: number, y: number, r: number) => ops.push(`a:${x.toFixed(1)},${y.toFixed(1)},${r.toFixed(1)}`),
+          ellipse: (x: number, y: number, rx: number, ry: number) =>
+            ops.push(`e:${x.toFixed(1)},${y.toFixed(1)},${rx.toFixed(1)},${ry.toFixed(1)}`),
+          drawImage: (img: object, dx: number, dy: number, dw?: number, dh?: number) => {
+            const childOps = opsByCanvas.get(img)?.length ?? 0;
+            ops.push(`di:${childOps}:${dx},${dy},${dw ?? ''},${dh ?? ''}`);
+          },
+        }),
+      };
+      opsByCanvas.set(canvas, ops);
+      return canvas;
+    },
+  };
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+  return {
+    opsByCanvas,
+    cleanup: () => {
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
+      }
+    },
+  };
+}
+
+describe('25 procedural Era Monument silhouettes & build ticks', () => {
+  const monumentKinds: readonly MonumentKind[] = [
+    'monument_0',
+    'monument_1',
+    'monument_2',
+    'monument_3',
+    'monument_4',
+  ];
+
+  it('produces 25 distinct thumbnailCacheKeys across all (faction, monument_k) landmarks', () => {
+    const keys = new Set<string>();
+    for (const factionId of PLAYABLE_FACTION_IDS) {
+      for (let era = 0; era < monumentKinds.length; era++) {
+        const kind = monumentKinds[era]!;
+        expect(buildingLookForEra(kind, 0)).toBe(buildingLookForEra(kind, 4));
+        keys.add(thumbnailCacheKey(kind, factionId, era));
+      }
+    }
+    expect(keys.size).toBe(25);
+  });
+
+  it('draws 25 unique 3x3 isometric silhouettes via drawMonumentSprite and buildProceduralBuildingSprite', () => {
+    expect(typeof drawMonumentSprite).toBe('function');
+    const stub = installCanvasDocumentStub();
+    try {
+      const fingerprints = new Set<string>();
+      for (const factionId of PLAYABLE_FACTION_IDS) {
+        const faction = FACTIONS[factionId];
+        for (let era = 0; era < monumentKinds.length; era++) {
+          const kind = monumentKinds[era]!;
+          const sprite = buildProceduralBuildingSprite(kind, faction, 0);
+          expect(sprite.width).toBe(176);
+          expect(sprite.height).toBe(174);
+          const ops = stub.opsByCanvas.get(sprite.image as object) ?? [];
+          expect(ops.length).toBeGreaterThan(10);
+          fingerprints.add(ops.join('|'));
+
+          const thumbUrl = getBuildingThumbnailUrl(kind, faction, era);
+          expect(thumbUrl).toContain('data:image/png');
+        }
+      }
+      expect(fingerprints.size).toBe(25);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('mirrors MONUMENTS buildTimePercent and World.placeBuilding across all 25 landmarks', () => {
+    const world = new World({ seed: 1, peaceful: true, includeOltenia: true });
+    for (const factionId of PLAYABLE_FACTION_IDS) {
+      for (const kind of monumentKinds) {
+        const b = world.placeBuilding(kind, factionId, 20, 20, false);
+        expect(totalBuildTicks(b)).toBe(b.buildLeft);
+      }
+    }
+    // Ardeal: faction 130%, Castelul Corvinilor 125% => floor(floor(150*130/100)*125/100) = 243
+    expect(totalBuildTicks(world.placeBuilding('monument_0', 'ardeal', 20, 20, false))).toBe(243);
+    // Tara: faction 100%, Casa Poporului 140% => floor(250*140/100) = 350
+    expect(totalBuildTicks(world.placeBuilding('monument_3', 'tara', 20, 20, false))).toBe(350);
+    // Moldova: faction 100%, Cetatea Neamtului (default 100%) => 150
+    expect(totalBuildTicks(world.placeBuilding('monument_0', 'moldova', 20, 20, false))).toBe(150);
+    expect(MONUMENTS.tara[3].buildTimePercent).toBe(140);
   });
 });
