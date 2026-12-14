@@ -185,6 +185,14 @@ body {
   display: none;
 }
 
+#btn-rot-left,
+#btn-rot-right {
+  min-width: 30px;
+  padding: 4px 8px;
+  font-size: 14px;
+  line-height: 1;
+}
+
 /* --- Info sub-card & Haraci alert -------------------------------------------- */
 
 #info {

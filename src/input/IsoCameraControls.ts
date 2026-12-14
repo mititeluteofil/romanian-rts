@@ -3,7 +3,11 @@ import {
   ISO_HALF_W,
   isoToTile,
   LEGACY_SAVE_TILE_PX,
+  rotatedBounds,
+  rotatePoint,
   tileToIso,
+  unrotatePoint,
+  type CameraRotation,
   type ElevationField,
 } from '../render/elevation';
 
@@ -56,6 +60,7 @@ export class IsoCameraControls {
   private camIsoX = 0;
   private camIsoY = 0;
   private _zoom = 1;
+  private _rotation: CameraRotation = 0;
 
   private startX = 0;
   private startY = 0;
@@ -87,6 +92,10 @@ export class IsoCameraControls {
 
   get zoom(): number {
     return this._zoom;
+  }
+
+  get rotation(): CameraRotation {
+    return this._rotation;
   }
 
   get isoX(): number {
@@ -123,6 +132,21 @@ export class IsoCameraControls {
     this.callbacks.onBoxModeChange?.(active);
   }
 
+  setRotation(rot: CameraRotation): void {
+    const next = (((rot % 4) + 4) % 4) as CameraRotation;
+    if (next === this._rotation) return;
+    const prevCenter = this.centerTile;
+    this._rotation = next;
+    this.camTx = prevCenter.tx;
+    this.camTy = prevCenter.ty;
+    this.syncIso();
+  }
+
+  rotateBy(delta: -1 | 1): void {
+    this.markTouched();
+    this.setRotation((((this._rotation + delta) % 4 + 4) % 4) as CameraRotation);
+  }
+
   centerOnTile(tx: number, ty: number, zoom?: number): void {
     this.camTx = tx;
     this.camTy = ty;
@@ -135,21 +159,26 @@ export class IsoCameraControls {
     this.centerOnTile(tx, ty);
   }
 
-  /** Convert current camera into SaveGame v1 compatible `{ x, y, zoom }` values. */
-  toSaveCamera(): { x: number; y: number; zoom: number } {
+  /** Convert current camera into SaveGame v1 compatible `{ x, y, zoom, rotation }` values. */
+  toSaveCamera(): { x: number; y: number; zoom: number; rotation: CameraRotation } {
     return {
       x: this.camTx * LEGACY_SAVE_TILE_PX,
       y: this.camTy * LEGACY_SAVE_TILE_PX,
       zoom: Math.round((this._zoom / 0.45) * 100) / 100,
+      rotation: this._rotation,
     };
   }
 
-  /** Restore from SaveGame v1 `{ x, y, zoom }` values (compatible with legacy 2D saves). */
-  fromSaveCamera(saved: { x: number; y: number; zoom: number }): void {
+  /** Restore from SaveGame v1 `{ x, y, zoom, rotation? }` values (compatible with legacy 2D saves). */
+  fromSaveCamera(saved: { x: number; y: number; zoom: number; rotation?: CameraRotation }): void {
     this.markTouched();
     const tx = saved.x / LEGACY_SAVE_TILE_PX;
     const ty = saved.y / LEGACY_SAVE_TILE_PX;
     const zoom = Number.isFinite(saved.zoom) && saved.zoom > 0 ? saved.zoom * 0.45 : 1.05;
+    this._rotation =
+      saved.rotation === 0 || saved.rotation === 1 || saved.rotation === 2 || saved.rotation === 3
+        ? saved.rotation
+        : 0;
     this.centerOnTile(tx, ty, zoom);
   }
 
@@ -169,13 +198,13 @@ export class IsoCameraControls {
 
   tileToScreen(tx: number, ty: number, heightOffset = 0): { x: number; y: number } {
     const h = this.elev.sample(tx, ty) + heightOffset;
-    const iso = tileToIso(tx, ty, this.elev, h);
+    const iso = tileToIso(tx, ty, this.elev, h, this._rotation);
     return this.isoToScreen(iso.x, iso.y);
   }
 
   screenToTile(sx: number, sy: number): TilePoint {
     const iso = this.screenToIso(sx, sy);
-    return isoToTile(iso.x, iso.y, this.elev);
+    return isoToTile(iso.x, iso.y, this.elev, this._rotation);
   }
 
   /** Exact 4 projected viewport corners in tile space (forms a rotated diamond on the minimap). */
@@ -231,8 +260,17 @@ export class IsoCameraControls {
   panByScreenDelta(dx: number, dy: number): void {
     const dix = -dx / this._zoom;
     const diy = -dy / this._zoom;
-    this.camTx += (dix / ISO_HALF_W + diy / ISO_HALF_H) * 0.5;
-    this.camTy += (diy / ISO_HALF_H - dix / ISO_HALF_W) * 0.5;
+    const drx = (dix / ISO_HALF_W + diy / ISO_HALF_H) * 0.5;
+    const dry = (diy / ISO_HALF_H - dix / ISO_HALF_W) * 0.5;
+    if (this._rotation === 0) {
+      this.camTx += drx;
+      this.camTy += dry;
+    } else {
+      const r = rotatePoint(this.camTx, this.camTy, this.mapWidth, this.mapHeight, this._rotation);
+      const u = unrotatePoint(r.rx + drx, r.ry + dry, this.mapWidth, this.mapHeight, this._rotation);
+      this.camTx = u.tx;
+      this.camTy = u.ty;
+    }
     this.syncIso();
   }
 
@@ -263,10 +301,15 @@ export class IsoCameraControls {
   }
 
   private syncIso(): void {
-    this.camTx = Math.max(1, Math.min(this.mapWidth - 1, this.camTx));
-    this.camTy = Math.max(1, Math.min(this.mapHeight - 1, this.camTy));
+    const bounds = rotatedBounds(this.mapWidth, this.mapHeight, this._rotation);
+    const r = rotatePoint(this.camTx, this.camTy, this.mapWidth, this.mapHeight, this._rotation);
+    const clampedRx = Math.max(1, Math.min(bounds.width - 1, r.rx));
+    const clampedRy = Math.max(1, Math.min(bounds.height - 1, r.ry));
+    const u = unrotatePoint(clampedRx, clampedRy, this.mapWidth, this.mapHeight, this._rotation);
+    this.camTx = u.tx;
+    this.camTy = u.ty;
     this._zoom = Math.max(this.minZoom, Math.min(MAX_ZOOM, this._zoom));
-    const iso = tileToIso(this.camTx, this.camTy, this.elev);
+    const iso = tileToIso(this.camTx, this.camTy, this.elev, undefined, this._rotation);
     this.camIsoX = iso.x;
     this.camIsoY = iso.y;
   }

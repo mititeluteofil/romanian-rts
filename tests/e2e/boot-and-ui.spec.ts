@@ -9,6 +9,9 @@ interface UnireaTestState {
   stock: { lemn: number; prune: number };
   paused: boolean;
   speed: number;
+  rotation?: number;
+  mapWidth?: number;
+  mapHeight?: number;
   online: boolean;
   seed: number;
   desynced: boolean;
@@ -994,6 +997,297 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     // Start training a peasant so court is busy and bribe button renders with Palatul Mogoșoaia -25% discount (15 prune).
     await page.locator('#actions button[data-action="train:taran"]').click();
     await expect(page.locator('#actions button[data-action="bribe"] small')).toHaveText('15 prune');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('rotates 4-way 90 degrees via Q/E and HUD buttons, locks center tile, picks units accurately, and saves rotation', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=ardeal&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Ardeal');
+
+    const rotLeftBtn = page.locator('#btn-rot-left');
+    const rotRightBtn = page.locator('#btn-rot-right');
+    await expect(rotLeftBtn).toBeVisible();
+    await expect(rotRightBtn).toBeVisible();
+    await expect(rotLeftBtn).toHaveText('⟲');
+    await expect(rotRightBtn).toHaveText('⟳');
+
+    const initialCam = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { renderer: { controls: { rotation: number; centerTile: { tx: number; ty: number } } } };
+      }).__unirea;
+      return { rotation: api.renderer.controls.rotation, center: api.renderer.controls.centerTile };
+    });
+    expect(initialCam.rotation).toBe(0);
+
+    // HUD buttons cycle rotation and keep center tile locked
+    await rotRightBtn.click();
+    const afterRight = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          renderer: {
+            controls: {
+              rotation: number;
+              centerTile: { tx: number; ty: number };
+              screenToTile: (sx: number, sy: number) => { tx: number; ty: number };
+            };
+          };
+        };
+      }).__unirea;
+      return {
+        rotation: api.renderer.controls.rotation,
+        center: api.renderer.controls.centerTile,
+        pickedCenter: api.renderer.controls.screenToTile(640, 360),
+      };
+    });
+    expect(afterRight.rotation).toBe(1);
+    expect(Math.hypot(afterRight.center.tx - initialCam.center.tx, afterRight.center.ty - initialCam.center.ty)).toBeLessThan(0.01);
+    expect(Math.hypot(afterRight.pickedCenter.tx - initialCam.center.tx, afterRight.pickedCenter.ty - initialCam.center.ty)).toBeLessThan(0.5);
+
+    await rotLeftBtn.click();
+    expect((await getState(page))?.rotation).toBe(0);
+
+    // Q / E keyboard shortcuts (and Ctrl+E modifier ignored)
+    await page.keyboard.press('KeyQ');
+    expect((await getState(page))?.rotation).toBe(3);
+
+    await page.keyboard.press('KeyE');
+    expect((await getState(page))?.rotation).toBe(0);
+
+    await page.keyboard.press('KeyE');
+    await page.keyboard.press('KeyE');
+    expect((await getState(page))?.rotation).toBe(2);
+
+    await page.keyboard.press('Control+KeyE');
+    expect((await getState(page))?.rotation).toBe(2);
+
+    // Screen picking while rotated 180° accurately selects a friendly peasant
+    const targetUnit = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { units: Array<{ id: number; faction: string; kind: string; x: number; y: number }> };
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void; zoom: number };
+            tileToScreen: (tx: number, ty: number, z?: number) => { x: number; y: number };
+          };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const peasant = api.world.units.find((u) => u.faction === 'ardeal' && u.kind === 'taran')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = null;
+      api.renderer.controls.centerOnTile(peasant.x / 256, peasant.y / 256, 1.2);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const pt = api.renderer.tileToScreen(peasant.x / 256, peasant.y / 256, 0);
+      return { id: peasant.id, x: pt.x, y: pt.y - 10 * api.renderer.controls.zoom };
+    });
+
+    await page.mouse.click(targetUnit.x, targetUnit.y);
+    await expect
+      .poll(async () =>
+        page.evaluate((uid) => {
+          const api = (window as unknown as {
+            __unirea: { session: { selectedUnits: Set<number> } };
+          }).__unirea;
+          return api.session.selectedUnits.has(uid);
+        }, targetUnit.id),
+      )
+      .toBe(true);
+
+    // Saving and resuming preserves camera rotation
+    await page.locator('#btn-save').click();
+    await page.locator('#btn-menu').click();
+    await expect(page.locator('#btn-continue-save')).toBeVisible();
+    await page.locator('#btn-continue-save').click();
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect.poll(async () => (await getState(page))?.rotation).toBe(2);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('places and completes a bridge (pod) span across river/ford via radial menu', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=moldova&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { stock: Record<string, { lemn: number }> } };
+      }).__unirea;
+      api.world.stock.moldova!.lemn = 300;
+    });
+
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await radialMenu.locator('[data-radial-cat="aparare"]').click();
+    const podBtn = radialMenu.locator('[data-radial-build="pod"][data-locked="false"]');
+    await expect(podBtn).toBeVisible();
+    await podBtn.click();
+    await expect(radialMenu).toHaveClass(/hidden/);
+
+    const span = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { width: number; height: number };
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            canPlace: (
+              kind: string,
+              tx: number,
+              ty: number,
+              faction?: string,
+              extra?: ReadonlyArray<{ tx: number; ty: number }>,
+            ) => boolean;
+          };
+          renderer: {
+            controls: { centerOnTile: (tx: number, ty: number, z?: number) => void };
+            tileToScreen: (tx: number, ty: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      const court = api.world.courtOf('moldova')!;
+      let first: { tx: number; ty: number } | null = null;
+      let second: { tx: number; ty: number } | null = null;
+      outer: for (let r = 2; r <= 48; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const tx = court.tx + dx;
+            const ty = court.ty + dy;
+            if (!api.world.canPlace('pod', tx, ty, 'moldova')) continue;
+            for (const [ox, oy] of [
+              [1, 0],
+              [0, 1],
+              [-1, 0],
+              [0, -1],
+            ] as const) {
+              if (api.world.canPlace('pod', tx + ox, ty + oy, 'moldova', [{ tx, ty }])) {
+                first = { tx, ty };
+                second = { tx: tx + ox, ty: ty + oy };
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      if (!first || !second) throw new Error('No 2-tile bridge span found near Moldova');
+      api.renderer.controls.centerOnTile(first.tx + 0.5, first.ty + 0.5, 1.25);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return {
+        first,
+        second,
+        p1: api.renderer.tileToScreen(first.tx + 0.5, first.ty + 0.5, 0),
+        p2: api.renderer.tileToScreen(second.tx + 0.5, second.ty + 0.5, 0),
+      };
+    });
+
+    await page.mouse.click(span.p1.x, span.p1.y);
+    const lineBtn = page.locator('#actions button[data-action="place:line"]');
+    await expect(lineBtn).toBeEnabled();
+    await lineBtn.click();
+
+    await page.mouse.click(span.p2.x, span.p2.y);
+    const okBtn = page.locator('#actions button[data-action="place:ok"]');
+    await expect(okBtn).toContainText('Construiește șirul (2)');
+    await okBtn.click();
+
+    await expect
+      .poll(async () =>
+        page.evaluate(({ first, second }) => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: {
+                buildings: Array<{ kind: string; tx: number; ty: number; buildLeft: number; done: boolean }>;
+              };
+            };
+          }).__unirea;
+          const b1 = api.world.buildings.find((b) => b.kind === 'pod' && b.tx === first.tx && b.ty === first.ty);
+          const b2 = api.world.buildings.find((b) => b.kind === 'pod' && b.tx === second.tx && b.ty === second.ty);
+          if (b1 && !b1.done && b1.buildLeft > 1) b1.buildLeft = 1;
+          if (b2 && !b2.done && b2.buildLeft > 1) b2.buildLeft = 1;
+          return Boolean(b1?.done && b2?.done);
+        }, span),
+      )
+      .toBe(true);
+
+    const bridgeSet = await page.evaluate(({ first, second }) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { map: { bridge: Uint8Array; index: (x: number, y: number) => number } };
+        };
+      }).__unirea;
+      return (
+        api.world.map.bridge[api.world.map.index(first.tx, first.ty)] === 1 &&
+        api.world.map.bridge[api.world.map.index(second.tx, second.ty)] === 1
+      );
+    }, span);
+    expect(bridgeSet).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test('boots 432x312 large map via #menu-map-large without console or page errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?perf=1');
+    await expect(page.locator('#menu')).toBeVisible();
+
+    const largeCheckbox = page.locator('#menu-map-large');
+    await largeCheckbox.check();
+    await expect(largeCheckbox).toBeChecked();
+
+    await page.locator('#menu-factions button', { hasText: 'Moldova' }).click();
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#game canvas').first()).toBeVisible();
+
+    await expect
+      .poll(async () => (await getState(page))?.tick ?? 0, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(4);
+
+    const state = await getState(page);
+    expect(state).not.toBeNull();
+    expect(state!.mapWidth).toBe(432);
+    expect(state!.mapHeight).toBe(312);
+
+    // Rotate once on large 432x312 map too to ensure chunk rebuild & minimap downsample work seamlessly
+    await page.keyboard.press('KeyE');
+    expect((await getState(page))?.rotation).toBe(1);
+    await page.waitForTimeout(150);
 
     expect(errors).toEqual([]);
   });

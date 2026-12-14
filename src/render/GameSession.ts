@@ -267,6 +267,10 @@ export class GameSession {
         this.sfx.unlock();
         this.answerHaraci(pay);
       },
+      onRotate: (delta) => {
+        this.sfx.unlock();
+        this.rotateCamera(delta);
+      },
       onBoxSelect: () => {
         this.sfx.unlock();
         this.toggleBoxSelect();
@@ -373,6 +377,10 @@ export class GameSession {
           e.preventDefault();
           this.sfx.unlock();
           this.toggleBoxSelect();
+        } else if ((e.code === 'KeyQ' || e.code === 'KeyE') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+          e.preventDefault();
+          this.sfx.unlock();
+          this.rotateCamera(e.code === 'KeyQ' ? -1 : 1);
         } else if (e.code === 'KeyC') {
           if (
             !e.ctrlKey &&
@@ -471,6 +479,9 @@ export class GameSession {
           stock: { ...this.world.stock[this.player] },
           paused: this.paused,
           speed: SPEEDS[this.speedIndex] ?? 1,
+          rotation: this.renderer.controls.rotation,
+          mapWidth: this.world.map.width,
+          mapHeight: this.world.map.height,
           online: Boolean(this.online),
           seed: this.online?.seed ?? this.initialSave?.world.seed ?? 1600,
           desynced: Boolean((this.commandSink as { desynced?: boolean } | undefined)?.desynced),
@@ -665,7 +676,7 @@ export class GameSession {
 
     this.refreshHud(now);
     if (this.frame++ % 4 === 0) {
-      this.minimap.render({ quad: this.renderer.viewQuadTiles() });
+      this.minimap.render({ quad: this.renderer.viewQuadTiles() }, this.renderer.controls.rotation);
     }
 
     this.rafId = requestAnimationFrame(this.loop);
@@ -1239,6 +1250,11 @@ export class GameSession {
         this.hud.hideToast();
       }
     }
+  }
+
+  private rotateCamera(delta: -1 | 1): void {
+    this.renderer.controls.rotateBy(delta);
+    this.sfx.play('select');
   }
 
   private toggleBoxSelect(): void {

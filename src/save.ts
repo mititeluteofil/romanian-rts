@@ -1,6 +1,7 @@
 import { DIFFICULTY_LABELS, type AiSnapshot, type Difficulty } from './ai/skirmish';
 import { ERAS } from './data/eras';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
+import type { CameraRotation } from './render/elevation';
 import { TICK_RATE, type WorldSnapshot } from './sim/world';
 
 export const SAVE_KEY = 'unirea.save.v1';
@@ -17,7 +18,12 @@ export interface SaveGame {
   readonly goalReached: boolean;
   readonly lost: boolean;
   readonly taxed: boolean;
-  readonly camera: { readonly x: number; readonly y: number; readonly zoom: number };
+  readonly camera: {
+    readonly x: number;
+    readonly y: number;
+    readonly zoom: number;
+    readonly rotation?: CameraRotation;
+  };
   readonly world: WorldSnapshot;
   readonly ais: readonly AiSnapshot[];
 }

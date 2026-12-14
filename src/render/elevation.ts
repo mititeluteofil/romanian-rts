@@ -184,17 +184,117 @@ export function computeElevationField(map: GameMap): ElevationField {
   return { width, height, tileHeight, cornerHeight: smoothed, sample };
 }
 
+/** 4-way 90-degree isometric camera orientation (`0 = N up`, `1 = E up`, `2 = S up`, `3 = W up`). */
+export type CameraRotation = 0 | 1 | 2 | 3;
+
+/** Rotated grid dimensions `{ width, height }` for a given camera rotation. */
+export function rotatedBounds(
+  width: number,
+  height: number,
+  rot: CameraRotation,
+): { width: number; height: number } {
+  return rot === 1 || rot === 3 ? { width: height, height: width } : { width, height };
+}
+
+/** Transforms discrete integer tile indices `(tx, ty)` (`0..width-1`, `0..height-1`) into rotated grid indices. */
+export function rotateTile(
+  tx: number,
+  ty: number,
+  width: number,
+  height: number,
+  rot: CameraRotation,
+): { rx: number; ry: number } {
+  switch (rot) {
+    case 0:
+      return { rx: tx, ry: ty };
+    case 1:
+      return { rx: ty, ry: width - 1 - tx };
+    case 2:
+      return { rx: width - 1 - tx, ry: height - 1 - ty };
+    case 3:
+      return { rx: height - 1 - ty, ry: tx };
+  }
+}
+
+/** Inverse of `rotateTile`: transforms rotated integer tile indices `(rx, ry)` back to unrotated `(tx, ty)`. */
+export function unrotateTile(
+  rx: number,
+  ry: number,
+  width: number,
+  height: number,
+  rot: CameraRotation,
+): { tx: number; ty: number } {
+  switch (rot) {
+    case 0:
+      return { tx: rx, ty: ry };
+    case 1:
+      return { tx: width - 1 - ry, ty: rx };
+    case 2:
+      return { tx: width - 1 - rx, ty: height - 1 - ry };
+    case 3:
+      return { tx: ry, ty: height - 1 - rx };
+  }
+}
+
+/** Continuous coordinate transform `[0..width] × [0..height]` into rotated isometric grid space. */
+export function rotatePoint(
+  tx: number,
+  ty: number,
+  width: number,
+  height: number,
+  rot: CameraRotation,
+): { rx: number; ry: number } {
+  switch (rot) {
+    case 0:
+      return { rx: tx, ry: ty };
+    case 1:
+      return { rx: ty, ry: width - tx };
+    case 2:
+      return { rx: width - tx, ry: height - ty };
+    case 3:
+      return { rx: height - ty, ry: tx };
+  }
+}
+
+/** Inverse of `rotatePoint`: transforms continuous rotated grid coordinates back into `[0..width] × [0..height]`. */
+export function unrotatePoint(
+  rx: number,
+  ry: number,
+  width: number,
+  height: number,
+  rot: CameraRotation,
+): { tx: number; ty: number } {
+  switch (rot) {
+    case 0:
+      return { tx: rx, ty: ry };
+    case 1:
+      return { tx: width - ry, ty: rx };
+    case 2:
+      return { tx: width - rx, ty: height - ry };
+    case 3:
+      return { tx: ry, ty: height - rx };
+  }
+}
+
 /** Forward 2:1 isometric projection from tile space (tx, ty) + elevation to isometric pixels. */
 export function tileToIso(
   tx: number,
   ty: number,
   elev: ElevationField,
   elevOverride?: number,
+  rot: CameraRotation = 0,
 ): { x: number; y: number } {
   const h = elevOverride ?? elev.sample(tx, ty);
+  if (rot === 0) {
+    return {
+      x: (tx - ty) * ISO_HALF_W,
+      y: (tx + ty) * ISO_HALF_H - h * ISO_ELEV_PX,
+    };
+  }
+  const { rx, ry } = rotatePoint(tx, ty, elev.width, elev.height, rot);
   return {
-    x: (tx - ty) * ISO_HALF_W,
-    y: (tx + ty) * ISO_HALF_H - h * ISO_ELEV_PX,
+    x: (rx - ry) * ISO_HALF_W,
+    y: (rx + ry) * ISO_HALF_H - h * ISO_ELEV_PX,
   };
 }
 
@@ -202,14 +302,27 @@ export function tileToIso(
  * Inverse 2:1 isometric projection with iterative elevation refinement so taps
  * on sloped hills and Carpathian ridges resolve accurately to tile coordinates.
  */
-export function isoToTile(wx: number, wy: number, elev: ElevationField): { tx: number; ty: number } {
+export function isoToTile(
+  wx: number,
+  wy: number,
+  elev: ElevationField,
+  rot: CameraRotation = 0,
+): { tx: number; ty: number } {
   let h = 0;
   let tx = 0;
   let ty = 0;
   for (let i = 0; i < 6; i++) {
     const adjY = wy + h * ISO_ELEV_PX;
-    tx = (wx / ISO_HALF_W + adjY / ISO_HALF_H) * 0.5;
-    ty = (adjY / ISO_HALF_H - wx / ISO_HALF_W) * 0.5;
+    const rx = (wx / ISO_HALF_W + adjY / ISO_HALF_H) * 0.5;
+    const ry = (adjY / ISO_HALF_H - wx / ISO_HALF_W) * 0.5;
+    if (rot === 0) {
+      tx = rx;
+      ty = ry;
+    } else {
+      const unrot = unrotatePoint(rx, ry, elev.width, elev.height, rot);
+      tx = unrot.tx;
+      ty = unrot.ty;
+    }
     const nextH = elev.sample(tx, ty);
     // Damped update avoids oscillation on very steep mountain cliffs
     h = h * 0.35 + nextH * 0.65;

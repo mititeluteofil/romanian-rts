@@ -7,7 +7,11 @@ import {
   computeElevationField,
   isoToTile,
   LEGACY_SAVE_TILE_PX,
+  rotatedBounds,
+  rotateTile,
   tileToIso,
+  unrotateTile,
+  type CameraRotation,
 } from '../src/render/elevation';
 import { IsoRenderer, totalBuildTicks } from '../src/render/IsoRenderer';
 import {
@@ -802,6 +806,214 @@ describe('era-tiered bridge (pod) sprites & deck draw order', () => {
       renderer.destroy();
     } finally {
       stub.cleanup();
+    }
+  });
+});
+
+describe('4-way 90-degree isometric camera rotation', () => {
+  const map = generateRomania(1600, 1);
+  const elev = computeElevationField(map);
+
+  it('rotatedBounds swaps width and height on odd rotations (1, 3)', () => {
+    expect(rotatedBounds(144, 104, 0)).toEqual({ width: 144, height: 104 });
+    expect(rotatedBounds(144, 104, 1)).toEqual({ width: 104, height: 144 });
+    expect(rotatedBounds(144, 104, 2)).toEqual({ width: 144, height: 104 });
+    expect(rotatedBounds(144, 104, 3)).toEqual({ width: 104, height: 144 });
+  });
+
+  it('rotateTile and unrotateTile invert exactly across all 4 rotations on a 144x104 map', () => {
+    const W = 144;
+    const H = 104;
+    const samples: Array<[number, number]> = [
+      [0, 0],
+      [W - 1, 0],
+      [0, H - 1],
+      [W - 1, H - 1],
+      [35, 42],
+      [105, 30],
+    ];
+    for (const [tx, ty] of samples) {
+      const seen = new Set<string>();
+      for (const rot of [0, 1, 2, 3] as const) {
+        const bounds = rotatedBounds(W, H, rot);
+        const { rx, ry } = rotateTile(tx, ty, W, H, rot);
+        expect(rx).toBeGreaterThanOrEqual(0);
+        expect(rx).toBeLessThan(bounds.width);
+        expect(ry).toBeGreaterThanOrEqual(0);
+        expect(ry).toBeLessThan(bounds.height);
+        seen.add(`${rx},${ry}`);
+
+        const back = unrotateTile(rx, ry, W, H, rot);
+        expect(back).toEqual({ tx, ty });
+      }
+      expect(seen.size).toBe(4);
+    }
+  });
+
+  it('round-trips tileToIso -> isoToTile cleanly at rotations 1, 2, and 3', () => {
+    const samples: Array<[number, number]> = [
+      [35.5, 42.5],
+      [72.2, 55.8],
+      [105.5, 30.5],
+      [88.6, 78.3],
+      [126.5, 74.5],
+    ];
+    for (const rot of [0, 1, 2, 3] as const) {
+      for (const [tx, ty] of samples) {
+        const iso = tileToIso(tx, ty, elev, undefined, rot);
+        const back = isoToTile(iso.x, iso.y, elev, rot);
+        expect(Math.abs(back.tx - tx)).toBeLessThan(0.05);
+        expect(Math.abs(back.ty - ty)).toBeLessThan(0.05);
+      }
+    }
+
+    // Distinct projections across all 4 rotations and same elevation height sampled at unrotated (tx, ty)
+    const [sampleTx, sampleTy] = samples[0]!;
+    const projectedPts = ([0, 1, 2, 3] as const).map((rot) => tileToIso(sampleTx, sampleTy, elev, undefined, rot));
+    expect(new Set(projectedPts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)).size).toBe(4);
+    const mismatched = isoToTile(projectedPts[1]!.x, projectedPts[1]!.y, elev, 0);
+    expect(Math.hypot(mismatched.tx - sampleTx, mismatched.ty - sampleTy)).toBeGreaterThan(10);
+
+    // Tile center (ix + 0.5, iy + 0.5) floors back to exact (ix, iy) across all rotations
+    for (const rot of [1, 2, 3] as const) {
+      const ix = 48;
+      const iy = 61;
+      const iso = tileToIso(ix + 0.5, iy + 0.5, elev, undefined, rot);
+      const back = isoToTile(iso.x, iso.y, elev, rot);
+      expect(Math.floor(back.tx)).toBe(ix);
+      expect(Math.floor(back.ty)).toBe(iy);
+    }
+  });
+
+  it('locks camera center tile across rotateBy(-1 | 1), pans in screen space, and persists rotation in save camera', () => {
+    const stubs = installDomStubs();
+    try {
+      const canvas = document.createElement('canvas');
+      const controls = new IsoCameraControls(canvas, map.width, map.height, elev, {
+        onTapScreen: () => {},
+        onBoxSelectScreen: () => {},
+      });
+      controls.centerOnTile(88.5, 76.5, 1.2);
+
+      const expectedCycle: CameraRotation[] = [1, 2, 3, 0];
+      for (const expectedRot of expectedCycle) {
+        controls.rotateBy(1);
+        expect(controls.rotation).toBe(expectedRot);
+        expect(controls.centerTile.tx).toBeCloseTo(88.5, 5);
+        expect(controls.centerTile.ty).toBeCloseTo(76.5, 5);
+        const picked = controls.screenToTile(640, 360);
+        expect(picked.tx).toBeCloseTo(88.5, 2);
+        expect(picked.ty).toBeCloseTo(76.5, 2);
+      }
+
+      controls.rotateBy(-1);
+      expect(controls.rotation).toBe(3);
+      controls.rotateBy(-1);
+      expect(controls.rotation).toBe(2);
+
+      // Dragging/panning right (dx = +40) moves a fixed world tile right on screen at every rotation
+      const beforeScr = controls.tileToScreen(88.5, 76.5);
+      controls.panByScreenDelta(40, 0);
+      const afterScr = controls.tileToScreen(88.5, 76.5);
+      expect(afterScr.x - beforeScr.x).toBeGreaterThan(30);
+
+      // Save & restore rotation, plus legacy save fallback to 0
+      const saved = controls.toSaveCamera();
+      expect(saved.rotation).toBe(2);
+
+      const controls2 = new IsoCameraControls(canvas, map.width, map.height, elev, {
+        onTapScreen: () => {},
+        onBoxSelectScreen: () => {},
+      });
+      controls2.fromSaveCamera(saved);
+      expect(controls2.rotation).toBe(2);
+
+      controls2.fromSaveCamera({ x: 50 * LEGACY_SAVE_TILE_PX, y: 50 * LEGACY_SAVE_TILE_PX, zoom: 2 });
+      expect(controls2.rotation).toBe(0);
+
+      controls.destroy();
+      controls2.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('rebuilds rotated terrain chunks and flips Painter draw order between buildings when rotated 180°', () => {
+    const stubs = installDomStubs();
+    try {
+      const smallMap = new GameMap(24, 16);
+      smallMap.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map: smallMap });
+      const bNorth = world.placeBuilding('casa', 'moldova', 4, 4, true);
+      const bSouth = world.placeBuilding('casa', 'ardeal', 16, 10, true);
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const drawnOrder: string[] = [];
+      const moldovaImg = renderer.sprites.getBuilding('casa', FACTIONS.moldova, 0).asset.image;
+      const ardealImg = renderer.sprites.getBuilding('casa', FACTIONS.ardeal, 0).asset.image;
+      const ctx = (renderer as unknown as { ctx: { drawImage: (img: unknown, ...rest: unknown[]) => void } }).ctx;
+      const origDrawImage = ctx.drawImage;
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        if (img === moldovaImg) drawnOrder.push(`b${bNorth.id}`);
+        else if (img === ardealImg) drawnOrder.push(`b${bSouth.id}`);
+        origDrawImage(img, ...rest);
+      };
+
+      const frame = {
+        world,
+        player: 'moldova' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+
+      renderer.controls.centerOnTile(12, 8, 1.0);
+      renderer.render(frame);
+      expect(drawnOrder).toEqual([`b${bNorth.id}`, `b${bSouth.id}`]);
+
+      // Rotate 90°: rotated bounds swap to 16x24 => chunksX=1, chunksY=2
+      drawnOrder.length = 0;
+      renderer.controls.setRotation(1);
+      renderer.render({ ...frame, frame: 2 });
+      expect((renderer as unknown as { chunksX: number }).chunksX).toBe(1);
+      expect((renderer as unknown as { chunksY: number }).chunksY).toBe(2);
+
+      // onTileChanged maps (tx, ty) to rotated chunk index and triggers repaint on next frame
+      stubs.resetChunkPaints();
+      renderer.onTileChanged(4, 4);
+      renderer.render({ ...frame, frame: 3 });
+      expect(stubs.getChunkPaints()).toBe(1);
+
+      // Rotate 180°: south-east building becomes behind north-west building in screen depth
+      drawnOrder.length = 0;
+      renderer.controls.setRotation(2);
+      renderer.render({ ...frame, frame: 4 });
+      expect(drawnOrder).toEqual([`b${bSouth.id}`, `b${bNorth.id}`]);
+
+      // Minimap renders cleanly with rotation parameter
+      const minimapCanvas = document.createElement('canvas');
+      const minimap = new Minimap(minimapCanvas, world, () => {});
+      minimap.render({ quad: renderer.viewQuadTiles() }, renderer.controls.rotation);
+      minimap.destroy();
+
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
     }
   });
 });

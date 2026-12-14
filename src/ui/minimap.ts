@@ -1,6 +1,7 @@
 import { BUILDINGS } from '../data/buildings';
 import { FACTIONS } from '../data/factions';
 import { Region } from '../data/romania';
+import type { CameraRotation } from '../render/elevation';
 import { Terrain, type GameMap } from '../sim/map';
 import { SUB, type World } from '../sim/world';
 
@@ -126,11 +127,12 @@ export class Minimap {
     }
   }
 
-  /** Draw terrain, buildings, units and the camera frame (tile rect or rotated isometric quad). */
+  /** Draw terrain, buildings, units, camera quad, and mini North compass badge. */
   render(
     view:
       | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
       | { readonly quad: ReadonlyArray<{ readonly tx: number; readonly ty: number }> },
+    rotation: CameraRotation = 0,
   ): void {
     const ctx = this.ctx;
     const s = this.displayScale;
@@ -190,5 +192,54 @@ export class Minimap {
         Math.max(2, Math.floor(view.height * s)),
       );
     }
+
+    this.drawCompass(rotation);
+  }
+
+  /** Crisp mini 'N' compass badge in the top-left corner indicating viewport North across 90° rotations. */
+  private drawCompass(rotation: CameraRotation): void {
+    const ctx = this.ctx;
+    const r = this.displayWidth >= 180 ? 9 : 8;
+    const cx = r + 5;
+    const cy = r + 5;
+    // As camera turns clockwise (rot 0->1->2->3), viewport North turns counter-clockwise (Up->Left->Down->Right).
+    const dirs: ReadonlyArray<readonly [number, number]> = [
+      [0, -1],
+      [-1, 0],
+      [0, 1],
+      [1, 0],
+    ];
+    const [ux, uy] = dirs[rotation]!;
+    const px = -uy;
+    const py = ux;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(14, 18, 15, 0.84)';
+    ctx.strokeStyle = 'rgba(201, 162, 39, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pointer triangle on outer perimeter pointing toward viewport North
+    const tipX = cx + ux * (r + 3.5);
+    const tipY = cy + uy * (r + 3.5);
+    const baseX = cx + ux * (r - 1.5);
+    const baseY = cy + uy * (r - 1.5);
+    ctx.fillStyle = '#fff176';
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(baseX + px * 3.2, baseY + py * 3.2);
+    ctx.lineTo(baseX - px * 3.2, baseY - py * 3.2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#fff7dc';
+    ctx.font = `bold ${r >= 9 ? 9 : 8}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', cx, cy + 0.5);
+    ctx.restore();
   }
 }

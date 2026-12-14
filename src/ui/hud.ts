@@ -33,6 +33,7 @@ export interface HudCallbacks {
   readonly onRadialBack: () => void;
   readonly onRadialClose: () => void;
   readonly onHaraci: (pay: boolean) => void;
+  readonly onRotate?: (delta: -1 | 1) => void;
   readonly onBoxSelect: () => void;
   readonly onIdlePeasant: () => void;
   readonly onPause: () => void;
@@ -66,6 +67,8 @@ export class Hud {
   private readonly actions = byId<HTMLDivElement>('actions');
   private readonly debug = byId<HTMLDivElement>('debug');
   private readonly bubbleLayer = byId<HTMLDivElement>('bubbles');
+  private readonly rotLeftBtn = document.getElementById('btn-rot-left') as HTMLButtonElement | null;
+  private readonly rotRightBtn = document.getElementById('btn-rot-right') as HTMLButtonElement | null;
   private readonly boxBtn = byId<HTMLButtonElement>('btn-box');
   private readonly idleBtn = byId<HTMLButtonElement>('btn-idle');
   private readonly pauseBtn = byId<HTMLButtonElement>('btn-pause');
@@ -104,6 +107,8 @@ export class Hud {
       },
       { signal },
     );
+    this.rotLeftBtn?.addEventListener('click', () => callbacks.onRotate?.(-1), { signal });
+    this.rotRightBtn?.addEventListener('click', () => callbacks.onRotate?.(1), { signal });
     this.boxBtn.addEventListener('click', () => callbacks.onBoxSelect(), { signal });
     this.idleBtn.addEventListener('click', () => callbacks.onIdlePeasant(), { signal });
     this.pauseBtn.addEventListener('click', () => callbacks.onPause(), { signal });
