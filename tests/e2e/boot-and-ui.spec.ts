@@ -163,15 +163,17 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     const catEcon = radialMenu.locator('[data-radial-cat="economie"]');
     const catMil = radialMenu.locator('[data-radial-cat="militar"]');
     const catDef = radialMenu.locator('[data-radial-cat="aparare"]');
+    const catRel = radialMenu.locator('[data-radial-cat="religie"]');
     const catCult = radialMenu.locator('[data-radial-cat="cultura"]');
     await expect(catEcon).toBeVisible();
     await expect(catMil).toBeVisible();
     await expect(catDef).toBeVisible();
+    await expect(catRel).toBeVisible();
     await expect(catCult).toBeVisible();
 
     const step1Nodes = radialMenu.locator('.radial-node');
     const step1Count = await step1Nodes.count();
-    expect(step1Count).toBe(4);
+    expect(step1Count).toBe(5);
     for (let i = 0; i < step1Count; i++) {
       const nodeBox = await step1Nodes.nth(i).boundingBox();
       expect(nodeBox).not.toBeNull();
@@ -181,8 +183,8 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       expect(nodeBox!.y + nodeBox!.height).toBeLessThanOrEqual(720);
     }
 
-    // Step 1b: Drill into Cultură, verify Era 1 locked Mănăstire pictată & Voroneț tooltip, then Escape back.
-    await catCult.click();
+    // Step 1b: Drill into Religie, verify Era 1 locked Mănăstire pictată & Voroneț tooltip, then Escape back.
+    await catRel.click();
     const bisericaLockedBtn = radialMenu.locator('[data-radial-build="biserica"][data-locked="true"]');
     await expect(bisericaLockedBtn).toBeVisible();
     await expect(bisericaLockedBtn).toBeDisabled();
@@ -194,6 +196,28 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText('Epoca fanariotă');
     await expect(tooltip).toContainText('Voroneț');
+
+    await page.keyboard.press('Escape');
+    await expect(catEcon).toBeVisible();
+
+    // Step 1c: Drill into Cultură, verify Era 0 Cetatea Neamțului + locked Era 1 Bojdeuca lui Creangă (no biserica).
+    await catCult.click();
+    await expect(radialMenu.locator('[data-radial-build="biserica"]')).toHaveCount(0);
+    const monument0Btn = radialMenu.locator('[data-radial-build="monument_0"][data-locked="false"]');
+    const monument1Btn = radialMenu.locator('[data-radial-build="monument_1"][data-locked="true"]');
+    await expect(monument0Btn).toBeVisible();
+    await expect(monument0Btn.locator('.radial-label')).toHaveText('Cetatea Neamțului');
+    await expect(monument0Btn.locator('.radial-cost')).toHaveText('104L·46P');
+    await expect(monument1Btn).toBeVisible();
+    await expect(monument1Btn).toBeDisabled();
+    await expect(monument1Btn.locator('.radial-label')).toHaveText('Bojdeuca lui Creangă');
+    await expect(monument1Btn.locator('.radial-cost')).toHaveText('Ep.1');
+
+    await monument1Btn.hover();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('Epoca fanariotă');
+    await expect(tooltip).toContainText('Creangă');
+    await expect(tooltip).toContainText('Punguța cu doi bani');
 
     await page.keyboard.press('Escape');
     await expect(catEcon).toBeVisible();
@@ -496,11 +520,11 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     });
     await expect(page.locator('#hud-stock')).toContainText('🙏 0');
 
-    // Unlocked Cultură radial entry shows Biserică Brâncovenească + dual wood/food cost pill.
+    // Unlocked Religie radial entry shows Biserică Brâncovenească + dual wood/food cost pill.
     await page.locator('#btn-idle').click();
     await page.keyboard.press('KeyC');
     const radialMenu = page.locator('#radial-menu');
-    await radialMenu.locator('[data-radial-cat="cultura"]').click();
+    await radialMenu.locator('[data-radial-cat="religie"]').click();
     const churchNode = radialMenu.locator('[data-radial-build="biserica"][data-locked="false"]');
     await expect(churchNode).toBeVisible();
     await expect(churchNode).not.toHaveAttribute('aria-disabled', 'true');
@@ -813,6 +837,163 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       return { cd: api.world.faithCountdown.moldova, winner: api.world.winner };
     });
     expect(peacefulCheck).toEqual({ cd: 0, winner: null });
+
+    expect(errors).toEqual([]);
+  });
+
+  test('places and finishes Era 0 Monument, jumps camera via built radial badge, and reflects Monument HUD discounts', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=moldova&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Moldova');
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { stock: Record<string, { lemn: number; prune: number }> } };
+      }).__unirea;
+      api.world.stock.moldova!.lemn = 250;
+      api.world.stock.moldova!.prune = 200;
+    });
+
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await radialMenu.locator('[data-radial-cat="cultura"]').click();
+
+    const unbuiltBtn = radialMenu.locator('[data-radial-build="monument_0"][data-locked="false"][data-built="false"]');
+    await expect(unbuiltBtn).toBeVisible();
+    await expect(unbuiltBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await unbuiltBtn.click();
+
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-selection')).toContainText('Cetatea Neamțului');
+    const placeOkBtn = page.locator('#actions button[data-action="place:ok"]');
+    await expect(placeOkBtn).toBeEnabled();
+    await placeOkBtn.click();
+
+    await expect(page.locator('#toast')).toContainText('Șantier deschis: Cetatea Neamțului!');
+
+    const monument = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string; tx: number; ty: number; done: boolean }> };
+        };
+      }).__unirea;
+      return api.world.buildings.find((b) => b.faction === 'moldova' && b.kind === 'monument_0')!;
+    });
+    expect(monument).toBeDefined();
+
+    // While under construction, Cultură shows Șantier + ✓ built badge.
+    await page.keyboard.press('KeyC');
+    await radialMenu.locator('[data-radial-cat="cultura"]').click();
+    const santierBtn = radialMenu.locator('[data-radial-build="monument_0"][data-built="true"]');
+    await expect(santierBtn).toBeVisible();
+    await expect(santierBtn.locator('.radial-cost')).toHaveText('Șantier');
+    await expect(santierBtn.locator('.radial-built-badge')).toHaveText('✓');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    // Fast-forward construction to completion.
+    await page.evaluate((id) => {
+      const api = (window as unknown as {
+        __unirea: { world: { getBuilding: (bid: number) => { buildLeft: number } | undefined } };
+      }).__unirea;
+      const b = api.world.getBuilding(id);
+      if (b) b.buildLeft = 1;
+    }, monument.id);
+    await expect(page.locator('#toast')).toContainText('Monument inaugurat: Cetatea Neamțului!');
+
+    // Pan camera away, reopen Cultură radial, and click built monument_0 to jump & select it.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { units: Array<{ id: number; faction: string; kind: string }> };
+          renderer: { controls: { centerOnTile: (tx: number, ty: number) => void } };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const peasant = api.world.units.find((u) => u.faction === 'moldova' && u.kind === 'taran')!;
+      api.session.selectedBuilding = null;
+      api.session.selectedUnits.clear();
+      api.session.selectedUnits.add(peasant.id);
+      api.renderer.controls.centerOnTile(8, 8);
+    });
+
+    await page.keyboard.press('KeyC');
+    await radialMenu.locator('[data-radial-cat="cultura"]').click();
+    const builtBtn = radialMenu.locator('[data-radial-build="monument_0"][data-built="true"]');
+    await expect(builtBtn).toBeVisible();
+    await expect(builtBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(builtBtn.locator('.radial-cost')).toHaveText('Construit');
+    await expect(builtBtn.locator('.radial-built-badge')).toHaveText('✓');
+    await builtBtn.hover();
+    await expect(radialMenu.locator('.radial-tooltip')).toContainText('Click pentru a sări la monument');
+
+    await builtBtn.click();
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-selection')).toContainText('Cetatea Neamțului');
+    await expect(page.locator('#hud-selection')).toContainText('adăpost 0/4');
+
+    const camCenter = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { renderer: { controls: { centerTile: { tx: number; ty: number } } } };
+      }).__unirea;
+      return api.renderer.controls.centerTile;
+    });
+    expect(Math.hypot(camCenter.tx - (monument.tx + 1.5), camCenter.ty - (monument.ty + 1.5))).toBeLessThan(0.5);
+
+    // Verify Țara Românească Monument discounts (Palatul Mogoșoaia + Ateneul Român) render in #actions.
+    await page.goto('/?faction=tara&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            courtOf: (f: string) => { id: number; tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (k: string, f: string, x: number, y: number, done: boolean) => { id: number };
+          };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      api.world.era.tara = 2;
+      const court = api.world.courtOf('tara')!;
+      for (const kind of ['monument_1', 'monument_2']) {
+        outer: for (let r = 2; r <= 14; r++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (api.world.canPlace(kind, court.tx + dx, court.ty + dy)) {
+                api.world.placeBuilding(kind, 'tara', court.tx + dx, court.ty + dy, true);
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = court.id;
+    });
+
+    await expect(page.locator('#actions button[data-action="advance"] small')).toHaveText('120 lemn, 120 prune');
+    await expect(page.locator('#actions button[data-action="research:topor"] small')).toHaveText('20 lemn, 20 prune');
+
+    // Start training a peasant so court is busy and bribe button renders with Palatul Mogoșoaia -25% discount (15 prune).
+    await page.locator('#actions button[data-action="train:taran"]').click();
+    await expect(page.locator('#actions button[data-action="bribe"] small')).toHaveText('15 prune');
 
     expect(errors).toEqual([]);
   });

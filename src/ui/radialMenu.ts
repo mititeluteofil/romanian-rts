@@ -480,6 +480,7 @@ export class RadialBuildMenu {
     btn.classList.toggle('locked', isLocked);
     btn.classList.toggle('unaffordable', !isBuilt && !isLocked && !item.enabled);
     btn.dataset.locked = isLocked ? 'true' : 'false';
+    btn.dataset.built = isBuilt ? 'true' : 'false';
     if (!isBuilt && (isLocked || !item.enabled)) {
       btn.setAttribute('aria-disabled', 'true');
     } else {

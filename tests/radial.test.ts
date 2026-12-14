@@ -480,6 +480,7 @@ describe('RadialBuildMenu monument built badge, serialization & camera jump', ()
       const btn = rootFake.querySelector('[data-radial-build="monument_0"]')!;
       expect(btn).not.toBeNull();
       expect(btn.classList.contains('built')).toBe(false);
+      expect(btn.dataset.built).toBe('false');
       expect(btn.querySelector('.radial-built-badge')).toBeNull();
 
       // Transition to Santier -> same button patched in place with golden checkmark badge
@@ -491,6 +492,7 @@ describe('RadialBuildMenu monument built badge, serialization & camera jump', ()
       });
       expect(rootFake.querySelector('[data-radial-build="monument_0"]')).toBe(btn);
       expect(btn.classList.contains('built')).toBe(true);
+      expect(btn.dataset.built).toBe('true');
       expect(btn.classList.contains('unaffordable')).toBe(false);
       expect(btn.getAttribute('aria-disabled')).toBeNull();
       expect(btn.querySelector('.radial-built-badge')?.textContent).toBe('✓');
@@ -525,6 +527,7 @@ describe('RadialBuildMenu monument built badge, serialization & camera jump', ()
         items: [baseMonument],
       });
       expect(btn.classList.contains('built')).toBe(false);
+      expect(btn.dataset.built).toBe('false');
       expect(btn.querySelector('.radial-built-badge')).toBeNull();
     } finally {
       stub.cleanup();
