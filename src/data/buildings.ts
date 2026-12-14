@@ -12,13 +12,19 @@ export type BuildingKind =
   | 'turn'
   | 'zid'
   | 'poarta'
+  | 'pod'
   | 'cherhana'
   | 'gater'
   | 'bloc'
   | 'mall'
-  | 'biserica';
+  | 'biserica'
+  | 'monument_0'
+  | 'monument_1'
+  | 'monument_2'
+  | 'monument_3'
+  | 'monument_4';
 
-export type BuildingCategory = 'economie' | 'militar' | 'aparare' | 'cultura';
+export type BuildingCategory = 'economie' | 'militar' | 'aparare' | 'religie' | 'cultura';
 
 export interface BuildingCategoryDef {
   readonly id: BuildingCategory;
@@ -29,6 +35,7 @@ export const BUILDING_CATEGORIES: readonly BuildingCategoryDef[] = [
   { id: 'economie', label: 'Economie' },
   { id: 'militar', label: 'Militar' },
   { id: 'aparare', label: 'Apărare' },
+  { id: 'religie', label: 'Religie' },
   { id: 'cultura', label: 'Cultură' },
 ];
 
@@ -56,6 +63,8 @@ export interface BuildingDef {
   readonly only?: FactionId;
   /** Has to stand next to water. */
   readonly needsWater?: boolean;
+  /** Must be placed on Water or Ford tiles, adjacent to passable shore or another bridge. */
+  readonly needsWaterOrFord?: boolean;
   /** How many villagers (`taran`) can take shelter inside this defensive building. */
   readonly garrisonCap?: number;
   readonly description: string;
@@ -181,6 +190,20 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     era: 0,
     description: 'Lasă ai tăi să treacă, dar ține dușmanii afară.',
   },
+  pod: {
+    kind: 'pod',
+    name: 'Pod',
+    category: 'aparare',
+    size: 1,
+    costLemn: 20,
+    buildTicks: 35,
+    hp: 300,
+    blocks: false,
+    trains: [],
+    era: 0,
+    needsWaterOrFord: true,
+    description: 'Punte peste apă sau vad: treci cu oastea fără să înoți.',
+  },
   cherhana: {
     kind: 'cherhana',
     name: 'Cherhana',
@@ -238,7 +261,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
   biserica: {
     kind: 'biserica',
     name: 'Biserică',
-    category: 'cultura',
+    category: 'religie',
     size: 2,
     costLemn: 75,
     costPrune: 25,
@@ -248,6 +271,76 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     trains: ['preot'],
     era: 1,
     description: 'Aduce Credință, formează preoți și ține slujbe de protecție pentru oaste.',
+  },
+  monument_0: {
+    kind: 'monument_0',
+    name: 'Monument Voievodal',
+    category: 'cultura',
+    size: 3,
+    costLemn: 90,
+    costPrune: 40,
+    buildTicks: 150,
+    hp: 700,
+    blocks: true,
+    trains: [],
+    era: 0,
+    description: 'Monument unic al principatului din epoca Voievodatului.',
+  },
+  monument_1: {
+    kind: 'monument_1',
+    name: 'Monument Fanariot',
+    category: 'cultura',
+    size: 3,
+    costLemn: 120,
+    costPrune: 60,
+    buildTicks: 180,
+    hp: 850,
+    blocks: true,
+    trains: [],
+    era: 1,
+    description: 'Monument unic al principatului din epoca Fanariotă.',
+  },
+  monument_2: {
+    kind: 'monument_2',
+    name: 'Monument România Mare',
+    category: 'cultura',
+    size: 3,
+    costLemn: 160,
+    costPrune: 80,
+    buildTicks: 210,
+    hp: 1000,
+    blocks: true,
+    trains: [],
+    era: 2,
+    description: 'Monument unic al principatului din epoca României Mari.',
+  },
+  monument_3: {
+    kind: 'monument_3',
+    name: 'Monument Epoca de Aur',
+    category: 'cultura',
+    size: 3,
+    costLemn: 200,
+    costPrune: 100,
+    buildTicks: 250,
+    hp: 1250,
+    blocks: true,
+    trains: [],
+    era: 3,
+    description: 'Monument unic al principatului din Epoca de Aur.',
+  },
+  monument_4: {
+    kind: 'monument_4',
+    name: 'Monument Prezent',
+    category: 'cultura',
+    size: 3,
+    costLemn: 260,
+    costPrune: 130,
+    buildTicks: 280,
+    hp: 1400,
+    blocks: true,
+    trains: [],
+    era: 4,
+    description: 'Monument unic al principatului din Prezent.',
   },
 };
 
@@ -262,10 +355,16 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'turn',
   'zid',
   'poarta',
+  'pod',
   'gater',
   'bloc',
   'mall',
   'biserica',
+  'monument_0',
+  'monument_1',
+  'monument_2',
+  'monument_3',
+  'monument_4',
 ];
 
 export interface CategoryBuildingEntry {

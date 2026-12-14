@@ -2,6 +2,7 @@ import { BUILDINGS, TECHS, type BuildingKind } from '../data/buildings';
 import { CHURCHES } from '../data/churches';
 import { ERAS } from '../data/eras';
 import { FACTIONS, type FactionId } from '../data/factions';
+import { isMonumentKind, monumentProfile } from '../data/monuments';
 import { Region } from '../data/romania';
 import { IsoCameraControls, type ScreenRect, type TilePoint } from '../input/IsoCameraControls';
 import { Terrain, type GameMap } from '../sim/map';
@@ -14,19 +15,28 @@ import {
   ISO_HALF_H,
   ISO_HALF_W,
   REGION_GRASS_RGB,
+  rotatedBounds,
+  rotatePoint,
+  rotateTile,
   tileToIso,
+  unrotatePoint,
+  unrotateTile,
+  type CameraRotation,
   type ElevationField,
 } from './elevation';
 import { SpriteRegistry, type UnitAnimState } from './spriteRegistry';
 
 const CHUNK_TILES = 16;
+const MAX_CACHED_CHUNKS = 140;
 const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
 
-function totalBuildTicks(b: Building): number {
+export function totalBuildTicks(b: Building): number {
   let ticks = Math.floor((BUILDINGS[b.kind].buildTicks * FACTIONS[b.faction].buildTimePercent) / 100);
   if (b.kind === 'biserica') ticks = Math.floor((ticks * CHURCHES[b.faction].buildTimePercent) / 100);
+  const mProfile = monumentProfile(b.faction, b.kind);
+  if (mProfile?.buildTimePercent) ticks = Math.floor((ticks * mProfile.buildTimePercent) / 100);
   return Math.max(1, ticks);
 }
 
@@ -112,8 +122,9 @@ export class IsoRenderer {
   readonly controls: IsoCameraControls;
 
   private readonly chunks = new Map<string, TerrainChunk>();
-  private readonly chunksX: number;
-  private readonly chunksY: number;
+  private lastRotation: CameraRotation = 0;
+  private chunksX: number;
+  private chunksY: number;
   private readonly ac = new AbortController();
 
   private width = 1;
@@ -198,10 +209,43 @@ export class IsoRenderer {
     return this.controls.viewQuadTiles();
   }
 
+  private syncRotation(): void {
+    const rot = this.controls.rotation;
+    if (rot === this.lastRotation) return;
+    this.lastRotation = rot;
+    this.chunks.clear();
+    const bounds = rotatedBounds(this.map.width, this.map.height, rot);
+    this.chunksX = Math.ceil(bounds.width / CHUNK_TILES);
+    this.chunksY = Math.ceil(bounds.height / CHUNK_TILES);
+  }
+
+  /** Traces a tile-aligned footprint diamond path on `c` and returns its unrotated NW->NE->SE->SW corners. */
+  private traceFootprint(
+    c: CanvasRenderingContext2D,
+    tx: number,
+    ty: number,
+    size: number,
+    rot: CameraRotation,
+  ): readonly [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }] {
+    const p0 = tileToIso(tx, ty, this.elev, undefined, rot);
+    const p1 = tileToIso(tx + size, ty, this.elev, undefined, rot);
+    const p2 = tileToIso(tx + size, ty + size, this.elev, undefined, rot);
+    const p3 = tileToIso(tx, ty + size, this.elev, undefined, rot);
+    c.beginPath();
+    c.moveTo(p0.x, p0.y);
+    c.lineTo(p1.x, p1.y);
+    c.lineTo(p2.x, p2.y);
+    c.lineTo(p3.x, p3.y);
+    c.closePath();
+    return [p0, p1, p2, p3];
+  }
+
   onTileChanged(tx: number, ty: number): void {
+    this.syncRotation();
     // Mark this chunk (and any neighboring chunk along the edge for shoreline transitions) dirty
-    const cx = Math.floor(tx / CHUNK_TILES);
-    const cy = Math.floor(ty / CHUNK_TILES);
+    const { rx, ry } = rotateTile(tx, ty, this.map.width, this.map.height, this.lastRotation);
+    const cx = Math.floor(rx / CHUNK_TILES);
+    const cy = Math.floor(ry / CHUNK_TILES);
     const chunk = this.chunks.get(`${cx},${cy}`);
     if (chunk) chunk.dirty = true;
   }
@@ -268,15 +312,25 @@ export class IsoRenderer {
 
   // --- Chunked isometric terrain baker -----------------------------------------
 
-  private getOrBuildChunk(cx: number, cy: number): TerrainChunk {
+  private getOrBuildChunk(cx: number, cy: number, maxCachedChunks = MAX_CACHED_CHUNKS): TerrainChunk {
+    const rot = this.lastRotation;
+    const bounds = rotatedBounds(this.map.width, this.map.height, rot);
     const key = `${cx},${cy}`;
     let chunk = this.chunks.get(key);
     const x0 = cx * CHUNK_TILES;
     const y0 = cy * CHUNK_TILES;
-    const x1 = Math.min(this.map.width, x0 + CHUNK_TILES);
-    const y1 = Math.min(this.map.height, y0 + CHUNK_TILES);
+    const x1 = Math.min(bounds.width, x0 + CHUNK_TILES);
+    const y1 = Math.min(bounds.height, y0 + CHUNK_TILES);
 
-    if (!chunk) {
+    if (chunk) {
+      this.chunks.delete(key);
+      this.chunks.set(key, chunk);
+    } else {
+      while (this.chunks.size >= maxCachedChunks) {
+        const oldestKey = this.chunks.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.chunks.delete(oldestKey);
+      }
       const originIsoX = Math.floor((x0 - y1) * ISO_HALF_W) - 6;
       const maxIsoX = Math.ceil((x1 - y0) * ISO_HALF_W) + 6;
       const originIsoY = Math.floor((x0 + y0) * ISO_HALF_H) - 108;
@@ -291,7 +345,7 @@ export class IsoRenderer {
     }
 
     if (chunk.dirty) {
-      this.paintChunk(chunk, x0, y0, x1, y1);
+      this.paintChunk(chunk, x0, y0, x1, y1, rot, bounds);
       chunk.dirty = false;
     }
     return chunk;
@@ -303,7 +357,15 @@ export class IsoRenderer {
     return t === Terrain.Water || t === Terrain.Ford;
   }
 
-  private paintChunk(chunk: TerrainChunk, x0: number, y0: number, x1: number, y1: number): void {
+  private paintChunk(
+    chunk: TerrainChunk,
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number,
+    rot: CameraRotation,
+    bounds: { width: number; height: number },
+  ): void {
     const ctx = chunk.canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, chunk.isoW, chunk.isoH);
@@ -313,21 +375,34 @@ export class IsoRenderer {
     const ox = chunk.originIsoX;
     const oy = chunk.originIsoY;
 
-    const pt = (gx: number, gy: number): [number, number] => {
-      const h = ch[gy * cw + gx]!;
-      return [(gx - gy) * ISO_HALF_W - ox, (gx + gy) * ISO_HALF_H - h * ISO_ELEV_PX - oy];
+    const cornerH = (rgx: number, rgy: number): number => {
+      if (rot === 0) return ch[rgy * cw + rgx]!;
+      const u = unrotatePoint(rgx, rgy, this.map.width, this.map.height, rot);
+      return ch[u.ty * cw + u.tx]!;
     };
 
-    for (let ty = y0; ty < y1; ty++) {
-      for (let tx = x0; tx < x1; tx++) {
+    const pt = (rgx: number, rgy: number): [number, number] => {
+      const h = cornerH(rgx, rgy);
+      return [(rgx - rgy) * ISO_HALF_W - ox, (rgx + rgy) * ISO_HALF_H - h * ISO_ELEV_PX - oy];
+    };
+
+    const isRotWaterLike = (nrx: number, nry: number): boolean => {
+      if (nrx < 0 || nry < 0 || nrx >= bounds.width || nry >= bounds.height) return false;
+      const n = unrotateTile(nrx, nry, this.map.width, this.map.height, rot);
+      return this.isWaterLike(n.tx, n.ty);
+    };
+
+    for (let ry = ry0; ry < ry1; ry++) {
+      for (let rx = rx0; rx < rx1; rx++) {
+        const { tx, ty } = unrotateTile(rx, ry, this.map.width, this.map.height, rot);
         const ti = ty * this.map.width + tx;
         const terrain = this.map.tiles[ti] as Terrain;
         const region = this.map.regions[ti] as Region;
 
-        const h00 = ch[ty * cw + tx]!;
-        const h10 = ch[ty * cw + tx + 1]!;
-        const h11 = ch[(ty + 1) * cw + tx + 1]!;
-        const h01 = ch[(ty + 1) * cw + tx]!;
+        const h00 = cornerH(rx, ry);
+        const h10 = cornerH(rx + 1, ry);
+        const h11 = cornerH(rx + 1, ry + 1);
+        const h01 = cornerH(rx, ry + 1);
         const avgH = (h00 + h10 + h11 + h01) * 0.25;
 
         const slopeLight = 1 + (h00 - h11) * 0.22 + (h01 - h10) * 0.08;
@@ -380,10 +455,10 @@ export class IsoRenderer {
         const fg = Math.max(0, Math.min(255, Math.round(g * light + noise)));
         const fb = Math.max(0, Math.min(255, Math.round(b * light + noise)));
 
-        const p00 = pt(tx, ty);
-        const p10 = pt(tx + 1, ty);
-        const p11 = pt(tx + 1, ty + 1);
-        const p01 = pt(tx, ty + 1);
+        const p00 = pt(rx, ry);
+        const p10 = pt(rx + 1, ry);
+        const p11 = pt(rx + 1, ry + 1);
+        const p01 = pt(rx, ry + 1);
 
         ctx.beginPath();
         ctx.moveTo(p00[0], p00[1]);
@@ -403,25 +478,25 @@ export class IsoRenderer {
           ctx.strokeStyle = bankColor;
           ctx.lineWidth = 3;
           ctx.lineCap = 'round';
-          if (this.isWaterLike(tx, ty - 1)) {
+          if (isRotWaterLike(rx, ry - 1)) {
             ctx.beginPath();
             ctx.moveTo(p00[0], p00[1]);
             ctx.lineTo(p10[0], p10[1]);
             ctx.stroke();
           }
-          if (this.isWaterLike(tx + 1, ty)) {
+          if (isRotWaterLike(rx + 1, ry)) {
             ctx.beginPath();
             ctx.moveTo(p10[0], p10[1]);
             ctx.lineTo(p11[0], p11[1]);
             ctx.stroke();
           }
-          if (this.isWaterLike(tx, ty + 1)) {
+          if (isRotWaterLike(rx, ry + 1)) {
             ctx.beginPath();
             ctx.moveTo(p11[0], p11[1]);
             ctx.lineTo(p01[0], p01[1]);
             ctx.stroke();
           }
-          if (this.isWaterLike(tx - 1, ty)) {
+          if (isRotWaterLike(rx - 1, ry)) {
             ctx.beginPath();
             ctx.moveTo(p01[0], p01[1]);
             ctx.lineTo(p00[0], p00[1]);
@@ -467,6 +542,9 @@ export class IsoRenderer {
   // --- Frame rendering ---------------------------------------------------------
 
   render(state: IsoFrameState): void {
+    this.syncRotation();
+    const rot = this.lastRotation;
+    const bounds = rotatedBounds(this.map.width, this.map.height, rot);
     const ctx = this.ctx;
     const { world, player, alpha, now, frame, selectedUnits, selectedBuilding, placement } = state;
     const zoom = this.controls.zoom;
@@ -490,32 +568,64 @@ export class IsoRenderer {
     ctx.translate(-camIsoX, -camIsoY);
 
     // 1. Visible terrain chunks in isometric Painter's order (cx + cy)
-    const visibleChunks: TerrainChunk[] = [];
+    const visibleCoords: Array<readonly [number, number]> = [];
     for (let cy = 0; cy < this.chunksY; cy++) {
       for (let cx = 0; cx < this.chunksX; cx++) {
         const x0 = cx * CHUNK_TILES;
         const y0 = cy * CHUNK_TILES;
-        const x1 = Math.min(this.map.width, x0 + CHUNK_TILES);
-        const y1 = Math.min(this.map.height, y0 + CHUNK_TILES);
+        const x1 = Math.min(bounds.width, x0 + CHUNK_TILES);
+        const y1 = Math.min(bounds.height, y0 + CHUNK_TILES);
         const minX = (x0 - y1) * ISO_HALF_W - 6;
         const maxX = (x1 - y0) * ISO_HALF_W + 6;
         const minY = (x0 + y0) * ISO_HALF_H - 108;
         const maxY = (x1 + y1) * ISO_HALF_H + 28;
         if (maxX < visMinIsoX || minX > visMaxIsoX || maxY < visMinIsoY || minY > visMaxIsoY) continue;
-        visibleChunks.push(this.getOrBuildChunk(cx, cy));
+        visibleCoords.push([cx, cy]);
+        // Refresh cached visible chunks to MRU before any eviction so a frame never evicts itself.
+        const key = `${cx},${cy}`;
+        const existing = this.chunks.get(key);
+        if (existing) {
+          this.chunks.delete(key);
+          this.chunks.set(key, existing);
+        }
       }
     }
-    visibleChunks.sort((a, b) => a.cx + a.cy - (b.cx + b.cy) || a.cx - b.cx);
-    for (const chunk of visibleChunks) {
+    const chunkCacheCap = Math.max(MAX_CACHED_CHUNKS, visibleCoords.length);
+    while (this.chunks.size > chunkCacheCap) {
+      const oldestKey = this.chunks.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.chunks.delete(oldestKey);
+    }
+    visibleCoords.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
+    for (const [cx, cy] of visibleCoords) {
+      const chunk = this.getOrBuildChunk(cx, cy, chunkCacheCap);
       ctx.drawImage(chunk.canvas, chunk.originIsoX, chunk.originIsoY);
       drawOps++;
     }
 
-    // 2. Ground markers & walkable buildings (livada)
+    // Subtle animated water shimmer glints in visible viewport (drawn beneath ground-deck bridges)
+    const view = this.controls.viewRectTiles();
+    const minTx = Math.max(0, Math.floor(view.x) - 2);
+    const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
+    const minTy = Math.max(0, Math.floor(view.y) - 2);
+    const maxTy = Math.min(this.map.height - 1, Math.ceil(view.y + view.height) + 2);
+    const shimmerPhase = Math.floor(now / 420);
+    ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
+    for (let ty = minTy; ty <= maxTy; ty += 2) {
+      for (let tx = minTx; tx <= maxTx; tx += 2) {
+        const idx = ty * this.map.width + tx;
+        if (this.map.tiles[idx] !== Terrain.Water || world.map.bridge[idx] === 1) continue;
+        if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
+        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
+        ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
+      }
+    }
+
+    // 2. Ground markers & walkable / ground-deck buildings (livada, poarta, pod)
     this.markers = this.markers.filter((m) => now - m.bornAt < MARKER_MS);
     for (const m of this.markers) {
       const t = (now - m.bornAt) / MARKER_MS;
-      const iso = tileToIso(m.tx, m.ty, this.elev);
+      const iso = tileToIso(m.tx, m.ty, this.elev, undefined, rot);
       ctx.strokeStyle = `rgba(255, 241, 118, ${(1 - t).toFixed(2)})`;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -525,58 +635,61 @@ export class IsoRenderer {
 
     this.lastBuildings.length = 0;
 
+    const groundBuildings: Array<{
+      building: Building;
+      depth: number;
+      iso: { x: number; y: number };
+      size: number;
+    }> = [];
     for (const b of world.buildings) {
       const def = BUILDINGS[b.kind];
       if (def.blocks) continue;
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const iso = tileToIso(cx, cy, this.elev);
+      const iso = tileToIso(cx, cy, this.elev, undefined, rot);
       if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
+      const r = rotatePoint(cx, cy, this.map.width, this.map.height, rot);
+      groundBuildings.push({ building: b, depth: r.rx + r.ry, iso, size: def.size });
+    }
+    groundBuildings.sort((a, b) => a.depth - b.depth || a.building.id - b.building.id);
+    for (const item of groundBuildings) {
+      const { building: b, depth, iso, size } = item;
       const { asset } = this.sprites.getBuilding(b.kind, FACTIONS[b.faction], world.era[b.faction]);
+      if (selectedBuilding === b.id) {
+        ctx.strokeStyle = '#fff176';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(iso.x, iso.y + 1, size * ISO_HALF_W * 0.78, size * ISO_HALF_H * 0.78, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.globalAlpha = b.done ? 1 : 0.55;
       ctx.drawImage(asset.image, iso.x - asset.anchorX, iso.y - asset.anchorY);
       ctx.globalAlpha = 1;
       const scr = this.controls.isoToScreen(iso.x, iso.y);
       this.lastBuildings.push({
         building: b,
-        minX: scr.x - def.size * ISO_HALF_W * 0.75 * zoom,
-        maxX: scr.x + def.size * ISO_HALF_W * 0.75 * zoom,
-        minY: scr.y - def.size * ISO_HALF_H * 0.85 * zoom,
-        maxY: scr.y + def.size * ISO_HALF_H * 0.75 * zoom,
-        depth: cx + cy - 10,
+        minX: scr.x - size * ISO_HALF_W * 0.75 * zoom,
+        maxX: scr.x + size * ISO_HALF_W * 0.75 * zoom,
+        minY: scr.y - size * ISO_HALF_H * 0.85 * zoom,
+        maxY: scr.y + size * ISO_HALF_H * 0.75 * zoom,
+        depth: depth - 10,
       });
       drawOps++;
     }
 
     // 3. Collect all depth-sorted entities (forests, blocking buildings, units)
     const entities: DrawableEntity[] = [];
-    const view = this.controls.viewRectTiles();
-    const minTx = Math.max(0, Math.floor(view.x) - 2);
-    const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
-    const minTy = Math.max(0, Math.floor(view.y) - 2);
-    const maxTy = Math.min(this.map.height - 1, Math.ceil(view.y + view.height) + 2);
-
-    // Subtle animated water shimmer glints in visible viewport
-    const shimmerPhase = Math.floor(now / 420);
-    ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
-    for (let ty = minTy; ty <= maxTy; ty += 2) {
-      for (let tx = minTx; tx <= maxTx; tx += 2) {
-        if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Water) continue;
-        if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
-        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
-        ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
-      }
-    }
 
     // Forest tree clusters
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Forest) continue;
-        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev);
+        const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
         if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
+        const r = rotatePoint(tx + 0.5, ty + 0.5, this.map.width, this.map.height, rot);
         const sp = this.sprites.getTreeCluster(hash2(7, tx, ty));
         entities.push({
-          depth: tx + ty + 1.0,
+          depth: r.rx + r.ry,
           draw: (c) => {
             c.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
           },
@@ -590,14 +703,15 @@ export class IsoRenderer {
       if (!def.blocks) continue;
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const iso = tileToIso(cx, cy, this.elev);
+      const iso = tileToIso(cx, cy, this.elev, undefined, rot);
       if (iso.x < visMinIsoX - 70 || iso.x > visMaxIsoX + 70 || iso.y < visMinIsoY - 70 || iso.y > visMaxIsoY + 95) {
         continue;
       }
       const faction = FACTIONS[b.faction];
       const { asset, needsBannerOverlay } = this.sprites.getBuilding(b.kind, faction, world.era[b.faction]);
       const selected = selectedBuilding === b.id;
-      const depth = cx + cy + def.size * 0.45;
+      const r = rotatePoint(cx, cy, this.map.width, this.map.height, rot);
+      const depth = r.rx + r.ry + def.size * 0.45;
 
       // Record visual silhouette hitbox for crisp tall-building roof tapping
       const tl = this.controls.isoToScreen(iso.x - asset.anchorX * 0.72, iso.y - asset.anchorY * 0.88);
@@ -617,6 +731,18 @@ export class IsoRenderer {
       entities.push({
         depth,
         draw: (c) => {
+          if (b.done && isMonumentKind(b.kind)) {
+            const pulse = 0.5 + 0.5 * Math.sin(now * 0.003 + b.id);
+            c.save();
+            c.fillStyle = `rgba(242, 194, 48, ${(0.08 + 0.04 * pulse).toFixed(2)})`;
+            c.strokeStyle = `rgba(242, 194, 48, ${(0.42 + 0.16 * pulse).toFixed(2)})`;
+            c.lineWidth = 1.8;
+            this.traceFootprint(c, b.tx, b.ty, def.size, rot);
+            c.fill();
+            c.stroke();
+            c.restore();
+          }
+
           if (b.done && b.kind === 'biserica' && world.faithCountdown[b.faction] > 0) {
             const pulse = 0.5 + 0.5 * Math.sin(now * 0.006 + b.id);
             c.save();
@@ -656,17 +782,8 @@ export class IsoRenderer {
             const clipTop = sy + asset.height - revealH;
 
             // Blueprint footprint diamond
-            const p0 = tileToIso(b.tx, b.ty, this.elev);
-            const p1 = tileToIso(b.tx + def.size, b.ty, this.elev);
-            const p2 = tileToIso(b.tx + def.size, b.ty + def.size, this.elev);
-            const p3 = tileToIso(b.tx, b.ty + def.size, this.elev);
             c.fillStyle = 'rgba(138, 118, 78, 0.42)';
-            c.beginPath();
-            c.moveTo(p0.x, p0.y);
-            c.lineTo(p1.x, p1.y);
-            c.lineTo(p2.x, p2.y);
-            c.lineTo(p3.x, p3.y);
-            c.closePath();
+            const corners = this.traceFootprint(c, b.tx, b.ty, def.size, rot);
             c.fill();
 
             c.save();
@@ -677,22 +794,25 @@ export class IsoRenderer {
             c.drawImage(asset.image, sx, sy);
             c.restore();
 
-            // Corner timber scaffolding posts & crossbeam
+            // Corner timber scaffolding posts & front crossbeam
             c.strokeStyle = '#7c562c';
             c.lineWidth = 2;
             const postH = 14 + def.size * 6;
-            for (const corner of [p0, p1, p2, p3]) {
+            for (const corner of corners) {
               c.beginPath();
               c.moveTo(corner.x, corner.y);
               c.lineTo(corner.x, corner.y - postH);
               c.stroke();
             }
+            const cLeft = corners[(3 + rot) % 4]!;
+            const cBot = corners[(2 + rot) % 4]!;
+            const cRight = corners[(1 + rot) % 4]!;
             c.strokeStyle = 'rgba(155, 116, 68, 0.85)';
             c.lineWidth = 1.2;
             c.beginPath();
-            c.moveTo(p3.x, p3.y - postH * 0.65);
-            c.lineTo(p2.x, p2.y - postH * 0.65);
-            c.lineTo(p1.x, p1.y - postH * 0.65);
+            c.moveTo(cLeft.x, cLeft.y - postH * 0.65);
+            c.lineTo(cBot.x, cBot.y - postH * 0.65);
+            c.lineTo(cRight.x, cRight.y - postH * 0.65);
             c.stroke();
           } else {
             c.drawImage(asset.image, iso.x - asset.anchorX, iso.y - asset.anchorY);
@@ -735,7 +855,7 @@ export class IsoRenderer {
     for (const u of world.units) {
       const tx = (u.prevX + (u.x - u.prevX) * alpha) / SUB;
       const ty = (u.prevY + (u.y - u.prevY) * alpha) / SUB;
-      const iso = tileToIso(tx, ty, this.elev);
+      const iso = tileToIso(tx, ty, this.elev, undefined, rot);
       if (u.chantLeft > 0 && u.chantTargetId > 0) {
         chanting.push({ unit: u, iso });
       }
@@ -751,8 +871,9 @@ export class IsoRenderer {
 
       const sp = this.sprites.getUnit(FACTIONS[u.faction], u.kind, anim);
       const selected = selectedUnits.has(u.id);
+      const r = rotatePoint(tx, ty, this.map.width, this.map.height, rot);
       entities.push({
-        depth: tx + ty + 0.15,
+        depth: r.rx + r.ry + 0.15,
         draw: (c) => {
           if (u.blessedTicks > 0) {
             const pulse = 0.65 + 0.25 * Math.sin(now * 0.008 + u.id);
@@ -823,7 +944,7 @@ export class IsoRenderer {
         if (!target || target.hp <= 0) continue;
         const tTx = (target.prevX + (target.x - target.prevX) * alpha) / SUB;
         const tTy = (target.prevY + (target.y - target.prevY) * alpha) / SUB;
-        const tIso = tileToIso(tTx, tTy, this.elev);
+        const tIso = tileToIso(tTx, tTy, this.elev, undefined, rot);
         const pulse = 0.5 + 0.5 * Math.sin(now * 0.014 + p.id);
 
         ctx.strokeStyle = `rgba(255, 224, 92, ${(0.68 + 0.28 * pulse).toFixed(2)})`;
@@ -849,16 +970,7 @@ export class IsoRenderer {
     if (placement) {
       const size = BUILDINGS[placement.kind].size;
       for (const pt of placement.tiles) {
-        const p0 = tileToIso(pt.tx, pt.ty, this.elev);
-        const p1 = tileToIso(pt.tx + size, pt.ty, this.elev);
-        const p2 = tileToIso(pt.tx + size, pt.ty + size, this.elev);
-        const p3 = tileToIso(pt.tx, pt.ty + size, this.elev);
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.lineTo(p3.x, p3.y);
-        ctx.closePath();
+        this.traceFootprint(ctx, pt.tx, pt.ty, size, rot);
         ctx.fillStyle = pt.ok ? 'rgba(126, 224, 129, 0.38)' : 'rgba(224, 90, 74, 0.42)';
         ctx.fill();
         ctx.strokeStyle = pt.ok ? '#7ee081' : '#e05a4a';
@@ -866,7 +978,7 @@ export class IsoRenderer {
         ctx.stroke();
       }
       const { asset } = this.sprites.getBuilding(placement.kind, FACTIONS[player], world.era[player]);
-      const center = tileToIso(placement.tx + size / 2, placement.ty + size / 2, this.elev);
+      const center = tileToIso(placement.tx + size / 2, placement.ty + size / 2, this.elev, undefined, rot);
       ctx.globalAlpha = 0.72;
       ctx.drawImage(asset.image, center.x - asset.anchorX, center.y - asset.anchorY);
       ctx.globalAlpha = 1;
@@ -876,8 +988,8 @@ export class IsoRenderer {
     this.arrows = this.arrows.filter((a) => now - a.bornAt < ARROW_MS);
     for (const a of this.arrows) {
       const t = (now - a.bornAt) / ARROW_MS;
-      const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + 2.2);
-      const p1 = tileToIso(a.toTx, a.toTy, this.elev, this.elev.sample(a.toTx, a.toTy) + 0.5);
+      const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + 2.2, rot);
+      const p1 = tileToIso(a.toTx, a.toTy, this.elev, this.elev.sample(a.toTx, a.toTy) + 0.5, rot);
       const x = p0.x + (p1.x - p0.x) * t;
       const y = p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * 18;
       const prevT = Math.max(0, t - 0.18);
@@ -894,7 +1006,7 @@ export class IsoRenderer {
     this.sparks = this.sparks.filter((s) => now - s.bornAt < SPARK_MS);
     ctx.fillStyle = '#ffffff';
     for (const s of this.sparks) {
-      const p = tileToIso(s.tx, s.ty, this.elev);
+      const p = tileToIso(s.tx, s.ty, this.elev, undefined, rot);
       const r = 2 + ((now - s.bornAt) / SPARK_MS) * 5;
       ctx.fillRect(p.x - r, p.y - 12, r * 2, 2);
       ctx.fillRect(p.x - 1, p.y - 12 - r, 2, r * 2);
@@ -940,7 +1052,13 @@ export class IsoRenderer {
       const def = BUILDINGS[b.kind];
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;
-      const top = this.tileToScreen(cx, cy, b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' ? 2.6 : 1.7);
+      const barZ =
+        b.kind === 'pod'
+          ? 0.9
+          : b.kind === 'turn' || b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind)
+            ? 2.6
+            : 1.7;
+      const top = this.tileToScreen(cx, cy, barZ);
       const sel = selectedBuilding === b.id;
 
       if (!b.done) {

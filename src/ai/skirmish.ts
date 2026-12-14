@@ -37,7 +37,6 @@ const HOME_GUARD = 2;
 /** Keep this much of each resource in hand when paying for a new era. */
 const ERA_RESERVE = 25;
 const WANTED_SMECHERI = 2;
-const BEACH_RADIUS = 8 * SUB;
 
 export interface AiOptions {
   /** false = a quiet neighbour: builds, defends its court, never marches. */
@@ -147,11 +146,12 @@ export class SkirmishAi {
     // New times, when they can be paid for without emptying the pantry.
     const next = ERAS[era + 1];
     const stock = world.stock[faction];
+    const eraCost = world.eraCost(faction);
     if (
       next &&
       buildings.some((b) => b.kind === 'tabara' && b.done) &&
-      stock.lemn >= next.advanceLemn + ERA_RESERVE &&
-      stock.prune >= next.advancePrune + ERA_RESERVE &&
+      stock.lemn >= eraCost.lemn + ERA_RESERVE &&
+      stock.prune >= eraCost.prune + ERA_RESERVE &&
       world.canAdvance(faction)
     ) {
       world.issue({ type: 'advance', faction });
@@ -193,6 +193,15 @@ export class SkirmishAi {
       world.unitCount(faction) >= world.unitCap(faction) - 3
     ) {
       kindNext = 'bloc';
+    } else {
+      const monumentKind = `monument_${era}` as BuildingKind;
+      if (
+        world.canBuild(faction, monumentKind) &&
+        stock.lemn >= world.buildingCost(faction, monumentKind) + 60 &&
+        stock.prune >= world.buildingFoodCost(faction, monumentKind) + 40
+      ) {
+        kindNext = monumentKind;
+      }
     }
     if (!kindNext || !world.canAfford(faction, kindNext)) return null;
 
@@ -209,7 +218,7 @@ export class SkirmishAi {
             if (world.buildingAt(x + dx, y + dy)) return false;
           }
         }
-        return world.canPlace(kind, x, y);
+        return world.canPlace(kind, x, y, faction);
       },
       14,
     );
@@ -286,7 +295,7 @@ export class SkirmishAi {
         queue.push(map.index(x, y));
       }
     }
-    const maxBfs = 4000 * Math.max(1, Math.ceil((w * map.height) / (144 * 104)));
+    const maxBfs = Math.min(18000, Math.max(4000, Math.round((4000 * (w * map.height)) / (144 * 104))));
     for (let head = 0; head < queue.length && head < maxBfs; head++) {
       const i = queue[head]!;
       if (map.tiles[i] === Terrain.Forest && map.wood[i]! > 0) return i;
@@ -496,7 +505,8 @@ export class SkirmishAi {
       // Send them to the beach once a proper raiding party is at the gates.
       const cx = (court.tx * 2 + BUILDINGS.curte.size) * (SUB / 2);
       const cy = (court.ty * 2 + BUILDINGS.curte.size) * (SUB / 2);
-      const atTheGates = enemies.filter((e) => distSq(cx, cy, e.x, e.y) <= BEACH_RADIUS * BEACH_RADIUS);
+      const beachRadius = world.plajaRadiusFor(faction);
+      const atTheGates = enemies.filter((e) => distSq(cx, cy, e.x, e.y) <= beachRadius * beachRadius);
       if (atTheGates.length >= 2) world.issue({ type: 'ability', faction });
       return;
     }

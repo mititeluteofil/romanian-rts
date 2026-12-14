@@ -321,4 +321,40 @@ describe('deterministic simulation & lockstep performance budgets', () => {
     expect(elevMs).toBeLessThan(100.0);
     expect(projMs).toBeLessThan(100.0);
   });
+
+  it('generates 432x312 map and runs cross-map A* batch within budget', () => {
+    const tMap0 = performance.now();
+    const map = generateRomania(1600, 3);
+    const mapMs = performance.now() - tMap0;
+    expect(map.width).toBe(432);
+    expect(map.height).toBe(312);
+
+    const origin = placeTile(PLACES.albaIulia, 3);
+    const startIdx = nearestPassable(map, origin.x, origin.y);
+    const sx = startIdx % map.width;
+    const sy = Math.floor(startIdx / map.width);
+
+    // Warm up reusable scratch buffers once, then measure all-towns cross-map A*.
+    const warmDest = placeTile(PLACES.bucuresti, 3);
+    const warmIdx = nearestPassable(map, warmDest.x, warmDest.y);
+    findPath(map, sx, sy, warmIdx % map.width, Math.floor(warmIdx / map.width));
+
+    const tPf0 = performance.now();
+    let pathsFound = 0;
+    for (const place of Object.values(PLACES)) {
+      const dest = placeTile(place, 3);
+      if (dest.x === origin.x && dest.y === origin.y) continue;
+      const destIdx = nearestPassable(map, dest.x, dest.y);
+      const path = findPath(map, sx, sy, destIdx % map.width, Math.floor(destIdx / map.width));
+      expect(path.length, place.name).toBeGreaterThan(0);
+      pathsFound++;
+    }
+    const pfMs = performance.now() - tPf0;
+
+    console.info(`[perf:bigmap] 432x312 generate=${mapMs.toFixed(1)}ms | all-towns A* (${pathsFound} paths)=${pfMs.toFixed(1)}ms`);
+
+    expect(pathsFound).toBe(8);
+    expect(mapMs).toBeLessThan(500.0);
+    expect(pfMs).toBeLessThan(250.0);
+  });
 });

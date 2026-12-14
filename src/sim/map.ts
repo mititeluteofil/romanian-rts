@@ -54,6 +54,8 @@ export class GameMap {
   readonly blocked: Uint8Array;
   /** Faction code (1..6) of a finished or under-construction Gate on this tile, 0 if none. */
   readonly gateOwner: Uint8Array;
+  /** 1 where a finished bridge (`pod`) spans water or a ford at full grass speed. */
+  readonly bridge: Uint8Array;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -63,6 +65,7 @@ export class GameMap {
     this.wood = new Uint8Array(width * height);
     this.blocked = new Uint8Array(width * height);
     this.gateOwner = new Uint8Array(width * height);
+    this.bridge = new Uint8Array(width * height);
   }
 
   inBounds(x: number, y: number): boolean {
@@ -88,6 +91,7 @@ export class GameMap {
     if (this.blocked[i]) return 0;
     const gate = this.gateOwner[i]!;
     if (gate !== 0 && forFactionCode !== undefined && gate !== forFactionCode) return 0;
+    if (this.bridge[i] === 1) return 1;
     return MOVE_COST[this.tiles[i]!] ?? 0;
   }
 
@@ -211,7 +215,9 @@ export function generateRomania(seed: number, scale = 1): GameMap {
   const passHalf = PASS_HALF_WIDTH * scale;
   const seaX = lonToX(SEA_WEST_LON, scale);
   const seaY = latToY(SEA_NORTH_LAT, scale);
-  const seaShoulderX = lonToX(29.78, scale);
+  const seaShoulderX = lonToX(scale > 1 ? 29.62 : 29.78, scale);
+  const seaShoulderSlope = scale > 1 ? 0.3 : 0.65;
+  const seaSouthY = latToY(43.74, scale);
 
   for (let ty = 0; ty < map.height; ty++) {
     for (let tx = 0; tx < map.width; tx++) {
@@ -234,7 +240,8 @@ export function generateRomania(seed: number, scale = 1): GameMap {
       if (!insidePolygon(px, py, border)) {
         // South of the Chilia arm the sea starts at the coast; north of it the
         // shore runs off to the north-east (the Bugeac belongs to the neighbours).
-        const isSea = px >= seaX && (py >= seaY || px >= seaShoulderX + (seaY - py) * 0.65);
+        const localSeaX = scale > 1 && py > seaSouthY ? seaX - (py - seaSouthY) * 0.25 : seaX;
+        const isSea = px >= localSeaX && (py >= seaY || px >= seaShoulderX + (seaY - py) * seaShoulderSlope);
         map.tiles[i] = isSea ? Terrain.Water : Terrain.Abroad;
         continue;
       }
@@ -279,10 +286,17 @@ export function generateRomania(seed: number, scale = 1): GameMap {
         if (edge + ragged < 0 && !inPass) {
           terrain = Terrain.Mountain;
         } else {
-          // Forests thin out away from the mountains; the plains are almost bare.
-          const threshold = edge < 3 * scale ? 0.44 : edge < 8 * scale ? 0.55 : 0.7;
+          // Forests thin out away from the mountains; the plains are almost bare
+          // except on large maps (scale >= 2.5) where extra plain groves provide proportional timber.
+          const plainThreshold = scale >= 2.5 ? 0.64 : 0.7;
+          const threshold = edge < 3 * scale ? 0.44 : edge < 8 * scale ? 0.55 : plainThreshold;
           const noiseScale = 4 * scale;
-          terrain = fbm(seed ^ 0x5bd1e995, tx / noiseScale, ty / noiseScale) > threshold ? Terrain.Forest : Terrain.Grass;
+          const grove = fbm(seed ^ 0x5bd1e995, tx / noiseScale, ty / noiseScale);
+          const extraPlainGrove =
+            scale >= 2.5 &&
+            edge >= 8 * scale &&
+            valueNoise(seed ^ 0x27d4eb2d, tx / (2.2 * scale), ty / (2.2 * scale)) > 0.72;
+          terrain = grove > threshold || extraPlainGrove ? Terrain.Forest : Terrain.Grass;
         }
       }
 
@@ -291,7 +305,7 @@ export function generateRomania(seed: number, scale = 1): GameMap {
   }
 
   // Open ground around the towns so settlements have room to start.
-  const clearRadius = scale === 1 ? 3 : Math.round(3 * scale) + 1;
+  const clearRadius = scale === 1 ? 3 : Math.round(4 * scale);
   for (const place of Object.values(PLACES)) {
     const c = placeTile(place, scale);
     const r = clearRadius;

@@ -197,4 +197,111 @@ describe('LockstepSink', () => {
     expect(a.world.stock).toEqual(b.world.stock);
     expect(a.world.checksum()).toBe(b.world.checksum());
   });
+
+  it('keeps 2 peers bit-identical across Monument build, duplicate rejection, and Bojdeuca quirks', () => {
+    const makeWorld = () => {
+      const world = new World({ seed: 1600, haraci: false });
+      world.era.moldova = 1;
+      world.stock.moldova.lemn = 400;
+      world.stock.moldova.prune = 400;
+      return world;
+    };
+
+    const worldA = makeWorld();
+    const worldB = makeWorld();
+
+    const pending = new Map<number, Map<string, { cmds: readonly Command[]; hash?: number }>>();
+    const flush = (turn: number) => {
+      const bucket = pending.get(turn);
+      if (!bucket || bucket.size < 2) return;
+      const merged: Command[] = [];
+      let refHash: number | undefined;
+      let desync = false;
+      for (const peer of [...bucket.keys()].sort()) {
+        const sub = bucket.get(peer)!;
+        merged.push(...sub.cmds);
+        if (sub.hash !== undefined) {
+          if (refHash === undefined) refHash = sub.hash;
+          else if (refHash !== sub.hash) desync = true;
+        }
+      }
+      pending.delete(turn);
+      const packet = { type: 'turn' as const, turn, cmds: merged, desync };
+      sinkA.receive(packet);
+      sinkB.receive(packet);
+    };
+    const submit = (peer: string) => (msg: RelayClientMsg) => {
+      if (msg.type !== 'turn') return;
+      let bucket = pending.get(msg.turn);
+      if (!bucket) {
+        bucket = new Map();
+        pending.set(msg.turn, bucket);
+      }
+      bucket.set(peer, { cmds: msg.cmds, hash: msg.hash });
+      flush(msg.turn);
+    };
+
+    const sinkA = new LockstepSink(submit('HostA'));
+    const sinkB = new LockstepSink(submit('GuestB'));
+
+    const court = worldA.courtOf('moldova')!;
+    const peasant = worldA.units.find((u) => u.faction === 'moldova' && u.kind === 'taran')!;
+    const sites: { tx: number; ty: number }[] = [];
+    for (let dy = -4; dy <= 6 && sites.length < 2; dy++) {
+      for (let dx = -4; dx <= 6 && sites.length < 2; dx++) {
+        const tx = court.tx + dx;
+        const ty = court.ty + dy;
+        if (
+          worldA.canPlace('monument_1', tx, ty) &&
+          sites.every((s) => Math.abs(s.tx - tx) >= 4 || Math.abs(s.ty - ty) >= 4)
+        ) {
+          sites.push({ tx, ty });
+        }
+      }
+    }
+    expect(sites).toHaveLength(2);
+
+    // Both peers simultaneously try to build Bojdeuca (monument_1) — only the first must succeed, both stay bit-identical
+    for (let turn = 0; turn < 260; turn++) {
+      if (turn === 1) {
+        sinkA.send({
+          type: 'build',
+          faction: 'moldova',
+          unitIds: [peasant.id],
+          kind: 'monument_1',
+          tx: sites[0]!.tx,
+          ty: sites[0]!.ty,
+        });
+        sinkB.send({
+          type: 'build',
+          faction: 'moldova',
+          unitIds: [peasant.id],
+          kind: 'monument_1',
+          tx: sites[1]!.tx,
+          ty: sites[1]!.ty,
+        });
+      }
+
+      for (let sub = 0; sub < TURN_TICKS; sub++) {
+        const rA = sinkA.beforeStep(worldA);
+        const rB = sinkB.beforeStep(worldB);
+        expect(rA || sinkA.beforeStep(worldA)).toBe(true);
+        expect(rB || sinkB.beforeStep(worldB)).toBe(true);
+        worldA.step();
+        worldB.step();
+        sinkA.afterStep();
+        sinkB.afterStep();
+      }
+      expect(worldA.checksum()).toBe(worldB.checksum());
+    }
+
+    const builtA = worldA.buildings.filter((b) => b.faction === 'moldova' && b.kind === 'monument_1');
+    expect(builtA).toHaveLength(1);
+    expect(builtA[0]!.done).toBe(true);
+    expect(builtA[0]!.monumentTick).toBeGreaterThan(500); // passed trickle (500t)
+    expect(sinkA.desynced).toBe(false);
+    expect(sinkB.desynced).toBe(false);
+    expect(worldA.stock).toEqual(worldB.stock);
+    expect(worldA.checksum()).toBe(worldB.checksum());
+  });
 });

@@ -9,6 +9,8 @@ export interface RadialBuildingItem {
   readonly enabled: boolean;
   readonly locked: boolean;
   readonly eraLabel?: string;
+  readonly built?: boolean;
+  readonly builtBuildingId?: number;
 }
 
 export interface RadialMenuState {
@@ -38,6 +40,7 @@ export interface RadialLayoutResult {
 export interface RadialMenuCallbacks {
   readonly onSelectCategory: (cat: BuildingCategory) => void;
   readonly onSelectBuilding: (kind: BuildingKind) => void;
+  readonly onSelectBuiltBuilding?: (buildingId: number) => void;
   readonly onBack: () => void;
   readonly onClose: () => void;
 }
@@ -127,11 +130,19 @@ const CATEGORY_ICON_PATHS: Readonly<Record<BuildingCategory, readonly string[]>>
     'M12 8v7',
     'M9 11h6',
   ],
-  cultura: [
+  religie: [
     'M12 3v4',
     'M10 5h4',
     'M8 11a4 4 0 0 1 8 0v9H8v-9Z',
     'M5 20h14',
+  ],
+  cultura: [
+    'M3 9 12 4l9 5H3Z',
+    'M6 9v8',
+    'M12 9v8',
+    'M18 9v8',
+    'M4 17h16',
+    'M3 20h18',
   ],
 };
 
@@ -164,16 +175,30 @@ function serializeStructure(state: RadialMenuState): string {
   return `step2|${state.activeCategory}|${state.items.map((item) => item.kind).join(',')}`;
 }
 
-function serializeState(state: RadialMenuState): string {
+export function serializeRadialState(state: RadialMenuState): string {
   if (!state.open) return 'closed';
   const cats = state.categories.map((c) => `${c.id}:${c.label}`).join(',');
   const items = state.items
     .map(
       (item) =>
-        `${item.kind}|${item.name}|${item.costLabel}|${item.description}|${item.thumbnailUrl}|${item.enabled ? 1 : 0}|${item.locked ? 1 : 0}|${item.eraLabel ?? ''}`,
+        `${item.kind}|${item.name}|${item.costLabel}|${item.description}|${item.thumbnailUrl}|${item.enabled ? 1 : 0}|${item.locked ? 1 : 0}|${item.eraLabel ?? ''}|${item.built ? 1 : 0}|${item.builtBuildingId ?? ''}`,
     )
     .join(';');
   return `open|${state.activeCategory ?? ''}|${cats}|${items}`;
+}
+
+export function formatRadialTooltip(item: RadialBuildingItem): string {
+  const detail = item.built
+    ? item.costLabel === 'Șantier'
+      ? 'Șantier'
+      : 'Construit'
+    : item.locked
+      ? item.eraLabel
+        ? `Deblocat în ${item.eraLabel}`
+        : 'Blocat'
+      : item.costLabel;
+  const base = `${item.name} · ${detail} — ${item.description}`;
+  return item.built ? `${base} · Click pentru a sări la monument` : base;
 }
 
 /**
@@ -259,6 +284,13 @@ export class RadialBuildMenu {
 
         const kind = button.dataset.radialBuild as BuildingKind | undefined;
         if (kind) {
+          const item = this.itemByKind.get(kind);
+          if (item?.built) {
+            if (item.builtBuildingId !== undefined) {
+              this.callbacks.onSelectBuiltBuilding?.(item.builtBuildingId);
+            }
+            return;
+          }
           this.callbacks.onSelectBuilding(kind);
           return;
         }
@@ -387,12 +419,7 @@ export class RadialBuildMenu {
       return;
     }
     this.activeTooltipKind = kind;
-    const detail = item.locked
-      ? item.eraLabel
-        ? `Deblocat în ${item.eraLabel}`
-        : 'Blocat'
-      : item.costLabel;
-    const nextText = `${item.name} · ${detail} — ${item.description}`;
+    const nextText = formatRadialTooltip(item);
     const wasHidden = this.tooltipEl.classList.contains('hidden');
     const textChanged = this.tooltipEl.textContent !== nextText;
     if (textChanged) {
@@ -447,10 +474,14 @@ export class RadialBuildMenu {
   }
 
   private patchBuildingButton(btn: HTMLButtonElement, item: RadialBuildingItem): void {
-    btn.classList.toggle('locked', item.locked);
-    btn.classList.toggle('unaffordable', !item.locked && !item.enabled);
-    btn.dataset.locked = item.locked ? 'true' : 'false';
-    if (item.locked || !item.enabled) {
+    const isBuilt = Boolean(item.built);
+    const isLocked = !isBuilt && item.locked;
+    btn.classList.toggle('built', isBuilt);
+    btn.classList.toggle('locked', isLocked);
+    btn.classList.toggle('unaffordable', !isBuilt && !isLocked && !item.enabled);
+    btn.dataset.locked = isLocked ? 'true' : 'false';
+    btn.dataset.built = isBuilt ? 'true' : 'false';
+    if (!isBuilt && (isLocked || !item.enabled)) {
       btn.setAttribute('aria-disabled', 'true');
     } else {
       btn.removeAttribute('aria-disabled');
@@ -483,10 +514,23 @@ export class RadialBuildMenu {
     if (costEl && costEl.textContent !== item.costLabel) {
       costEl.textContent = item.costLabel;
     }
+
+    const existingBadge = btn.querySelector<HTMLSpanElement>('.radial-built-badge');
+    if (isBuilt) {
+      if (!existingBadge) {
+        const badge = document.createElement('span');
+        badge.className = 'radial-built-badge';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = '✓';
+        btn.append(badge);
+      }
+    } else if (existingBadge) {
+      existingBadge.remove();
+    }
   }
 
   setState(state: RadialMenuState): void {
-    const nextKey = serializeState(state);
+    const nextKey = serializeRadialState(state);
     if (nextKey === this.stateKey) return;
     this.stateKey = nextKey;
     this.open = state.open;

@@ -24,6 +24,7 @@ import {
   type UnitKind,
 } from '../data/factions';
 import { PLACES } from '../data/romania';
+import { isMonumentKind, monumentProfile, type MonumentProfile } from '../data/monuments';
 import { GameMap, generateRomania, placeTile, Terrain, WOOD_PER_FOREST } from './map';
 import { findPath, nearestPassable, nearestTile } from './pathfinding';
 import { fnv1a, Rng } from './rng';
@@ -330,6 +331,8 @@ export interface Building {
   advanceLeft: number;
   /** Church: ticks elapsed while finished, for Faith and quirk pulses. */
   faithTick: number;
+  /** Monument: ticks elapsed while finished, for wear, trickles and quirks. */
+  monumentTick: number;
   /** Optional rally tile for newly trained units. */
   rally?: { readonly tx: number; readonly ty: number } | null;
   /** Active technology research on this building, if any. */
@@ -340,8 +343,9 @@ export interface Building {
   garrison?: GarrisonedUnit[];
 }
 
-export type BuildingSnapshot = Omit<Building, 'faithTick' | 'queueCredinta'> & {
+export type BuildingSnapshot = Omit<Building, 'faithTick' | 'monumentTick' | 'queueCredinta'> & {
   readonly faithTick?: number;
+  readonly monumentTick?: number;
   readonly queueCredinta?: readonly number[];
 };
 
@@ -415,6 +419,15 @@ export type SimEvent =
   | { readonly type: 'faithCountdown'; readonly faction: FactionId; readonly started: boolean }
   | { readonly type: 'churchDestroyed'; readonly faction: FactionId; readonly lostFaith: number }
   | { readonly type: 'churchQuirk'; readonly faction: FactionId; readonly quirk: ChurchQuirkId; readonly buildingId: number }
+  | { readonly type: 'monumentStarted'; readonly faction: FactionId; readonly kind: BuildingKind; readonly buildingId: number }
+  | { readonly type: 'monumentFinished'; readonly faction: FactionId; readonly kind: BuildingKind; readonly buildingId: number }
+  | {
+      readonly type: 'monumentQuirk';
+      readonly faction: FactionId;
+      readonly kind: BuildingKind;
+      readonly buildingId: number;
+      readonly kindTag: 'trickle' | 'pause' | 'fee';
+    }
   | { readonly type: 'cleanse'; readonly priestId: number; readonly targetId: number; readonly faction: FactionId }
   | {
       readonly type: 'converted';
@@ -671,6 +684,7 @@ export class World {
       const copy: Building = {
         ...b,
         faithTick: b.faithTick ?? 0,
+        monumentTick: b.monumentTick ?? 0,
         queue: [...b.queue],
         queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
         rally: b.rally ? { ...b.rally } : null,
@@ -687,6 +701,7 @@ export class World {
           world.occupant[idx] = copy.id;
           if (def.blocks) world.map.blocked[idx] = 1;
           if (copy.kind === 'poarta') world.map.gateOwner[idx] = factionCode(copy.faction);
+          if (copy.kind === 'pod' && copy.done) world.map.bridge[idx] = 1;
         }
       }
     }
@@ -759,6 +774,7 @@ export class World {
 
   garrisonCap(building: Building): number {
     if (building.kind === 'biserica') return CHURCHES[building.faction].garrisonCap;
+    if (isMonumentKind(building.kind)) return monumentProfile(building.faction, building.kind)?.garrisonCap ?? 0;
     return BUILDINGS[building.kind].garrisonCap ?? 0;
   }
 
@@ -788,8 +804,51 @@ export class World {
     return n;
   }
 
-  canPlace(kind: BuildingKind, tx: number, ty: number): boolean {
-    const size = BUILDINGS[kind].size;
+  canPlace(
+    kind: BuildingKind,
+    tx: number,
+    ty: number,
+    faction?: FactionId,
+    pendingExtras?: ReadonlyArray<{ readonly tx: number; readonly ty: number }>,
+  ): boolean {
+    if (faction && isMonumentKind(kind) && !this.canBuild(faction, kind)) return false;
+    const def = BUILDINGS[kind];
+    const size = def.size;
+    if (def.needsWaterOrFord) {
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          const x = tx + dx;
+          const y = ty + dy;
+          if (!this.map.inBounds(x, y)) return false;
+          const t = this.map.terrainAt(x, y);
+          if (t !== Terrain.Water && t !== Terrain.Ford) return false;
+          if (this.occupant[this.map.index(x, y)] !== 0) return false;
+          if (pendingExtras?.some((p) => p.tx === x && p.ty === y)) return false;
+        }
+      }
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ] as const;
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          const x = tx + dx;
+          const y = ty + dy;
+          for (const [ox, oy] of dirs) {
+            const nx = x + ox;
+            const ny = y + oy;
+            if (!this.map.inBounds(nx, ny)) continue;
+            const nt = this.map.terrainAt(nx, ny);
+            if (nt === Terrain.Grass || nt === Terrain.Forest || nt === Terrain.Ford) return true;
+            if (this.buildingAt(nx, ny)?.kind === 'pod') return true;
+            if (pendingExtras?.some((p) => p.tx === nx && p.ty === ny)) return true;
+          }
+        }
+      }
+      return false;
+    }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         const x = tx + dx;
@@ -799,7 +858,7 @@ export class World {
         if (this.occupant[this.map.index(x, y)] !== 0) return false;
       }
     }
-    if (!BUILDINGS[kind].needsWater) return true;
+    if (!def.needsWater) return true;
     // A fishery needs a shore: some water right next to the footprint.
     for (let dy = -1; dy <= size; dy++) {
       for (let dx = -1; dx <= size; dx++) {
@@ -823,6 +882,73 @@ export class World {
     return n;
   }
 
+  /** Living, finished Era Monuments owned by `faction`. */
+  finishedMonuments(faction: FactionId): Building[] {
+    return this.buildings.filter((b) => b.faction === faction && b.done && b.hp > 0 && isMonumentKind(b.kind));
+  }
+
+  private monumentSum(faction: FactionId, pick: (p: MonumentProfile) => number | undefined): number {
+    let total = 0;
+    for (const b of this.buildings) {
+      if (b.faction !== faction || !b.done || b.hp <= 0 || !isMonumentKind(b.kind)) continue;
+      const p = monumentProfile(faction, b.kind);
+      if (p) total += pick(p) ?? 0;
+    }
+    return total;
+  }
+
+  private monumentMax(faction: FactionId, pick: (p: MonumentProfile) => number | undefined): number {
+    let best = 0;
+    for (const b of this.buildings) {
+      if (b.faction !== faction || !b.done || b.hp <= 0 || !isMonumentKind(b.kind)) continue;
+      const p = monumentProfile(faction, b.kind);
+      if (p) best = Math.max(best, pick(p) ?? 0);
+    }
+    return best;
+  }
+
+  /** Effective defensive firing range in sub-units for `turn`, garrisoned buildings, and firing Monuments. */
+  towerRangeFor(faction: FactionId): number {
+    return TOWER_RANGE + this.monumentSum(faction, (p) => p.towerRangeBonus) * SUB;
+  }
+
+  /** Effective Dobrogea beach ability radius in sub-units. */
+  plajaRadiusFor(faction: FactionId): number {
+    const bonus = this.monumentSum(faction, (p) => p.plajaRadiusBonusPercent);
+    return bonus > 0 ? Math.floor((BEACH_RADIUS * (100 + bonus)) / 100) : BEACH_RADIUS;
+  }
+
+  /** Effective wood & food cost to advance into the next era for `faction`. */
+  eraCost(faction: FactionId): { lemn: number; prune: number } {
+    const next = ERAS[this.era[faction] + 1];
+    if (!next) return { lemn: 0, prune: 0 };
+    const discount = Math.min(90, this.monumentSum(faction, (p) => p.eraTechCostDiscountPercent));
+    if (discount <= 0) return { lemn: next.advanceLemn, prune: next.advancePrune };
+    return {
+      lemn: Math.floor((next.advanceLemn * (100 - discount)) / 100),
+      prune: Math.floor((next.advancePrune * (100 - discount)) / 100),
+    };
+  }
+
+  /** Effective bribe prune cost for `faction`. */
+  bribeCost(faction: FactionId): number {
+    const discount = Math.min(90, this.monumentSum(faction, (p) => p.bribeCostDiscountPercent));
+    return discount > 0 ? Math.max(1, Math.floor((BRIBE_PRUNE * (100 - discount)) / 100)) : BRIBE_PRUNE;
+  }
+
+  /** Effective research cost for `techId` owned by `faction`. */
+  researchCost(faction: FactionId, techId: TechId): { lemn: number; prune: number; credinta: number } {
+    const def = TECHS[techId];
+    if (!def) return { lemn: 0, prune: 0, credinta: 0 };
+    const discount = Math.min(90, this.monumentSum(faction, (p) => p.eraTechCostDiscountPercent));
+    const scale = (v: number) => (discount > 0 ? Math.floor((v * (100 - discount)) / 100) : v);
+    return {
+      lemn: scale(def.costLemn),
+      prune: scale(def.costPrune),
+      credinta: def.costCredinta ?? 0,
+    };
+  }
+
   /** A price in this faction's current era (half in the Epoca de Aur, dearer today). */
   private price(faction: FactionId, base: number): number {
     return Math.ceil((base * ERAS[this.era[faction]]!.costPercent) / 100);
@@ -830,14 +956,29 @@ export class World {
 
   buildingCost(faction: FactionId, kind: BuildingKind): number {
     const base = BUILDINGS[kind].costLemn;
-    const scaled = kind === 'biserica' ? Math.round((base * CHURCHES[faction].costPercent) / 100) : base;
+    let scaled = base;
+    if (kind === 'biserica') {
+      scaled = Math.round((base * CHURCHES[faction].costPercent) / 100);
+    } else if (isMonumentKind(kind)) {
+      const profile = monumentProfile(faction, kind);
+      scaled = Math.round((base * (profile?.costPercent ?? 100)) / 100);
+    }
     return this.price(faction, scaled);
   }
 
   buildingFoodCost(faction: FactionId, kind: BuildingKind): number {
     const base = BUILDINGS[kind].costPrune ?? 0;
-    const scaled = Math.round((base * (kind === 'biserica' ? CHURCHES[faction].costPercent : 100)) / 100);
-    return this.price(faction, scaled);
+    let pct = 100;
+    let onStartFee = 0;
+    if (kind === 'biserica') {
+      pct = CHURCHES[faction].costPercent;
+    } else if (isMonumentKind(kind)) {
+      const profile = monumentProfile(faction, kind);
+      pct = profile?.pruneCostPercent ?? profile?.costPercent ?? 100;
+      onStartFee = profile?.onStartPruneFee ?? 0;
+    }
+    const scaled = Math.round((base * pct) / 100);
+    return this.price(faction, scaled) + onStartFee;
   }
 
   private priestPoolCount(faction: FactionId): number {
@@ -861,7 +1002,12 @@ export class World {
 
   trainTime(faction: FactionId, kind: UnitKind): number {
     const base = FACTIONS[faction].units[kind].trainTicks;
-    return Math.ceil((base * ERAS[this.era[faction]]!.trainTimePercent) / 100);
+    let ticks = Math.ceil((base * ERAS[this.era[faction]]!.trainTimePercent) / 100);
+    if (kind === 'smecher') {
+      const discount = Math.min(90, this.monumentSum(faction, (p) => p.smecherTrainDiscountPercent));
+      if (discount > 0) ticks = Math.max(1, Math.floor((ticks * (100 - discount)) / 100));
+    }
+    return ticks;
   }
 
   /** How many people the faction has room for. */
@@ -869,14 +1015,21 @@ export class World {
     let houses = 0;
     let hans = 0;
     let blocks = 0;
+    let monumentPop = 0;
     for (const b of this.buildings) {
       if (b.faction !== faction || !b.done) continue;
       if (b.kind === 'casa') houses++;
       else if (b.kind === 'han') hans++;
       else if (b.kind === 'bloc') blocks++;
+      else if (isMonumentKind(b.kind)) {
+        monumentPop += monumentProfile(faction, b.kind)?.popCapBonus ?? 0;
+      }
     }
     const maxCap = houses > 0 || hans > 0 ? MAX_UNIT_CAP + 12 : MAX_UNIT_CAP;
-    return Math.min(maxCap, BASE_UNIT_CAP + houses * UNITS_PER_CASA + hans * UNITS_PER_HAN + blocks * UNITS_PER_BLOC);
+    return (
+      Math.min(maxCap, BASE_UNIT_CAP + houses * UNITS_PER_CASA + hans * UNITS_PER_HAN + blocks * UNITS_PER_BLOC) +
+      monumentPop
+    );
   }
 
   hasTech(faction: FactionId, techId: TechId): boolean {
@@ -914,14 +1067,19 @@ export class World {
     if (this.hasTech(faction, techId)) return false;
     if (this.buildings.some((b) => b.faction === faction && b.researching === techId)) return false;
     const stock = this.stock[faction];
-    return stock.lemn >= def.costLemn && stock.prune >= def.costPrune && stock.credinta >= (def.costCredinta ?? 0);
+    const cost = this.researchCost(faction, techId);
+    return stock.lemn >= cost.lemn && stock.prune >= cost.prune && stock.credinta >= cost.credinta;
   }
 
-  /** Whether the faction's era knows how to build this at all. */
+  /** Whether the faction's era knows how to build this at all (and Monument limit-1 holds). */
   canBuild(faction: FactionId, kind: BuildingKind): boolean {
     const def = BUILDINGS[kind];
     if (kind === 'curte' || (def.only && def.only !== faction)) return false;
-    return this.era[faction] >= def.era;
+    if (this.era[faction] < def.era) return false;
+    if (isMonumentKind(kind) && this.buildings.some((b) => b.faction === faction && b.kind === kind && b.hp > 0)) {
+      return false;
+    }
+    return true;
   }
 
   canAfford(faction: FactionId, kind: BuildingKind): boolean {
@@ -972,13 +1130,14 @@ export class World {
     const next = ERAS[this.era[faction] + 1];
     if (!court || !next || court.advanceLeft > 0) return false;
     const stock = this.stock[faction];
-    return stock.lemn >= next.advanceLemn && stock.prune >= next.advancePrune;
+    const cost = this.eraCost(faction);
+    return stock.lemn >= cost.lemn && stock.prune >= cost.prune;
   }
 
   /** Whether there is something at this building a bribe could hurry along. */
   canBribe(faction: FactionId, building: Building): boolean {
     if (building.faction !== faction || this.era[faction] < BRIBE_ERA) return false;
-    if (this.stock[faction].prune < BRIBE_PRUNE) return false;
+    if (this.stock[faction].prune < this.bribeCost(faction)) return false;
     return this.isBusy(building);
   }
 
@@ -998,7 +1157,10 @@ export class World {
       if (building.kind === 'livada' && building.hp >= building.maxHp) return 'plums';
       if (building.hp < building.maxHp) return 'build';
       if (building.kind === 'livada') return 'plums';
-      if ((building.kind === 'turn' || building.kind === 'biserica') && this.canGarrison(faction, building)) {
+      if (
+        (building.kind === 'turn' || building.kind === 'biserica' || isMonumentKind(building.kind)) &&
+        this.canGarrison(faction, building)
+      ) {
         return 'garrison';
       }
       return 'move';
@@ -1081,11 +1243,16 @@ export class World {
 
   placeBuilding(kind: BuildingKind, faction: FactionId, tx: number, ty: number, done: boolean): Building {
     const def = BUILDINGS[kind];
-    let maxHp = Math.floor((def.hp * FACTIONS[faction].buildingHpPercent) / 100);
+    const mProfile = monumentProfile(faction, kind);
+    const baseHp = mProfile
+      ? (mProfile.hpOverride ?? Math.round((def.hp * (mProfile.hpPercent ?? 100)) / 100))
+      : def.hp;
+    let maxHp = Math.floor((baseHp * FACTIONS[faction].buildingHpPercent) / 100);
     if (kind === 'biserica') maxHp = Math.floor((maxHp * CHURCHES[faction].hpPercent) / 100);
     if (this.hasTech(faction, 'zidarie')) maxHp = Math.floor(maxHp * 1.25);
     let buildTicks = Math.floor((def.buildTicks * FACTIONS[faction].buildTimePercent) / 100);
     if (kind === 'biserica') buildTicks = Math.floor((buildTicks * CHURCHES[faction].buildTimePercent) / 100);
+    if (mProfile?.buildTimePercent) buildTicks = Math.floor((buildTicks * mProfile.buildTimePercent) / 100);
     const building: Building = {
       id: this.nextId++,
       kind,
@@ -1102,6 +1269,7 @@ export class World {
       sawLeft: 0,
       advanceLeft: 0,
       faithTick: 0,
+      monumentTick: 0,
       rally: null,
       researching: null,
       researchLeft: 0,
@@ -1115,6 +1283,7 @@ export class World {
         this.occupant[i] = building.id;
         if (def.blocks) this.map.blocked[i] = 1;
         if (kind === 'poarta') this.map.gateOwner[i] = fCode;
+        if (kind === 'pod' && done) this.map.bridge[i] = 1;
       }
     }
     return building;
@@ -1148,7 +1317,8 @@ export class World {
       const capital = this.era.tara >= LAST_ERA && this.courtOf('tara') ? this.stock.tara : null;
       for (const faction of PLAYABLE_FACTION_IDS) {
         if (this.era[faction] < LAST_ERA || !this.courtOf(faction)) continue;
-        let amount = FUNDS_AMOUNT;
+        const fundsBonus = this.monumentSum(faction, (p) => p.euFundsBonusPercent);
+        let amount = fundsBonus > 0 ? Math.floor((FUNDS_AMOUNT * (100 + fundsBonus)) / 100) : FUNDS_AMOUNT;
         if (capital && faction !== 'tara') {
           amount -= CAPITAL_TAX;
           capital.lemn += CAPITAL_TAX;
@@ -1244,8 +1414,9 @@ export class World {
       case 'advance': {
         if (!this.canAdvance(command.faction)) break;
         const next = ERAS[this.era[command.faction] + 1]!;
-        this.stock[command.faction].lemn -= next.advanceLemn;
-        this.stock[command.faction].prune -= next.advancePrune;
+        const cost = this.eraCost(command.faction);
+        this.stock[command.faction].lemn -= cost.lemn;
+        this.stock[command.faction].prune -= cost.prune;
         const slow = FACTIONS[command.faction].buildTimePercent;
         this.courtOf(command.faction)!.advanceLeft = Math.floor((next.advanceTicks * slow) / 100);
         break;
@@ -1386,25 +1557,66 @@ export class World {
 
   private applyBuild(command: Extract<Command, { type: 'build' }>): void {
     if (!this.canBuild(command.faction, command.kind)) return;
-    if (!this.canPlace(command.kind, command.tx, command.ty)) return;
+    if (!this.canPlace(command.kind, command.tx, command.ty, command.faction)) return;
     if (!this.canAfford(command.faction, command.kind)) return;
     this.stock[command.faction].lemn -= this.buildingCost(command.faction, command.kind);
     this.stock[command.faction].prune -= this.buildingFoodCost(command.faction, command.kind);
     const building = this.placeBuilding(command.kind, command.faction, command.tx, command.ty, false);
+    if (isMonumentKind(command.kind)) {
+      this.events.push({
+        type: 'monumentStarted',
+        faction: command.faction,
+        kind: command.kind,
+        buildingId: building.id,
+      });
+      if ((monumentProfile(command.faction, command.kind)?.onStartPruneFee ?? 0) > 0) {
+        this.events.push({
+          type: 'monumentQuirk',
+          faction: command.faction,
+          kind: command.kind,
+          buildingId: building.id,
+          kindTag: 'fee',
+        });
+      }
+    }
     for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, building);
+  }
+
+  private isTileReachable(unit: Unit, goalIdx: number): boolean {
+    const w = this.map.width;
+    const ux = Math.floor(unit.x / SUB);
+    const uy = Math.floor(unit.y / SUB);
+    if (goalIdx === this.map.index(ux, uy)) return true;
+    const gx = goalIdx % w;
+    const gy = (goalIdx - gx) / w;
+    const path = findPath(this.map, ux, uy, gx, gy, factionCode(unit.faction));
+    return path.length > 0 && path[path.length - 1] === goalIdx;
   }
 
   private applyBuildLine(command: Extract<Command, { type: 'buildLine' }>): void {
     if (!this.canBuild(command.faction, command.kind)) return;
     const placed: Building[] = [];
     for (const [tx, ty] of command.tiles) {
-      if (!this.canPlace(command.kind, tx, ty) || !this.canAfford(command.faction, command.kind)) continue;
+      if (!this.canPlace(command.kind, tx, ty, command.faction, placed) || !this.canAfford(command.faction, command.kind)) continue;
       this.stock[command.faction].lemn -= this.buildingCost(command.faction, command.kind);
       this.stock[command.faction].prune -= this.buildingFoodCost(command.faction, command.kind);
       placed.push(this.placeBuilding(command.kind, command.faction, tx, ty, false));
     }
     if (placed.length > 0) {
-      for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, placed[0]!);
+      const candidates =
+        placed.length > 1 ? [placed[0]!, placed[placed.length - 1]!, ...placed.slice(1, -1)] : placed;
+      for (const unit of this.ownUnits(command.faction, command.unitIds)) {
+        const taken = this.unitDestinations(unit.id);
+        let chosen: Building | undefined;
+        for (const b of candidates) {
+          const approach = this.approachTile(b, unit, taken);
+          if (approach !== -1 && (candidates.length === 1 || this.isTileReachable(unit, approach))) {
+            chosen = b;
+            break;
+          }
+        }
+        this.orderBuild(unit, chosen ?? placed[0]!);
+      }
     }
   }
 
@@ -1412,10 +1624,10 @@ export class World {
     const building = this.getBuilding(buildingId);
     if (!building || building.faction !== faction) return;
     if (building.researching) {
-      const def = TECHS[building.researching];
-      this.stock[faction].lemn += def.costLemn;
-      this.stock[faction].prune += def.costPrune;
-      this.stock[faction].credinta += def.costCredinta ?? 0;
+      const cost = this.researchCost(faction, building.researching);
+      this.stock[faction].lemn += cost.lemn;
+      this.stock[faction].prune += cost.prune;
+      this.stock[faction].credinta += cost.credinta;
       building.researching = null;
       building.researchLeft = 0;
       building.researchTarget = undefined;
@@ -1443,11 +1655,17 @@ export class World {
     const building = this.getBuilding(buildingId);
     if (!building || !this.canResearch(faction, building, techId)) return;
     const def = TECHS[techId];
-    this.stock[faction].lemn -= def.costLemn;
-    this.stock[faction].prune -= def.costPrune;
-    this.stock[faction].credinta -= def.costCredinta ?? 0;
+    const cost = this.researchCost(faction, techId);
+    this.stock[faction].lemn -= cost.lemn;
+    this.stock[faction].prune -= cost.prune;
+    this.stock[faction].credinta -= cost.credinta;
     building.researching = techId;
-    building.researchLeft = Math.floor((def.researchTicks * FACTIONS[faction].buildTimePercent) / 100);
+    let ticks = Math.floor((def.researchTicks * FACTIONS[faction].buildTimePercent) / 100);
+    const timeDiscount = Math.min(90, this.monumentSum(faction, (p) => p.techTimeDiscountPercent));
+    if (timeDiscount > 0) {
+      ticks = Math.max(1, Math.floor((ticks * (100 - timeDiscount)) / 100));
+    }
+    building.researchLeft = ticks;
     building.researchTarget = targetFaction ?? this.pickRivalTarget(faction);
   }
 
@@ -1495,9 +1713,13 @@ export class World {
   private applyBribe(faction: FactionId, buildingId: number): void {
     const building = this.getBuilding(buildingId);
     if (!building || !this.canBribe(faction, building)) return;
-    this.stock[faction].prune -= BRIBE_PRUNE;
+    this.stock[faction].prune -= this.bribeCost(faction);
     // Sometimes the plums are taken and nothing moves. That is the era.
-    const pocketedOneIn = this.hasTech(faction, 'pila') ? 10 : BRIBE_POCKETED_ONE_IN;
+    const monumentSuccess = this.monumentMax(faction, (p) => p.bribeSuccessOverride);
+    const pocketedOneIn = Math.max(
+      this.hasTech(faction, 'pila') ? 10 : BRIBE_POCKETED_ONE_IN,
+      monumentSuccess > 0 ? monumentSuccess + 1 : 0,
+    );
     const worked = this.rng.int(pocketedOneIn) !== 0;
     if (worked) {
       this.hurry(building);
@@ -1518,14 +1740,66 @@ export class World {
     );
   }
 
-  /** Mark a building completed and trigger completion quirks (such as Voroneț). */
+  /** Mark a building completed and trigger completion quirks (Voroneț and Monuments). */
   private finishBuilding(building: Building): void {
     building.buildLeft = 0;
     building.done = true;
+    if (building.kind === 'pod') {
+      const def = BUILDINGS[building.kind];
+      for (let dy = 0; dy < def.size; dy++) {
+        for (let dx = 0; dx < def.size; dx++) {
+          this.map.bridge[this.map.index(building.tx + dx, building.ty + dy)] = 1;
+        }
+      }
+    }
     this.events.push({ type: 'built', buildingId: building.id });
     if (building.kind === 'biserica' && CHURCHES[building.faction].quirk === 'voronet') {
       this.triggerChurchPeasantBuff(building, 'voronet');
     }
+    if (isMonumentKind(building.kind)) {
+      this.events.push({
+        type: 'monumentFinished',
+        faction: building.faction,
+        kind: building.kind,
+        buildingId: building.id,
+      });
+      const profile = monumentProfile(building.faction, building.kind);
+      if (profile?.onFinishPruneFee && profile.onFinishPruneFee > 0) {
+        const fee = Math.min(this.stock[building.faction].prune, profile.onFinishPruneFee);
+        this.stock[building.faction].prune -= fee;
+        this.events.push({
+          type: 'monumentQuirk',
+          faction: building.faction,
+          kind: building.kind,
+          buildingId: building.id,
+          kindTag: 'fee',
+        });
+      }
+      if (profile?.onFinishPauseTicks && profile.onFinishPauseTicks > 0) {
+        this.pauseNearbyUnits(building, profile.onFinishPauseTicks);
+        this.events.push({
+          type: 'monumentQuirk',
+          faction: building.faction,
+          kind: building.kind,
+          buildingId: building.id,
+          kindTag: 'pause',
+        });
+      }
+    }
+  }
+
+  /** Pause friendly living units within 6 tiles of `building` via `bowPause`. */
+  private pauseNearbyUnits(building: Building, ticks: number): number {
+    const center = buildingCenter(building);
+    const r2 = (6 * SUB) * (6 * SUB);
+    let affected = 0;
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.faction !== building.faction) continue;
+      if (distSq(center.x, center.y, u.x, u.y) > r2) continue;
+      u.bowPause = Math.max(u.bowPause, ticks);
+      affected++;
+    }
+    return affected;
   }
 
   /** Finish whatever the building is in the middle of. */
@@ -1671,15 +1945,17 @@ export class World {
       if (!court) return;
       const cx = (court.tx * 2 + BUILDINGS.curte.size) * HALF;
       const cy = (court.ty * 2 + BUILDINGS.curte.size) * HALF;
+      const radius = this.plajaRadiusFor(faction);
+      const feeMult = Math.max(1, this.monumentMax(faction, (p) => p.plajaFeeMultiplier));
       let tourists = 0;
       for (const enemy of this.units) {
         if (enemy.faction === faction || !isFighter(enemy.kind)) continue;
-        if (distSq(cx, cy, enemy.x, enemy.y) > BEACH_RADIUS * BEACH_RADIUS) continue;
+        if (distSq(cx, cy, enemy.x, enemy.y) > radius * radius) continue;
         enemy.stun = BEACH_STUN;
         tourists++;
       }
       if (tourists === 0) return;
-      this.stock[faction].prune += BEACH_FEE * tourists;
+      this.stock[faction].prune += BEACH_FEE * feeMult * tourists;
       this.events.push({ type: 'ability', faction, ability: 'plaja', unitId: 0, count: tourists });
     } else if (def.id === 'taunt') {
       const taunter = unitId === undefined ? undefined : this.getUnit(unitId);
@@ -1697,7 +1973,12 @@ export class World {
     }
 
     this.stock[faction].palinca -= def.costPalinca;
-    this.abilityCooldown[faction] = def.cooldownTicks;
+    let cooldown = def.cooldownTicks;
+    if (def.id === 'iures') {
+      const discount = Math.min(90, this.monumentSum(faction, (p) => p.iuresCooldownDiscountPercent));
+      if (discount > 0) cooldown = Math.max(1, Math.floor((cooldown * (100 - discount)) / 100));
+    }
+    this.abilityCooldown[faction] = cooldown;
   }
 
   // --- Orders -----------------------------------------------------------------
@@ -2406,6 +2687,10 @@ export class World {
     if (attacker.blessedTicks > 0 && CHURCHES[attacker.faction].blessingDamageBonusPercent > 0) {
       damage = Math.floor((damage * (100 + CHURCHES[attacker.faction].blessingDamageBonusPercent)) / 100);
     }
+    if (isFighter(attacker.kind) && attacker.damage > 0) {
+      const armyBonus = this.monumentSum(attacker.faction, (p) => p.armyDamageBonusPercent);
+      if (armyBonus > 0) damage = Math.floor((damage * (100 + armyBonus)) / 100);
+    }
     const victim = (target.unit ?? target.building).faction;
     if (isRival(attacker.faction, victim)) damage = Math.floor((damage * RIVAL_DAMAGE_PERCENT) / 100);
     if (this.hasEnemySmecherNearby(attacker)) damage = Math.max(1, Math.floor((damage * 4) / 5));
@@ -2413,25 +2698,69 @@ export class World {
     if (target.unit) {
       this.applyUnitDamage(target.unit, damage);
     } else {
-      const b = target.building;
-      const size = BUILDINGS[b.kind].size;
-      b.hp -= damage;
-      this.events.push({
-        type: 'hit',
-        x: Math.min(Math.max(attacker.x, b.tx * SUB), (b.tx + size) * SUB),
-        y: Math.min(Math.max(attacker.y, b.ty * SUB), (b.ty + size) * SUB),
-      });
+      this.applyBuildingDamage(target.building, damage, attacker);
     }
   }
 
-  /** Apply incoming damage modifiers (shield, blessing, Ardeal Camera împăcării) to a target unit. */
+  /** Apply incoming damage modifiers (wall/tower reinforcement and nearby Monument aura) to a building. */
+  private applyBuildingDamage(building: Building, baseDamage: number, attacker: Unit): void {
+    let damage = baseDamage;
+    if (building.kind === 'zid' || building.kind === 'poarta' || building.kind === 'turn') {
+      const wallBonus = this.monumentSum(building.faction, (p) => p.wallTowerHpPercent);
+      if (wallBonus > 0) damage = Math.max(1, Math.floor((damage * 100) / (100 + wallBonus)));
+    }
+    const nearbyArmor = this.nearbyMonumentBuildingArmor(building);
+    if (nearbyArmor > 0) {
+      damage = Math.max(1, Math.floor((damage * (100 - Math.min(75, nearbyArmor))) / 100));
+    }
+    const size = BUILDINGS[building.kind].size;
+    building.hp -= damage;
+    this.events.push({
+      type: 'hit',
+      x: Math.min(Math.max(attacker.x, building.tx * SUB), (building.tx + size) * SUB),
+      y: Math.min(Math.max(attacker.y, building.ty * SUB), (building.ty + size) * SUB),
+    });
+  }
+
+  private nearbyMonumentBuildingArmor(target: Building): number {
+    const tc = buildingCenter(target);
+    const r2 = (6 * SUB) * (6 * SUB);
+    let armor = 0;
+    for (const b of this.buildings) {
+      if (b.faction !== target.faction || !b.done || b.hp <= 0 || !isMonumentKind(b.kind)) continue;
+      const pct = monumentProfile(target.faction, b.kind)?.nearbyBuildingArmorPercent ?? 0;
+      if (pct <= 0) continue;
+      const mc = buildingCenter(b);
+      if (distSq(mc.x, mc.y, tc.x, tc.y) <= r2) armor += pct;
+    }
+    return armor;
+  }
+
+  /** Apply incoming damage modifiers (shield, blessing, Ardeal Camera împăcării, Monument armor aura) to a target unit. */
   private applyUnitDamage(target: Unit, baseDamage: number): void {
     let damage = baseDamage;
     if (target.shield > 0) damage = Math.max(1, damage >> 1);
     if (target.blessedTicks > 0) damage = Math.max(1, Math.floor((damage * 70) / 100));
     if (this.hasChurchArmorAura(target)) damage = Math.max(1, Math.floor((damage * 85) / 100));
+    if (isFighter(target.kind)) {
+      const armor = this.nearbyMonumentFighterArmor(target);
+      if (armor > 0) damage = Math.max(1, Math.floor((damage * (100 - Math.min(75, armor))) / 100));
+    }
     target.hp -= damage;
     this.events.push({ type: 'hit', x: target.x, y: target.y });
+  }
+
+  private nearbyMonumentFighterArmor(unit: Unit): number {
+    const r2 = (6 * SUB) * (6 * SUB);
+    let armor = 0;
+    for (const b of this.buildings) {
+      if (b.faction !== unit.faction || !b.done || b.hp <= 0 || !isMonumentKind(b.kind)) continue;
+      const pct = monumentProfile(unit.faction, b.kind)?.nearbyFighterArmorPercent ?? 0;
+      if (pct <= 0) continue;
+      const c = buildingCenter(b);
+      if (distSq(c.x, c.y, unit.x, unit.y) <= r2) armor += pct;
+    }
+    return armor;
   }
 
   private hasChurchArmorAura(unit: Unit): boolean {
@@ -2458,12 +2787,13 @@ export class World {
       this.units.splice(i, 1);
     }
     const fallen: FactionId[] = [];
+    let bridgeRemoved = false;
     for (let i = this.buildings.length - 1; i >= 0; i--) {
       const building = this.buildings[i]!;
       if (building.hp > 0) continue;
       const wasFinishedChurch = building.kind === 'biserica' && building.done;
       const owner = building.faction;
-      this.removeBuilding(i);
+      if (this.removeBuilding(i)) bridgeRemoved = true;
       if (wasFinishedChurch) {
         const lost = Math.min(this.stock[owner].credinta, FAITH_CHURCH_LOSS);
         this.stock[owner].credinta -= lost;
@@ -2483,7 +2813,7 @@ export class World {
       // No court, no principality: its buildings stand empty no more and its people go home.
       // Buildings first: tearing down a shelter lets its peasants out, and they must go home too.
       for (let i = this.buildings.length - 1; i >= 0; i--) {
-        if (this.buildings[i]!.faction === faction) this.removeBuilding(i);
+        if (this.buildings[i]!.faction === faction && this.removeBuilding(i)) bridgeRemoved = true;
       }
       for (let i = this.units.length - 1; i >= 0; i--) {
         const unit = this.units[i]!;
@@ -2498,6 +2828,7 @@ export class World {
       }
       this.events.push({ type: 'eliminated', faction });
     }
+    if (bridgeRemoved) this.rescueStrandedUnits();
     if (fallen.length > 0 && this.winner === null) {
       const alive = this.alive();
       if (alive.length === 1) {
@@ -2508,7 +2839,7 @@ export class World {
     }
   }
 
-  private removeBuilding(index: number): void {
+  private removeBuilding(index: number): boolean {
     const building = this.buildings[index]!;
     if (building.garrison && building.garrison.length > 0) {
       this.applyUngarrison(building.faction, building.id, false, true);
@@ -2520,10 +2851,88 @@ export class World {
         this.occupant[t] = 0;
         this.map.blocked[t] = 0;
         this.map.gateOwner[t] = 0;
+        this.map.bridge[t] = 0;
       }
     }
     this.buildings.splice(index, 1);
     this.events.push({ type: 'destroyed', buildingId: building.id, faction: building.faction });
+    return building.kind === 'pod';
+  }
+
+  /** Nudge any living unit stranded on a now-impassable tile and refresh or cancel in-flight paths crossing collapsed tiles. */
+  private rescueStrandedUnits(): void {
+    const w = this.map.width;
+    for (const u of this.units) {
+      if (u.hp <= 0) continue;
+      const fCode = factionCode(u.faction);
+      const tx = Math.floor(u.x / SUB);
+      const ty = Math.floor(u.y / SUB);
+      if (!this.map.isPassable(tx, ty, fCode)) {
+        let spot = nearestPassable(this.map, tx, ty, undefined, fCode);
+        if (spot === -1) spot = nearestPassable(this.map, tx, ty);
+        if (spot === -1) continue;
+        const nx = spot % w;
+        const ny = (spot - nx) / w;
+        u.x = nx * SUB + HALF;
+        u.y = ny * SUB + HALF;
+        u.prevX = u.x;
+        u.prevY = u.y;
+        u.path.length = 0;
+        if (
+          u.order.type === 'move' ||
+          u.order.type === 'attackMove' ||
+          u.order.type === 'build' ||
+          u.order.type === 'garrison'
+        ) {
+          u.order = { type: 'idle' };
+        }
+        continue;
+      }
+      if (u.path.length === 0) continue;
+      let pathBlocked = false;
+      for (let i = 0; i < u.path.length; i++) {
+        const idx = u.path[i]!;
+        const px = idx % w;
+        const py = (idx - px) / w;
+        if (!this.map.isPassable(px, py, fCode)) {
+          pathBlocked = true;
+          break;
+        }
+      }
+      if (!pathBlocked) continue;
+
+      const goal = u.path[0]!;
+      const gx = goal % w;
+      const gy = (goal - gx) / w;
+      if (!this.map.isPassable(gx, gy, fCode)) {
+        u.path.length = 0;
+        if (
+          u.order.type === 'move' ||
+          u.order.type === 'attackMove' ||
+          u.order.type === 'build' ||
+          u.order.type === 'garrison'
+        ) {
+          u.order = { type: 'idle' };
+        }
+        continue;
+      }
+
+      const rerouted = findPath(this.map, tx, ty, gx, gy, fCode).reverse();
+      if (rerouted.length === 0 || rerouted[0] !== goal) {
+        u.path =
+          rerouted.length > 0 && (u.order.type === 'gather' || u.order.type === 'attack' || u.order.type === 'convert')
+            ? rerouted
+            : [];
+        if (
+          u.path.length === 0 &&
+          (u.order.type === 'move' || u.order.type === 'attackMove' || u.order.type === 'build' || u.order.type === 'garrison')
+        ) {
+          u.order = { type: 'idle' };
+        }
+      } else {
+        u.path = rerouted;
+      }
+    }
   }
 
   // --- Economy ----------------------------------------------------------------
@@ -2553,9 +2962,14 @@ export class World {
       let rate = this.buff[unit.faction] > 0 ? WORK_RATE_BUFFED : WORK_RATE;
       if (unit.workBoost > 0) rate = Math.floor((rate * 120) / 100);
       if (this.hasTech(unit.faction, 'acatist_recolta')) rate = Math.floor((rate * 120) / 100);
+      const gatherBonus = this.monumentSum(unit.faction, (p) => p.gatherBonusPercent);
+      if (gatherBonus > 0) rate = Math.floor((rate * (100 + gatherBonus)) / 100);
       order.work -= rate;
       if (order.work > 0) return;
-      const carry = this.hasTech(unit.faction, 'topor') ? CARRY + 2 : CARRY;
+      const carry =
+        CARRY +
+        (this.hasTech(unit.faction, 'topor') ? 2 : 0) +
+        this.monumentSum(unit.faction, (p) => p.carryBonus);
       let amount = carry;
       if (order.resource === 'lemn') {
         amount = Math.min(carry, this.map.wood[order.tile]!);
@@ -2620,13 +3034,18 @@ export class World {
     unit.order = { type: 'idle' };
   }
 
-  private findAdjacentUnfinishedWall(faction: FactionId, tx: number, ty: number): Building | undefined {
+  private findAdjacentUnfinishedChain(
+    unit: Unit,
+    tx: number,
+    ty: number,
+    kinds: readonly BuildingKind[],
+  ): Building | undefined {
     let best: Building | undefined;
     let bestDist = Infinity;
     for (const b of this.buildings) {
-      if (b.done || b.faction !== faction || (b.kind !== 'zid' && b.kind !== 'poarta')) continue;
+      if (b.done || b.faction !== unit.faction || !kinds.includes(b.kind)) continue;
       const dist = Math.abs(b.tx - tx) + Math.abs(b.ty - ty);
-      if (dist <= 3 && dist < bestDist) {
+      if (dist <= 3 && dist < bestDist && this.approachTile(b, unit) !== -1) {
         bestDist = dist;
         best = b;
       }
@@ -2652,15 +3071,26 @@ export class World {
     if (this.debuffs[unit.faction].dosar > 0 && this.tick % 3 === 0) {
       return;
     }
+    const buildBonus = this.monumentSum(unit.faction, (p) => p.buildSpeedBonusPercent);
     if (!building.done) {
-      building.buildLeft -= unit.workBoost > 0 && this.tick % 5 === 0 ? 2 : 1;
+      let progress = unit.workBoost > 0 && this.tick % 5 === 0 ? 2 : 1;
+      if (buildBonus > 0) {
+        progress += Math.floor(((this.tick + 1) * buildBonus) / 100) - Math.floor((this.tick * buildBonus) / 100);
+      }
+      building.buildLeft -= progress;
       if (building.buildLeft <= 0) {
         this.finishBuilding(building);
-        if (building.kind === 'zid' || building.kind === 'poarta') {
-          const nextWall = this.findAdjacentUnfinishedWall(unit.faction, building.tx, building.ty);
-          if (nextWall) {
+        const chainKinds: readonly BuildingKind[] | null =
+          building.kind === 'zid' || building.kind === 'poarta'
+            ? ['zid', 'poarta']
+            : building.kind === 'pod'
+              ? ['pod']
+              : null;
+        if (chainKinds) {
+          const nextLink = this.findAdjacentUnfinishedChain(unit, building.tx, building.ty, chainKinds);
+          if (nextLink) {
             const savedResume = order.resume;
-            this.orderBuild(unit, nextWall);
+            this.orderBuild(unit, nextLink);
             if (unit.order.type === 'build' && savedResume) {
               unit.order.resume = savedResume;
             }
@@ -2672,7 +3102,9 @@ export class World {
       if (this.tick % 25 === 0 && this.stock[unit.faction].lemn > 0) {
         this.stock[unit.faction].lemn--;
       }
-      building.hp = Math.min(building.maxHp, building.hp + (unit.workBoost > 0 ? 6 : 5));
+      let repair = unit.workBoost > 0 ? 6 : 5;
+      if (buildBonus > 0) repair = Math.floor((repair * (100 + buildBonus)) / 100);
+      building.hp = Math.min(building.maxHp, building.hp + repair);
     }
     if (building.done && building.hp >= building.maxHp) {
       const resume = order.resume;
@@ -2803,12 +3235,18 @@ export class World {
     }
 
     const garrisoned = building.garrison?.length ?? 0;
-    if (building.kind === 'turn' || ((building.kind === 'curte' || building.kind === 'biserica') && garrisoned > 0)) {
+    const mProfile = monumentProfile(building.faction, building.kind);
+    const firesDefensively =
+      building.kind === 'turn' ||
+      ((building.kind === 'curte' || building.kind === 'biserica' || isMonumentKind(building.kind)) && garrisoned > 0) ||
+      Boolean(mProfile?.firesArrows);
+    if (firesDefensively) {
       if (building.sawLeft > 0) building.sawLeft--;
       if (building.sawLeft <= 0) {
         const center = buildingCenter(building);
+        const range = this.towerRangeFor(building.faction);
         let bestEnemy: Unit | undefined;
-        let bestD2 = TOWER_RANGE * TOWER_RANGE;
+        let bestD2 = range * range;
         for (const u of this.units) {
           if (u.hp <= 0 || u.faction === building.faction) continue;
           const d2 = distSq(center.x, center.y, u.x, u.y);
@@ -2818,7 +3256,7 @@ export class World {
           }
         }
         if (bestEnemy) {
-          const baseDmg = building.kind === 'turn' ? TOWER_BASE_DAMAGE : 4;
+          const baseDmg = building.kind === 'turn' || mProfile?.firesArrows ? TOWER_BASE_DAMAGE : 4;
           const dmg = baseDmg + this.era[building.faction] * 2 + garrisoned * TOWER_GARRISON_DAMAGE;
           this.applyUnitDamage(bestEnemy, dmg);
           let cd = Math.max(6, TOWER_COOLDOWN - garrisoned);
@@ -2832,6 +3270,10 @@ export class World {
 
     if (building.kind === 'biserica') {
       this.stepChurch(building);
+    }
+
+    if (mProfile) {
+      this.stepMonument(building, mProfile);
     }
 
     if (building.kind === 'han' && this.tick % 15 === 0) {
@@ -2849,7 +3291,8 @@ export class World {
     if (building.kind === 'cherhana') {
       building.sawLeft--;
       if (building.sawLeft <= 0) {
-        building.sawLeft = CHERHANA_TICKS;
+        const bonus = this.monumentSum(building.faction, (p) => p.cherhanaSpeedBonusPercent);
+        building.sawLeft = bonus > 0 ? Math.max(1, Math.floor((CHERHANA_TICKS * 100) / (100 + bonus))) : CHERHANA_TICKS;
         stock.prune++;
       }
     }
@@ -2859,7 +3302,8 @@ export class World {
     if (building.kind === 'gater' && !powerOut) {
       building.sawLeft--;
       if (building.sawLeft <= 0) {
-        building.sawLeft = GATER_TICKS;
+        const bonus = this.monumentSum(building.faction, (p) => p.gaterCazanSpeedBonusPercent);
+        building.sawLeft = bonus > 0 ? Math.max(1, Math.floor((GATER_TICKS * 100) / (100 + bonus))) : GATER_TICKS;
         stock.lemn++;
       }
     }
@@ -2869,7 +3313,8 @@ export class World {
         if (stock.palinca < MAX_PALINCA && stock.prune >= DISTILL_PRUNE && stock.lemn >= DISTILL_LEMN) {
           stock.prune -= DISTILL_PRUNE;
           stock.lemn -= DISTILL_LEMN;
-          building.distillLeft = DISTILL_TICKS;
+          const bonus = this.monumentSum(building.faction, (p) => p.gaterCazanSpeedBonusPercent);
+          building.distillLeft = bonus > 0 ? Math.max(1, Math.floor((DISTILL_TICKS * 100) / (100 + bonus))) : DISTILL_TICKS;
         }
       } else {
         building.distillLeft--;
@@ -2877,6 +3322,60 @@ export class World {
           stock.palinca++;
           this.events.push({ type: 'distilled', buildingId: building.id });
         }
+      }
+    }
+  }
+
+  /** Step periodic Monument quirks: heal aura, building wear, resource trickle, and comedic pauses. */
+  private stepMonument(building: Building, profile: MonumentProfile): void {
+    building.monumentTick++;
+    const t = building.monumentTick;
+    const stock = this.stock[building.faction];
+
+    if ((profile.healAuraPer10 ?? 0) > 0 && t % 10 === 0) {
+      const center = buildingCenter(building);
+      const r2 = (5 * SUB) * (5 * SUB);
+      const heal = profile.healAuraPer10!;
+      for (const u of this.units) {
+        if (u.hp <= 0 || u.faction !== building.faction || u.hp >= u.maxHp) continue;
+        if (distSq(center.x, center.y, u.x, u.y) <= r2) {
+          u.hp = Math.min(u.maxHp, u.hp + heal);
+        }
+      }
+    }
+
+    if ((profile.periodicWearHp ?? 0) > 0 && (profile.periodicWearIntervalTicks ?? 0) > 0) {
+      if (t % profile.periodicWearIntervalTicks! === 0 && building.hp > 150) {
+        building.hp = Math.max(150, building.hp - profile.periodicWearHp!);
+      }
+    }
+
+    if ((profile.trickleIntervalTicks ?? 0) > 0 && t % profile.trickleIntervalTicks! === 0) {
+      const lemn = profile.trickleLemn ?? 0;
+      const prune = profile.tricklePrune ?? 0;
+      if (lemn > 0 || prune > 0) {
+        stock.lemn += lemn;
+        stock.prune += prune;
+        this.events.push({
+          type: 'monumentQuirk',
+          faction: building.faction,
+          kind: building.kind,
+          buildingId: building.id,
+          kindTag: 'trickle',
+        });
+      }
+    }
+
+    if ((profile.periodicPauseTicks ?? 0) > 0 && (profile.periodicPauseIntervalTicks ?? 0) > 0) {
+      if (t % profile.periodicPauseIntervalTicks! === 0) {
+        this.pauseNearbyUnits(building, profile.periodicPauseTicks!);
+        this.events.push({
+          type: 'monumentQuirk',
+          faction: building.faction,
+          kind: building.kind,
+          buildingId: building.id,
+          kindTag: 'pause',
+        });
       }
     }
   }
@@ -2894,7 +3393,10 @@ export class World {
         if (b.faction === faction && b.kind === 'biserica' && b.done && b.hp > 0 && b.id < building.id) rank++;
       }
       const weight = CHURCH_FAITH_WEIGHTS[Math.min(rank, CHURCH_FAITH_WEIGHTS.length - 1)]!;
-      const faithPercent = profile.faithPercent + (this.hasTech(faction, 'voronet_albastru') ? 20 : 0);
+      const faithPercent =
+        profile.faithPercent +
+        (this.hasTech(faction, 'voronet_albastru') ? 20 : 0) +
+        this.monumentSum(faction, (p) => p.faithBonusPercent);
       this.faithFrac[faction] += Math.floor((weight * faithPercent) / 100);
       if (this.faithFrac[faction] >= 100) {
         const gained = Math.floor(this.faithFrac[faction] / 100);
@@ -3008,17 +3510,38 @@ export class World {
   private walk(unit: Unit): void {
     if (unit.path.length === 0) return;
     const w = this.map.width;
-    const terrain = this.map.tiles[this.tileOf(unit)];
+    const tileIdx = this.tileOf(unit);
+    const terrain = this.map.tiles[tileIdx];
+    const onBridge = this.map.bridge[tileIdx] === 1;
+    let moveBonus = 0;
+    let fordFullSpeed = false;
+    let removeTraffic = false;
+    const unitIsFighter = isFighter(unit.kind);
+    for (const b of this.buildings) {
+      if (b.faction !== unit.faction || !b.done || b.hp <= 0 || !isMonumentKind(b.kind)) continue;
+      const p = monumentProfile(unit.faction, b.kind);
+      if (!p) continue;
+      if (p.moveSpeedBonusPercent) moveBonus += p.moveSpeedBonusPercent;
+      if (unitIsFighter && p.fighterSpeedBonusPercent) moveBonus += p.fighterSpeedBonusPercent;
+      if (p.fordFullSpeed) fordFullSpeed = true;
+      if (p.removeTraffic) removeTraffic = true;
+    }
+
     let budget = unit.speed;
-    if (terrain === Terrain.Forest) budget = unit.speed >> 1;
-    else if (terrain === Terrain.Ford) budget = Math.floor(unit.speed / 3);
+    if (!onBridge) {
+      if (terrain === Terrain.Forest) budget = unit.speed >> 1;
+      else if (terrain === Terrain.Ford && !fordFullSpeed) budget = Math.floor(unit.speed / 3);
+    }
     if (unit.speedBoost > 0) {
       budget = Math.floor((budget * 120) / 100);
     }
     if (this.hasNearbyStegar(unit)) {
       budget = Math.floor((budget * 115) / 100);
     }
-    if (FACTIONS[unit.faction].traffic && this.era[unit.faction] >= LAST_ERA) {
+    if (moveBonus > 0) {
+      budget = Math.floor((budget * (100 + moveBonus)) / 100);
+    }
+    if (FACTIONS[unit.faction].traffic && this.era[unit.faction] >= LAST_ERA && !removeTraffic) {
       // The present, near the capital: everybody is stuck in it together.
       const court = this.courtOf(unit.faction);
       if (court) {
@@ -3030,10 +3553,17 @@ export class World {
       }
     }
 
+    const fCode = factionCode(unit.faction);
     while (budget > 0 && unit.path.length > 0) {
       const next = unit.path[unit.path.length - 1]!;
       const tx = next % w;
       const ty = (next - tx) / w;
+      const curTx = Math.floor(unit.x / SUB);
+      const curTy = Math.floor(unit.y / SUB);
+      if ((tx !== curTx || ty !== curTy) && !this.map.isPassable(tx, ty, fCode)) {
+        unit.path.length = 0;
+        break;
+      }
       const dx = tx * SUB + HALF - unit.x;
       const dy = ty * SUB + HALF - unit.y;
       if (dx !== 0) unit.facing = dx > 0 ? 1 : -1;
@@ -3118,6 +3648,7 @@ export class World {
         b.sawLeft,
         b.advanceLeft,
         b.faithTick,
+        b.monumentTick,
         b.researchLeft ?? 0,
       );
       if (b.queueCredinta && b.queueCredinta.length > 0) {

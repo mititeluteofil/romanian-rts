@@ -1,15 +1,31 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clipForLine, SoundEngine } from '../src/audio/sound';
-import { FACTIONS } from '../src/data/factions';
+import { FACTIONS, PLAYABLE_FACTION_IDS } from '../src/data/factions';
+import { MONUMENTS, type MonumentKind } from '../src/data/monuments';
+import { IsoCameraControls } from '../src/input/IsoCameraControls';
 import {
   computeElevationField,
   isoToTile,
   LEGACY_SAVE_TILE_PX,
+  rotatedBounds,
+  rotateTile,
   tileToIso,
+  unrotateTile,
+  type CameraRotation,
 } from '../src/render/elevation';
-import { buildingLookForEra, getBuildingThumbnailUrl, thumbnailCacheKey, type SpriteAsset } from '../src/render/isoSprites';
+import { IsoRenderer, totalBuildTicks } from '../src/render/IsoRenderer';
+import {
+  buildingLookForEra,
+  buildProceduralBuildingSprite,
+  drawMonumentSprite,
+  getBuildingThumbnailUrl,
+  thumbnailCacheKey,
+  type SpriteAsset,
+} from '../src/render/isoSprites';
 import { SpriteRegistry } from '../src/render/spriteRegistry';
-import { generateRomania, Terrain } from '../src/sim/map';
+import { GameMap, generateRomania, Terrain } from '../src/sim/map';
+import { World } from '../src/sim/world';
+import { Minimap } from '../src/ui/minimap';
 
 describe('isometric elevation & projection', () => {
   const map = generateRomania(1600, 1);
@@ -86,6 +102,12 @@ describe('era building looks & art-ready SpriteRegistry', () => {
     expect(buildingLookForEra('biserica', 1)).toBe(0);
     expect(buildingLookForEra('biserica', 3)).toBe(0);
     expect(buildingLookForEra('biserica', 4)).toBe(1);
+
+    expect(buildingLookForEra('pod', 0)).toBe(0);
+    expect(buildingLookForEra('pod', 1)).toBe(1);
+    expect(buildingLookForEra('pod', 2)).toBe(1);
+    expect(buildingLookForEra('pod', 3)).toBe(2);
+    expect(buildingLookForEra('pod', 4)).toBe(2);
   });
 
   it('prefers faction-specific override > neutral override (with banner overlay) in SpriteRegistry', () => {
@@ -138,6 +160,13 @@ describe('building thumbnail cache', () => {
     expect(k1).not.toBe(k3);
 
     expect(thumbnailCacheKey('turn', 'tara', 0)).not.toBe(thumbnailCacheKey('turn', 'tara', 2));
+
+    const pod0 = thumbnailCacheKey('pod', 'moldova', 0);
+    const pod1 = thumbnailCacheKey('pod', 'moldova', 1);
+    const pod3 = thumbnailCacheKey('pod', 'moldova', 3);
+    expect(pod0).not.toBe(pod1);
+    expect(pod0).not.toBe(pod3);
+    expect(pod1).not.toBe(pod3);
   });
 
   it('caches faction colors separately', () => {
@@ -303,6 +332,686 @@ describe('priest audio routing & zero-404 guard', () => {
       sound.voice({ faction: 'moldova', unitKind: 'preot', kind: 'chant', text: 'Amin!' }, () => 0);
       await vi.advanceTimersByTimeAsync(10);
       expect(fetchedUrls).toEqual(['./voices/priest/manifest.json', './voices/priest/convert.mp3']);
+    } finally {
+      stubs.cleanup();
+    }
+  });
+});
+
+function installCanvasDocumentStub(): {
+  opsByCanvas: WeakMap<object, string[]>;
+  cleanup: () => void;
+} {
+  const opsByCanvas = new WeakMap<object, string[]>();
+  const origDocument = (globalThis as { document?: unknown }).document;
+  const fakeDocument = {
+    createElement: (tag: string) => {
+      if (tag !== 'canvas') throw new Error(`Unexpected element: ${tag}`);
+      const ops: string[] = [];
+      const canvas = {
+        width: 0,
+        height: 0,
+        toDataURL: (type = 'image/png') => `data:${type};base64,${ops.length}`,
+        getContext: () => ({
+          fillStyle: '#000',
+          strokeStyle: '#000',
+          lineWidth: 1,
+          imageSmoothingEnabled: true,
+          beginPath: () => ops.push('bp'),
+          closePath: () => ops.push('cp'),
+          moveTo: (x: number, y: number) => ops.push(`m:${x.toFixed(1)},${y.toFixed(1)}`),
+          lineTo: (x: number, y: number) => ops.push(`l:${x.toFixed(1)},${y.toFixed(1)}`),
+          fill: function (this: { fillStyle: string }) {
+            ops.push(`f:${this.fillStyle}`);
+          },
+          stroke: function (this: { strokeStyle: string }) {
+            ops.push(`s:${this.strokeStyle}`);
+          },
+          fillRect: function (this: { fillStyle: string }, x: number, y: number, w: number, h: number) {
+            ops.push(`fr:${this.fillStyle}:${x.toFixed(1)},${y.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)}`);
+          },
+          strokeRect: function (this: { strokeStyle: string }, x: number, y: number, w: number, h: number) {
+            ops.push(`sr:${this.strokeStyle}:${x.toFixed(1)},${y.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)}`);
+          },
+          arc: (x: number, y: number, r: number) => ops.push(`a:${x.toFixed(1)},${y.toFixed(1)},${r.toFixed(1)}`),
+          ellipse: (x: number, y: number, rx: number, ry: number) =>
+            ops.push(`e:${x.toFixed(1)},${y.toFixed(1)},${rx.toFixed(1)},${ry.toFixed(1)}`),
+          drawImage: (img: object, dx: number, dy: number, dw?: number, dh?: number) => {
+            const childOps = opsByCanvas.get(img)?.length ?? 0;
+            ops.push(`di:${childOps}:${dx},${dy},${dw ?? ''},${dh ?? ''}`);
+          },
+        }),
+      };
+      opsByCanvas.set(canvas, ops);
+      return canvas;
+    },
+  };
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+  return {
+    opsByCanvas,
+    cleanup: () => {
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
+      }
+    },
+  };
+}
+
+describe('25 procedural Era Monument silhouettes & build ticks', () => {
+  const monumentKinds: readonly MonumentKind[] = [
+    'monument_0',
+    'monument_1',
+    'monument_2',
+    'monument_3',
+    'monument_4',
+  ];
+
+  it('produces 25 distinct thumbnailCacheKeys across all (faction, monument_k) landmarks', () => {
+    const keys = new Set<string>();
+    for (const factionId of PLAYABLE_FACTION_IDS) {
+      for (let era = 0; era < monumentKinds.length; era++) {
+        const kind = monumentKinds[era]!;
+        expect(buildingLookForEra(kind, 0)).toBe(buildingLookForEra(kind, 4));
+        keys.add(thumbnailCacheKey(kind, factionId, era));
+      }
+    }
+    expect(keys.size).toBe(25);
+  });
+
+  it('draws 25 unique 3x3 isometric silhouettes via drawMonumentSprite and buildProceduralBuildingSprite', () => {
+    expect(typeof drawMonumentSprite).toBe('function');
+    const stub = installCanvasDocumentStub();
+    try {
+      const fingerprints = new Set<string>();
+      for (const factionId of PLAYABLE_FACTION_IDS) {
+        const faction = FACTIONS[factionId];
+        for (let era = 0; era < monumentKinds.length; era++) {
+          const kind = monumentKinds[era]!;
+          const sprite = buildProceduralBuildingSprite(kind, faction, 0);
+          expect(sprite.width).toBe(176);
+          expect(sprite.height).toBe(174);
+          const ops = stub.opsByCanvas.get(sprite.image as object) ?? [];
+          expect(ops.length).toBeGreaterThan(10);
+          fingerprints.add(ops.join('|'));
+
+          const thumbUrl = getBuildingThumbnailUrl(kind, faction, era);
+          expect(thumbUrl).toContain('data:image/png');
+        }
+      }
+      expect(fingerprints.size).toBe(25);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('mirrors MONUMENTS buildTimePercent and World.placeBuilding across all 25 landmarks', () => {
+    const world = new World({ seed: 1, peaceful: true, includeOltenia: true });
+    for (const factionId of PLAYABLE_FACTION_IDS) {
+      for (const kind of monumentKinds) {
+        const b = world.placeBuilding(kind, factionId, 20, 20, false);
+        expect(totalBuildTicks(b)).toBe(b.buildLeft);
+      }
+    }
+    // Ardeal: faction 130%, Castelul Corvinilor 125% => floor(floor(150*130/100)*125/100) = 243
+    expect(totalBuildTicks(world.placeBuilding('monument_0', 'ardeal', 20, 20, false))).toBe(243);
+    // Tara: faction 100%, Casa Poporului 140% => floor(250*140/100) = 350
+    expect(totalBuildTicks(world.placeBuilding('monument_3', 'tara', 20, 20, false))).toBe(350);
+    // Moldova: faction 100%, Cetatea Neamtului (default 100%) => 150
+    expect(totalBuildTicks(world.placeBuilding('monument_0', 'moldova', 20, 20, false))).toBe(150);
+    expect(MONUMENTS.tara[3].buildTimePercent).toBe(140);
+  });
+});
+
+function installDomStubs(): { cleanup: () => void; getChunkPaints: () => number; resetChunkPaints: () => void } {
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origDocument = (globalThis as { document?: unknown }).document;
+  let chunkPaints = 0;
+  const noop = () => {};
+  const makeCtx = () => ({
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    globalAlpha: 1,
+    font: '',
+    textAlign: 'left',
+    imageSmoothingEnabled: true,
+    setTransform: noop,
+    clearRect: () => {
+      chunkPaints += 1;
+    },
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    setLineDash: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    fill: noop,
+    stroke: noop,
+    rect: noop,
+    clip: noop,
+    fillRect: noop,
+    strokeRect: noop,
+    arc: noop,
+    ellipse: noop,
+    drawImage: noop,
+    fillText: noop,
+    measureText: () => ({ width: 20 }),
+    createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: noop,
+  });
+  const makeCanvas = () => {
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const canvas = {
+      width: 0,
+      height: 0,
+      clientWidth: 1280,
+      clientHeight: 720,
+      className: '',
+      style: { width: '', height: '', imageRendering: '', aspectRatio: '' },
+      getContext: () => makeCtx(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: canvas.width || 216, height: canvas.height || 156 }),
+      setPointerCapture: noop,
+      hasPointerCapture: () => false,
+      remove: noop,
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        const arr = listeners.get(type) ?? [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      _dispatch: (type: string, event: unknown) => {
+        for (const fn of listeners.get(type) ?? []) fn(event);
+      },
+    };
+    return canvas;
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      addEventListener: noop,
+      removeEventListener: noop,
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') throw new Error(`Unexpected tag: ${tag}`);
+        return makeCanvas();
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    getChunkPaints: () => chunkPaints,
+    resetChunkPaints: () => {
+      chunkPaints = 0;
+    },
+    cleanup: () => {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
+      if (origDocument === undefined) delete (globalThis as { document?: unknown }).document;
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true, writable: true });
+    },
+  };
+}
+
+describe('432x312 camera minZoom, downsampled minimap & LRU terrain chunk cache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('scales IsoCameraControls.minZoom down to 0.32 on 432x312 while preserving 0.36 (216) and 0.45 (144)', () => {
+    const stubs = installDomStubs();
+    try {
+      const dummyCanvas = document.createElement('canvas');
+      const map144 = generateRomania(1600, 1);
+      const map216 = generateRomania(1600, 1.5);
+      const map432 = generateRomania(1600, 3);
+      const cb = { onTapScreen: () => {}, onBoxSelectScreen: () => {} };
+
+      const c144 = new IsoCameraControls(dummyCanvas, 144, 104, computeElevationField(map144), cb);
+      const c216 = new IsoCameraControls(dummyCanvas, 216, 156, computeElevationField(map216), cb);
+      const c432 = new IsoCameraControls(dummyCanvas, 432, 312, computeElevationField(map432), cb);
+
+      expect(c144.minZoom).toBe(0.45);
+      expect(c216.minZoom).toBe(0.36);
+      expect(c432.minZoom).toBe(0.32);
+
+      c432.centerOnTile(216, 156, 0.32);
+      expect(c432.zoom).toBe(0.32);
+
+      c144.destroy();
+      c216.destroy();
+      c432.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('downsamples Minimap onto a 216x156 canvas for 432x312 maps and jumps to exact world tiles', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const canvas = document.createElement('canvas') as HTMLCanvasElement & {
+        _dispatch: (t: string, e: unknown) => void;
+      };
+      const jumps: Array<{ tx: number; ty: number }> = [];
+      const minimap = new Minimap(canvas, world432, (tx, ty) => jumps.push({ tx, ty }));
+
+      expect(canvas.width).toBe(216);
+      expect(canvas.height).toBe(156);
+
+      canvas._dispatch('pointerdown', { pointerId: 1, clientX: 108, clientY: 78 });
+      expect(jumps).toHaveLength(1);
+      expect(jumps[0]!.tx).toBeCloseTo(216, 5);
+      expect(jumps[0]!.ty).toBeCloseTo(156, 5);
+
+      minimap.render({
+        quad: [
+          { tx: 100, ty: 80 },
+          { tx: 140, ty: 80 },
+          { tx: 140, ty: 110 },
+          { tx: 100, ty: 110 },
+        ],
+      });
+      minimap.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('bounds IsoRenderer terrain chunk cache to at most 140 entries via LRU eviction across 432x312 panning', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world432, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      // Pan across the 432x312 map at zoomed-out scale so >140 distinct chunks are visited.
+      for (let ty = 32; ty <= 280; ty += 48) {
+        for (let tx = 32; tx <= 400; tx += 48) {
+          renderer.controls.centerOnTile(tx, ty, 0.5);
+          renderer.render({
+            world: world432,
+            player: 'ardeal',
+            alpha: 0,
+            now: 1000,
+            frame: 1,
+            selectedUnits: new Set(),
+            selectedBuilding: null,
+            placement: null,
+          });
+        }
+      }
+
+      const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
+      expect(chunks.size).toBeLessThanOrEqual(140);
+      expect(chunks.size).toBeGreaterThan(20);
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('keeps all visible chunks cached without self-eviction across consecutive frames on 1920x1080 at minZoom 0.32', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const container = {
+        clientWidth: 1920,
+        clientHeight: 1080,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world432, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      renderer.controls.centerOnTile(216, 156, 0.32);
+      const frameState = {
+        world: world432,
+        player: 'ardeal' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+
+      stubs.resetChunkPaints();
+      renderer.render(frameState);
+      const frame1Paints = stubs.getChunkPaints();
+      expect(frame1Paints).toBeGreaterThan(140);
+
+      const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
+      expect(chunks.size).toBe(frame1Paints);
+
+      // Second consecutive stationary frame must reuse every cached chunk (zero self-eviction rebuilds).
+      stubs.resetChunkPaints();
+      renderer.render({ ...frameState, frame: 2, now: 1016 });
+      expect(stubs.getChunkPaints()).toBe(0);
+      expect(chunks.size).toBe(frame1Paints);
+
+      // Zooming back in to normal scale trims the cache back down to the 140-chunk cap.
+      renderer.controls.centerOnTile(216, 156, 1.0);
+      renderer.render({ ...frameState, frame: 3, now: 1032 });
+      expect(chunks.size).toBeLessThanOrEqual(140);
+
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+});
+
+describe('era-tiered bridge (pod) sprites & deck draw order', () => {
+  it('draws 3 distinct era-tiered procedural pod sprites (wood, stone arch, steel/concrete) and thumbnails', () => {
+    const stub = installCanvasDocumentStub();
+    try {
+      const fingerprints = new Set<string>();
+      for (const era of [0, 1, 3]) {
+        const look = buildingLookForEra('pod', era);
+        const sprite = buildProceduralBuildingSprite('pod', FACTIONS.moldova, look);
+        expect(sprite.width).toBe(88);
+        expect(sprite.height).toBe(130);
+        const ops = stub.opsByCanvas.get(sprite.image as object) ?? [];
+        expect(ops.length).toBeGreaterThan(5);
+        fingerprints.add(ops.join('|'));
+
+        const thumb = getBuildingThumbnailUrl('pod', FACTIONS.moldova, era);
+        expect(thumb).toContain('data:image/png');
+      }
+      expect(fingerprints.size).toBe(3);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders pod bridges in the ground/deck pass beneath units walking on top of them', () => {
+    const stub = installDomStubs();
+    try {
+      const map = new GameMap(10, 10);
+      map.tiles.fill(Terrain.Grass);
+      map.tiles[map.index(4, 4)] = Terrain.Water;
+      const world = new World({ seed: 1, map });
+      world.placeBuilding('curte', 'moldova', 0, 0, true);
+      const pod = world.placeBuilding('pod', 'moldova', 4, 4, true);
+      const walker = world.spawnUnit('moldova', 4, 4, 'ostas');
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const drawOrder: string[] = [];
+      const podAsset = renderer.sprites.getBuilding(pod.kind, FACTIONS.moldova, world.era.moldova).asset.image;
+      const unitAsset = renderer.sprites.getUnit(FACTIONS.moldova, walker.kind, 'idle').image;
+      const ctx = (renderer as unknown as { ctx: { drawImage: (img: unknown, ...rest: unknown[]) => void } }).ctx;
+      const origDrawImage = ctx.drawImage;
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        if (img === podAsset) drawOrder.push('pod');
+        else if (img === unitAsset) drawOrder.push('unit');
+        origDrawImage(img, ...rest);
+      };
+
+      renderer.controls.centerOnTile(4.5, 4.5, 1.0);
+      renderer.render({
+        world,
+        player: 'moldova',
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+
+      expect(drawOrder).toContain('pod');
+      expect(drawOrder).toContain('unit');
+      expect(drawOrder.indexOf('pod')).toBeLessThan(drawOrder.indexOf('unit'));
+      renderer.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
+
+describe('4-way 90-degree isometric camera rotation', () => {
+  const map = generateRomania(1600, 1);
+  const elev = computeElevationField(map);
+
+  it('rotatedBounds swaps width and height on odd rotations (1, 3)', () => {
+    expect(rotatedBounds(144, 104, 0)).toEqual({ width: 144, height: 104 });
+    expect(rotatedBounds(144, 104, 1)).toEqual({ width: 104, height: 144 });
+    expect(rotatedBounds(144, 104, 2)).toEqual({ width: 144, height: 104 });
+    expect(rotatedBounds(144, 104, 3)).toEqual({ width: 104, height: 144 });
+  });
+
+  it('rotateTile and unrotateTile invert exactly across all 4 rotations on a 144x104 map', () => {
+    const W = 144;
+    const H = 104;
+    const samples: Array<[number, number]> = [
+      [0, 0],
+      [W - 1, 0],
+      [0, H - 1],
+      [W - 1, H - 1],
+      [35, 42],
+      [105, 30],
+    ];
+    for (const [tx, ty] of samples) {
+      const seen = new Set<string>();
+      for (const rot of [0, 1, 2, 3] as const) {
+        const bounds = rotatedBounds(W, H, rot);
+        const { rx, ry } = rotateTile(tx, ty, W, H, rot);
+        expect(rx).toBeGreaterThanOrEqual(0);
+        expect(rx).toBeLessThan(bounds.width);
+        expect(ry).toBeGreaterThanOrEqual(0);
+        expect(ry).toBeLessThan(bounds.height);
+        seen.add(`${rx},${ry}`);
+
+        const back = unrotateTile(rx, ry, W, H, rot);
+        expect(back).toEqual({ tx, ty });
+      }
+      expect(seen.size).toBe(4);
+    }
+  });
+
+  it('round-trips tileToIso -> isoToTile cleanly at rotations 1, 2, and 3', () => {
+    const samples: Array<[number, number]> = [
+      [35.5, 42.5],
+      [72.2, 55.8],
+      [105.5, 30.5],
+      [88.6, 78.3],
+      [126.5, 74.5],
+    ];
+    for (const rot of [0, 1, 2, 3] as const) {
+      for (const [tx, ty] of samples) {
+        const iso = tileToIso(tx, ty, elev, undefined, rot);
+        const back = isoToTile(iso.x, iso.y, elev, rot);
+        expect(Math.abs(back.tx - tx)).toBeLessThan(0.05);
+        expect(Math.abs(back.ty - ty)).toBeLessThan(0.05);
+      }
+    }
+
+    // Distinct projections across all 4 rotations and same elevation height sampled at unrotated (tx, ty)
+    const [sampleTx, sampleTy] = samples[0]!;
+    const projectedPts = ([0, 1, 2, 3] as const).map((rot) => tileToIso(sampleTx, sampleTy, elev, undefined, rot));
+    expect(new Set(projectedPts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)).size).toBe(4);
+    const mismatched = isoToTile(projectedPts[1]!.x, projectedPts[1]!.y, elev, 0);
+    expect(Math.hypot(mismatched.tx - sampleTx, mismatched.ty - sampleTy)).toBeGreaterThan(10);
+
+    // Tile center (ix + 0.5, iy + 0.5) floors back to exact (ix, iy) across all rotations
+    for (const rot of [1, 2, 3] as const) {
+      const ix = 48;
+      const iy = 61;
+      const iso = tileToIso(ix + 0.5, iy + 0.5, elev, undefined, rot);
+      const back = isoToTile(iso.x, iso.y, elev, rot);
+      expect(Math.floor(back.tx)).toBe(ix);
+      expect(Math.floor(back.ty)).toBe(iy);
+    }
+  });
+
+  it('locks camera center tile across rotateBy(-1 | 1), pans in screen space, and persists rotation in save camera', () => {
+    const stubs = installDomStubs();
+    try {
+      const canvas = document.createElement('canvas');
+      const controls = new IsoCameraControls(canvas, map.width, map.height, elev, {
+        onTapScreen: () => {},
+        onBoxSelectScreen: () => {},
+      });
+      controls.centerOnTile(88.5, 76.5, 1.2);
+
+      const expectedCycle: CameraRotation[] = [1, 2, 3, 0];
+      for (const expectedRot of expectedCycle) {
+        controls.rotateBy(1);
+        expect(controls.rotation).toBe(expectedRot);
+        expect(controls.centerTile.tx).toBeCloseTo(88.5, 5);
+        expect(controls.centerTile.ty).toBeCloseTo(76.5, 5);
+        const picked = controls.screenToTile(640, 360);
+        expect(picked.tx).toBeCloseTo(88.5, 2);
+        expect(picked.ty).toBeCloseTo(76.5, 2);
+      }
+
+      controls.rotateBy(-1);
+      expect(controls.rotation).toBe(3);
+      controls.rotateBy(-1);
+      expect(controls.rotation).toBe(2);
+
+      // Dragging/panning right (dx = +40) moves a fixed world tile right on screen at every rotation
+      const beforeScr = controls.tileToScreen(88.5, 76.5);
+      controls.panByScreenDelta(40, 0);
+      const afterScr = controls.tileToScreen(88.5, 76.5);
+      expect(afterScr.x - beforeScr.x).toBeGreaterThan(30);
+
+      // Save & restore rotation, plus legacy save fallback to 0
+      const saved = controls.toSaveCamera();
+      expect(saved.rotation).toBe(2);
+
+      const controls2 = new IsoCameraControls(canvas, map.width, map.height, elev, {
+        onTapScreen: () => {},
+        onBoxSelectScreen: () => {},
+      });
+      controls2.fromSaveCamera(saved);
+      expect(controls2.rotation).toBe(2);
+
+      controls2.fromSaveCamera({ x: 50 * LEGACY_SAVE_TILE_PX, y: 50 * LEGACY_SAVE_TILE_PX, zoom: 2 });
+      expect(controls2.rotation).toBe(0);
+
+      controls.destroy();
+      controls2.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('rebuilds rotated terrain chunks and flips Painter draw order between buildings when rotated 180°', () => {
+    const stubs = installDomStubs();
+    try {
+      const smallMap = new GameMap(24, 16);
+      smallMap.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map: smallMap });
+      const bNorth = world.placeBuilding('casa', 'moldova', 4, 4, true);
+      const bSouth = world.placeBuilding('casa', 'ardeal', 16, 10, true);
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const drawnOrder: string[] = [];
+      const moldovaImg = renderer.sprites.getBuilding('casa', FACTIONS.moldova, 0).asset.image;
+      const ardealImg = renderer.sprites.getBuilding('casa', FACTIONS.ardeal, 0).asset.image;
+      const ctx = (renderer as unknown as { ctx: { drawImage: (img: unknown, ...rest: unknown[]) => void } }).ctx;
+      const origDrawImage = ctx.drawImage;
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        if (img === moldovaImg) drawnOrder.push(`b${bNorth.id}`);
+        else if (img === ardealImg) drawnOrder.push(`b${bSouth.id}`);
+        origDrawImage(img, ...rest);
+      };
+
+      const frame = {
+        world,
+        player: 'moldova' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+
+      renderer.controls.centerOnTile(12, 8, 1.0);
+      renderer.render(frame);
+      expect(drawnOrder).toEqual([`b${bNorth.id}`, `b${bSouth.id}`]);
+
+      // Rotate 90°: rotated bounds swap to 16x24 => chunksX=1, chunksY=2
+      drawnOrder.length = 0;
+      renderer.controls.setRotation(1);
+      renderer.render({ ...frame, frame: 2 });
+      expect((renderer as unknown as { chunksX: number }).chunksX).toBe(1);
+      expect((renderer as unknown as { chunksY: number }).chunksY).toBe(2);
+
+      // onTileChanged maps (tx, ty) to rotated chunk index and triggers repaint on next frame
+      stubs.resetChunkPaints();
+      renderer.onTileChanged(4, 4);
+      renderer.render({ ...frame, frame: 3 });
+      expect(stubs.getChunkPaints()).toBe(1);
+
+      // Rotate 180°: south-east building becomes behind north-west building in screen depth
+      drawnOrder.length = 0;
+      renderer.controls.setRotation(2);
+      renderer.render({ ...frame, frame: 4 });
+      expect(drawnOrder).toEqual([`b${bSouth.id}`, `b${bNorth.id}`]);
+
+      // Minimap renders cleanly with rotation parameter
+      const minimapCanvas = document.createElement('canvas');
+      const minimap = new Minimap(minimapCanvas, world, () => {});
+      minimap.render({ quad: renderer.viewQuadTiles() }, renderer.controls.rotation);
+      minimap.destroy();
+
+      renderer.destroy();
     } finally {
       stubs.cleanup();
     }
