@@ -9,6 +9,9 @@ export type BuildingKind =
   | 'han'
   | 'cazan'
   | 'tabara'
+  | 'poligon'
+  | 'grajd'
+  | 'asediu'
   | 'turn'
   | 'zid'
   | 'poarta'
@@ -149,6 +152,46 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     trains: ['ostas', 'stegar', 'iscoada'],
     era: 0,
     description: 'De aici vin oștenii, stegarul Auraș și iscoadele.',
+  },
+  poligon: {
+    kind: 'poligon',
+    name: 'Poligon',
+    category: 'militar',
+    size: 2,
+    costLemn: 65,
+    buildTicks: 110,
+    hp: 460,
+    blocks: true,
+    trains: ['arcas'],
+    era: 0,
+    description: 'De aici vin arcașii și, din Epoca României Mari, pușcașii.',
+  },
+  grajd: {
+    kind: 'grajd',
+    name: 'Grajd',
+    category: 'militar',
+    size: 2,
+    costLemn: 75,
+    buildTicks: 120,
+    hp: 500,
+    blocks: true,
+    trains: ['calaras'],
+    era: 0,
+    description: 'Crește călărași și cai iuți; în Prezent devine Service Auto.',
+  },
+  asediu: {
+    kind: 'asediu',
+    name: 'Atelier de asediu',
+    category: 'militar',
+    size: 2,
+    costLemn: 95,
+    costPrune: 20,
+    buildTicks: 140,
+    hp: 540,
+    blocks: true,
+    trains: ['berbec', 'tun'],
+    era: 1,
+    description: 'Meșterește berbeci de spargere, buldozere și tunuri grele din Epoca României Mari.',
   },
   turn: {
     kind: 'turn',
@@ -352,6 +395,9 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'cherhana',
   'cazan',
   'tabara',
+  'poligon',
+  'grajd',
+  'asediu',
   'turn',
   'zid',
   'poarta',
@@ -421,7 +467,10 @@ export type TechId =
   | 'camera_impacarii'
   | 'acatist_prioritar'
   | 'slujba_iute'
-  | 'pelerinaj_mare';
+  | 'pelerinaj_mare'
+  | 'tinta_sticla'
+  | 'potcoave_foc'
+  | 'fara_autorizatie';
 
 export interface TechDef {
   readonly id: TechId;
@@ -614,6 +663,36 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     costCredinta: 45,
     researchTicks: 80,
     description: 'Dublează peștele adus din pelerinaj (+2) și sporește vindecarea preoților cu +2 HP.',
+  },
+  tinta_sticla: {
+    id: 'tinta_sticla',
+    name: 'Țintă la sticlă',
+    building: 'poligon',
+    era: 1,
+    costLemn: 35,
+    costPrune: 35,
+    researchTicks: 85,
+    description: 'Arcașii și pușcașii trag cu +1 dală mai departe și lovesc cu +2 mai tare.',
+  },
+  potcoave_foc: {
+    id: 'potcoave_foc',
+    name: 'Potcoave de foc',
+    building: 'grajd',
+    era: 1,
+    costLemn: 30,
+    costPrune: 45,
+    researchTicks: 85,
+    description: 'Cavaleria și mașinile merg cu +15% mai repede și dau 160% contra arcașilor și mașinilor de asediu.',
+  },
+  fara_autorizatie: {
+    id: 'fara_autorizatie',
+    name: 'Fără autorizație',
+    building: 'asediu',
+    era: 2,
+    costLemn: 50,
+    costPrune: 40,
+    researchTicks: 100,
+    description: 'Mașinile de asediu au +20% trăinicie (HP) și fac cu +30% mai multe stricăciuni clădirilor.',
   },
 };
 

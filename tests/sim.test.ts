@@ -5,10 +5,23 @@ import {
   BUILDING_CATEGORIES,
   BUILDINGS,
   buildingsInCategory,
+  TECH_IDS,
   TECHS,
   visibleBuildCategories,
   type TechId,
 } from '../src/data/buildings';
+import {
+  buildingMultiplierPercent,
+  counterMultiplierPercent,
+  MILITARY_CLASS_PROFILE,
+  MILITARY_QUIRK_LINES,
+  militaryBuildingName,
+  militaryUnitSpeech,
+  projectileStyleFor,
+  unitDisplayName,
+  unitEraTier,
+  type MilitaryQuirkTag,
+} from '../src/data/military';
 import {
   isMonumentKind,
   MONUMENTS,
@@ -53,6 +66,7 @@ import {
   PRIEST_LINES,
   PRIEST_SPECIAL_LINES,
   RAIDERS,
+  type UnitKind,
 } from '../src/data/factions';
 import { LockstepSink, TURN_TICKS, type RelayClientMsg } from '../src/net/lockstep';
 import {
@@ -734,13 +748,13 @@ describe('eras', () => {
 
     const mall = world.placeBuilding('mall', 'ardeal', 8, 8, true);
     expect(world.unitCost('ardeal', 'taran').prune).toBe(23); // everything got dearer
-    expect(world.unitCost('ardeal', 'smecher').prune).toBe(180);
+    expect(world.unitCost('ardeal', 'smecher').prune).toBe(120);
     world.issue({ type: 'train', faction: 'ardeal', buildingId: mall.id });
     world.issue({ type: 'train', faction: 'ardeal', buildingId: mall.id, kind: 'smecher' });
     run(world, 300);
     expect(world.unitCount('ardeal', 'taran')).toBe(1);
     expect(world.unitCount('ardeal', 'smecher')).toBe(1);
-    expect(world.stock.ardeal.prune).toBe(500 - 23 - 180);
+    expect(world.stock.ardeal.prune).toBe(500 - 23 - 120);
     const peasant = world.units.find((u) => u.kind === 'taran')!;
     const smecher = world.units.find((u) => u.kind === 'smecher')!;
     expect(smecher.speed).toBeGreaterThan(peasant.speed);
@@ -1499,7 +1513,7 @@ describe('milestone 7 and extra features', () => {
     expect(world.garrisonCount(tower)).toBe(1);
     const attacker = world.spawnUnit('moldova', 6, 3, 'smecher');
     world.issue({ type: 'attack', faction: 'moldova', unitIds: [attacker.id], targetId: tower.id });
-    for (let i = 0; i < 20; i++) world.step();
+    for (let i = 0; i < 5; i++) world.step();
     expect(world.getBuilding(tower.id)).toBeUndefined();
     expect(world.getUnit(p2.id)).toBeDefined();
   });
@@ -3874,5 +3888,294 @@ describe('buildable era-tiered bridges (pod) over fords and rivers', () => {
       expect(world.map.bridge[map.index(x, 2)]).toBe(1);
       expect(world.map.isPassable(x, 2)).toBe(true);
     }
+  });
+});
+
+describe('expanded military data definitions (#4a)', () => {
+  it('registers poligon, grajd, and asediu under militar in BUILDINGS, BUILD_MENU, and buildingsInCategory', () => {
+    expect(BUILDINGS.poligon).toMatchObject({
+      kind: 'poligon',
+      name: 'Poligon',
+      category: 'militar',
+      size: 2,
+      costLemn: 65,
+      buildTicks: 110,
+      hp: 460,
+      blocks: true,
+      trains: ['arcas'],
+      era: 0,
+    });
+    expect(BUILDINGS.poligon.costPrune ?? 0).toBe(0);
+
+    expect(BUILDINGS.grajd).toMatchObject({
+      kind: 'grajd',
+      name: 'Grajd',
+      category: 'militar',
+      size: 2,
+      costLemn: 75,
+      buildTicks: 120,
+      hp: 500,
+      blocks: true,
+      trains: ['calaras'],
+      era: 0,
+    });
+    expect(BUILDINGS.grajd.costPrune ?? 0).toBe(0);
+
+    expect(BUILDINGS.asediu).toMatchObject({
+      kind: 'asediu',
+      name: 'Atelier de asediu',
+      category: 'militar',
+      size: 2,
+      costLemn: 95,
+      costPrune: 20,
+      buildTicks: 140,
+      hp: 540,
+      blocks: true,
+      trains: ['berbec', 'tun'],
+      era: 1,
+    });
+
+    const tabaraIdx = BUILD_MENU.indexOf('tabara');
+    expect(tabaraIdx).toBeGreaterThanOrEqual(0);
+    expect(BUILD_MENU.slice(tabaraIdx, tabaraIdx + 4)).toEqual(['tabara', 'poligon', 'grajd', 'asediu']);
+
+    expect(buildingsInCategory('militar', 'moldova', 0, true)).toEqual([
+      { kind: 'tabara', locked: false, unlockEra: 0 },
+      { kind: 'poligon', locked: false, unlockEra: 0 },
+      { kind: 'grajd', locked: false, unlockEra: 0 },
+      { kind: 'asediu', locked: true, unlockEra: 1 },
+    ]);
+    expect(buildingsInCategory('militar', 'moldova', 1, true)).toEqual([
+      { kind: 'tabara', locked: false, unlockEra: 0 },
+      { kind: 'poligon', locked: false, unlockEra: 0 },
+      { kind: 'grajd', locked: false, unlockEra: 0 },
+      { kind: 'asediu', locked: false, unlockEra: 1 },
+    ]);
+  });
+
+  it('registers tinta_sticla, potcoave_foc, and fara_autorizatie in TECHS and TECH_IDS', () => {
+    expect(TECH_IDS).toContain('tinta_sticla');
+    expect(TECH_IDS).toContain('potcoave_foc');
+    expect(TECH_IDS).toContain('fara_autorizatie');
+
+    expect(TECHS.tinta_sticla).toMatchObject({
+      id: 'tinta_sticla',
+      name: 'Țintă la sticlă',
+      building: 'poligon',
+      era: 1,
+      costLemn: 35,
+      costPrune: 35,
+      researchTicks: 85,
+    });
+    expect(TECHS.potcoave_foc).toMatchObject({
+      id: 'potcoave_foc',
+      name: 'Potcoave de foc',
+      building: 'grajd',
+      era: 1,
+      costLemn: 30,
+      costPrune: 45,
+      researchTicks: 85,
+    });
+    expect(TECHS.fara_autorizatie).toMatchObject({
+      id: 'fara_autorizatie',
+      name: 'Fără autorizație',
+      building: 'asediu',
+      era: 2,
+      costLemn: 50,
+      costPrune: 40,
+      researchTicks: 100,
+    });
+  });
+
+  it('defines all 4 new military units across all 6 factions and rebalances smecher', () => {
+    const newKinds: readonly UnitKind[] = ['arcas', 'calaras', 'berbec', 'tun'];
+    for (const k of newKinds) expect(isFighter(k)).toBe(true);
+
+    for (const f of ALL_FACTION_IDS) {
+      for (const k of newKinds) {
+        const def = FACTIONS[f].units[k];
+        expect(def.name.length).toBeGreaterThan(0);
+        expect(def.hp).toBeGreaterThan(0);
+        expect(def.damage).toBeGreaterThan(0);
+        expect(def.cooldown).toBeGreaterThan(0);
+        expect(def.trainTicks).toBeGreaterThan(0);
+      }
+      expect(FACTIONS[f].units.smecher.hp).toBe(95);
+      expect(FACTIONS[f].units.smecher.damage).toBe(16);
+      expect(FACTIONS[f].units.smecher.cooldown).toBe(8);
+    }
+
+    // smecher regional costs & trainTicks (preserving Pasajul Basarab 90 -> 67)
+    expect(FACTIONS.ardeal.units.smecher).toMatchObject({ costPrune: 80, trainTicks: 120 });
+    expect(FACTIONS.moldova.units.smecher).toMatchObject({ costPrune: 80, trainTicks: 120 });
+    expect(FACTIONS.dobrogea.units.smecher).toMatchObject({ costPrune: 80, trainTicks: 120 });
+    expect(FACTIONS.tara.units.smecher).toMatchObject({ costPrune: 45, trainTicks: 90 });
+    expect(FACTIONS.oltenia.units.smecher).toMatchObject({ costPrune: 55, trainTicks: 100 });
+
+    // Spec §4.2B per-faction stats spot-checks across all 6 factions
+    expect(FACTIONS.ardeal.units.arcas).toMatchObject({
+      name: 'Vânător de munte',
+      hp: 46,
+      damage: 9,
+      cooldown: 14,
+      costPrune: 25,
+      costLemn: 15,
+      trainTicks: 95,
+      speedPercent: 80,
+    });
+    expect(FACTIONS.moldova.units.arcas).toMatchObject({
+      name: 'Arcaș de codru',
+      hp: 34,
+      damage: 7,
+      cooldown: 11,
+      costPrune: 22,
+      costLemn: 15,
+      trainTicks: 80,
+      speedPercent: 115,
+    });
+    expect(FACTIONS.tara.units.arcas).toMatchObject({
+      name: 'Arcaș de curte',
+      hp: 38,
+      damage: 7,
+      cooldown: 10,
+      costPrune: 25,
+      costLemn: 15,
+      trainTicks: 85,
+    });
+    expect(FACTIONS.tara.units.arcas.speedPercent).toBeUndefined();
+    expect(FACTIONS.oltenia.units.arcas).toMatchObject({
+      name: 'Prăștier',
+      hp: 36,
+      damage: 7,
+      cooldown: 9,
+      costPrune: 22,
+      costLemn: 12,
+      trainTicks: 75,
+      speedPercent: 115,
+    });
+    expect(FACTIONS.dobrogea.units.arcas).toMatchObject({
+      name: 'Arbaletier',
+      hp: 38,
+      damage: 6,
+      cooldown: 11,
+      costPrune: 22,
+      costLemn: 15,
+      trainTicks: 80,
+    });
+    expect(FACTIONS.dobrogea.units.arcas.speedPercent).toBeUndefined();
+    expect(FACTIONS.otomani.units.arcas).toMatchObject({
+      name: 'Arcaș ienicer',
+      hp: 40,
+      damage: 7,
+      cooldown: 11,
+      costPrune: 0,
+      costLemn: 0,
+      trainTicks: 1,
+    });
+
+    expect(FACTIONS.ardeal.units.calaras).toMatchObject({ name: 'Husar', hp: 108, damage: 11, cooldown: 12, costPrune: 45, costLemn: 15, trainTicks: 115, speedPercent: 135 });
+    expect(FACTIONS.moldova.units.calaras).toMatchObject({ name: 'Călăraș', hp: 85, damage: 10, cooldown: 9, costPrune: 38, costLemn: 15, trainTicks: 95, speedPercent: 155 });
+    expect(FACTIONS.tara.units.calaras).toMatchObject({ name: 'Călăraș', hp: 85, damage: 10, cooldown: 10, costPrune: 40, costLemn: 15, trainTicks: 100, speedPercent: 150 });
+    expect(FACTIONS.oltenia.units.calaras).toMatchObject({ name: 'Haiduc călare', hp: 80, damage: 10, cooldown: 9, costPrune: 38, costLemn: 15, trainTicks: 95, speedPercent: 160 });
+    expect(FACTIONS.dobrogea.units.calaras).toMatchObject({ name: 'Călăreț de stepă', hp: 88, damage: 10, cooldown: 10, costPrune: 38, costLemn: 15, trainTicks: 100, speedPercent: 150 });
+    expect(FACTIONS.otomani.units.calaras).toMatchObject({ name: 'Sipahiu', hp: 95, damage: 11, cooldown: 10, costPrune: 0, costLemn: 0, trainTicks: 1, speedPercent: 145 });
+
+    expect(FACTIONS.ardeal.units.berbec).toMatchObject({ name: 'Berbec de fier', hp: 215, damage: 16, cooldown: 18, costPrune: 35, costLemn: 65, trainTicks: 145, speedPercent: 60 });
+    expect(FACTIONS.moldova.units.berbec).toMatchObject({ name: 'Berbec', hp: 180, damage: 15, cooldown: 16, costPrune: 35, costLemn: 60, trainTicks: 130, speedPercent: 68 });
+    expect(FACTIONS.tara.units.berbec).toMatchObject({ name: 'Berbec', hp: 180, damage: 15, cooldown: 16, costPrune: 35, costLemn: 60, trainTicks: 130, speedPercent: 68 });
+    expect(FACTIONS.oltenia.units.berbec).toMatchObject({ name: 'Berbec iute', hp: 165, damage: 16, cooldown: 14, costPrune: 35, costLemn: 55, trainTicks: 120, speedPercent: 75 });
+    expect(FACTIONS.dobrogea.units.berbec).toMatchObject({ name: 'Berbec', hp: 180, damage: 15, cooldown: 16, costPrune: 35, costLemn: 60, trainTicks: 130, speedPercent: 68 });
+    expect(FACTIONS.otomani.units.berbec).toMatchObject({ name: 'Berbec', hp: 180, damage: 15, cooldown: 16, speedPercent: 68 });
+
+    expect(FACTIONS.ardeal.units.tun).toMatchObject({ name: 'Tun de cetate', hp: 115, damage: 18, cooldown: 24, costPrune: 45, costLemn: 85, trainTicks: 165, speedPercent: 58 });
+    expect(FACTIONS.moldova.units.tun).toMatchObject({ name: 'Tun', hp: 95, damage: 18, cooldown: 22, costPrune: 45, costLemn: 80, trainTicks: 150, speedPercent: 62 });
+    expect(FACTIONS.tara.units.tun).toMatchObject({ name: 'Tun', hp: 95, damage: 18, cooldown: 22, costPrune: 45, costLemn: 80, trainTicks: 150, speedPercent: 62 });
+    expect(FACTIONS.oltenia.units.tun).toMatchObject({ name: 'Tun cu fitil scurt', hp: 90, damage: 18, cooldown: 18, costPrune: 45, costLemn: 75, trainTicks: 140, speedPercent: 66 });
+    expect(FACTIONS.dobrogea.units.tun).toMatchObject({ name: 'Tun de coastă', hp: 95, damage: 18, cooldown: 22, costPrune: 45, costLemn: 80, trainTicks: 150, speedPercent: 62 });
+    expect(FACTIONS.otomani.units.tun).toMatchObject({ name: 'Bombardă', hp: 110, damage: 18, cooldown: 24, costPrune: 0, costLemn: 0, trainTicks: 1, speedPercent: 60 });
+  });
+
+  it('resolves era tiers, regional names, projectiles, speech lines, and class combat profiles in src/data/military.ts', () => {
+    expect(unitEraTier('arcas', 0)).toBe(0);
+    expect(unitEraTier('arcas', 2)).toBe(1);
+    expect(unitEraTier('arcas', 4)).toBe(2);
+    expect(unitEraTier('calaras', 1)).toBe(0);
+    expect(unitEraTier('calaras', 3)).toBe(1);
+    expect(unitEraTier('calaras', 4)).toBe(2);
+    expect(unitEraTier('berbec', 2)).toBe(0);
+    expect(unitEraTier('berbec', 3)).toBe(2);
+    expect(unitEraTier('tun', 2)).toBe(1);
+    expect(unitEraTier('tun', 4)).toBe(2);
+    expect(unitEraTier('ostas', 4)).toBe(0);
+
+    // Era evolutions for unitDisplayName
+    expect(unitDisplayName('moldova', 'arcas', 0)).toBe('Arcaș de codru');
+    expect(unitDisplayName('moldova', 'arcas', 2)).toBe('Pușcaș');
+    expect(unitDisplayName('ardeal', 'arcas', 2)).toBe('Carabinier');
+    expect(unitDisplayName('tara', 'arcas', 2)).toBe('Pușcaș de gardă');
+    expect(unitDisplayName('oltenia', 'arcas', 2)).toBe('Pușcaș de Craiova');
+    expect(unitDisplayName('dobrogea', 'arcas', 2)).toBe('Matelot cu flintă');
+    expect(unitDisplayName('otomani', 'arcas', 2)).toBe('Pușcaș');
+
+    expect(unitDisplayName('moldova', 'calaras', 4)).toBe('Golf 4 TDI');
+    expect(unitDisplayName('ardeal', 'calaras', 4)).toBe('SUV de Cluj');
+    expect(unitDisplayName('tara', 'calaras', 4)).toBe('Bemveu de Bulgaria');
+    expect(unitDisplayName('oltenia', 'calaras', 4)).toBe('Dacia 1300 tunată');
+    expect(unitDisplayName('dobrogea', 'calaras', 4)).toBe('ATV de plajă');
+    expect(unitDisplayName('otomani', 'calaras', 4)).toBe('Sipahiu'); // stays medieval
+
+    expect(unitDisplayName('ardeal', 'berbec', 2)).toBe('Berbec de fier');
+    expect(unitDisplayName('ardeal', 'berbec', 3)).toBe('Buldozer');
+    expect(unitDisplayName('moldova', 'berbec', 3)).toBe('Buldozer');
+    expect(unitDisplayName('dobrogea', 'tun', 4)).toBe('Tun de coastă');
+
+    expect(militaryBuildingName('grajd', 0)).toBeUndefined();
+    expect(militaryBuildingName('grajd', 3)).toBeUndefined();
+    expect(militaryBuildingName('grajd', 4)).toBe('Service Auto');
+    expect(militaryBuildingName('poligon', 4)).toBeUndefined();
+
+    expect(projectileStyleFor('arcas', 0)).toBe('arrow');
+    expect(projectileStyleFor('arcas', 1)).toBe('arrow');
+    expect(projectileStyleFor('arcas', 2)).toBe('bullet');
+    expect(projectileStyleFor('arcas', 4)).toBe('bullet');
+    expect(projectileStyleFor('tun', 2)).toBe('cannonball');
+    expect(projectileStyleFor('ostas', 4)).toBeNull();
+    expect(projectileStyleFor('calaras', 4)).toBeNull();
+    expect(projectileStyleFor('berbec', 3)).toBeNull();
+
+    const tags: readonly MilitaryQuirkTag[] = ['misfire', 'avarii', 'smoke', 'charge', 'metal'];
+    for (const tag of tags) {
+      expect(MILITARY_QUIRK_LINES[tag].length).toBeGreaterThan(0);
+    }
+    expect(MILITARY_QUIRK_LINES.metal).toContain('Ștefan! Ăștia au metal!');
+
+    for (const f of ALL_FACTION_IDS) {
+      for (const k of ['arcas', 'calaras', 'berbec', 'tun'] as const) {
+        for (const ev of ['select', 'move', 'attack'] as const) {
+          expect(militaryUnitSpeech(f, k, 4, ev)?.length).toBeGreaterThan(0);
+        }
+      }
+      expect(militaryUnitSpeech(f, 'ostas', 0, 'select')).toBeUndefined();
+    }
+
+    expect(MILITARY_CLASS_PROFILE.arcas.baseRangeSub).toBe(5 * SUB);
+    expect(MILITARY_CLASS_PROFILE.arcas.splashSub).toBe(0);
+    expect(MILITARY_CLASS_PROFILE.berbec.rangedArmorPercent).toBe(50);
+    expect(MILITARY_CLASS_PROFILE.berbec.buildingMultiplierPercent).toBe(350);
+    expect(MILITARY_CLASS_PROFILE.tun.baseRangeSub).toBe(Math.floor(7.5 * SUB));
+    expect(MILITARY_CLASS_PROFILE.tun.splashSub).toBe(Math.floor(1.2 * SUB));
+    expect(MILITARY_CLASS_PROFILE.tun.buildingMultiplierPercent).toBe(300);
+
+    expect(counterMultiplierPercent('ostas', 'calaras')).toBe(135);
+    expect(counterMultiplierPercent('arcas', 'ostas')).toBe(135);
+    expect(counterMultiplierPercent('arcas', 'taran')).toBe(135);
+    expect(counterMultiplierPercent('calaras', 'arcas', false)).toBe(140);
+    expect(counterMultiplierPercent('calaras', 'arcas', true)).toBe(160);
+    expect(counterMultiplierPercent('calaras', 'tun', true)).toBe(160);
+    expect(counterMultiplierPercent('calaras', 'ostas', true)).toBe(100);
+    expect(buildingMultiplierPercent('berbec', false)).toBe(350);
+    expect(buildingMultiplierPercent('berbec', true)).toBe(455);
+    expect(buildingMultiplierPercent('tun', false)).toBe(300);
+    expect(buildingMultiplierPercent('tun', true)).toBe(390);
   });
 });
