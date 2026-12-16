@@ -42,6 +42,9 @@ export const CHURCH_FAITH_WEIGHTS: readonly number[] = [100, 70, 50, 30];
 export const BLESSING_COST = 40;
 export const BLESSING_COOLDOWN_TICKS = 450;
 export const BLESSING_PAUSE_TICKS = 20;
+export const VEDENIE_COST = 35;
+export const VEDENIE_DURATION_TICKS = 150;
+export const VEDENIE_COOLDOWN_TICKS = 900;
 
 export const CHURCHES: Readonly<Record<FactionId, ChurchProfile>> = {
   moldova: {

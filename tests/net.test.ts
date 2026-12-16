@@ -385,7 +385,7 @@ describe('LockstepSink', () => {
         const tx = a.court.tx + dx;
         const ty = a.court.ty + dy;
         if (
-          a.world.canPlace('poligon', tx, ty) &&
+          a.world.canPlace('poligon', tx, ty, 'tara') &&
           sites.every((s) => Math.abs(s.tx - tx) >= 3 || Math.abs(s.ty - ty) >= 3)
         ) {
           sites.push({ tx, ty });
@@ -471,5 +471,97 @@ describe('LockstepSink', () => {
     expect(sinkB.desynced).toBe(false);
     expect(a.world.stock).toEqual(b.world.stock);
     expect(a.world.checksum()).toBe(b.world.checksum());
+  });
+
+  it('keeps 2 peers bit-identical across fog of war scouting and church vedenie charm', () => {
+    const makeWorld = () => {
+      const world = new World({ seed: 1600, haraci: false });
+      world.era.ardeal = 1;
+      world.stock.ardeal.lemn = 300;
+      world.stock.ardeal.prune = 300;
+      world.stock.ardeal.credinta = 80;
+      const court = world.courtOf('ardeal')!;
+      let churchSite: { tx: number; ty: number } | undefined;
+      for (let dy = -4; dy <= 5 && !churchSite; dy++) {
+        for (let dx = -4; dx <= 5 && !churchSite; dx++) {
+          const tx = court.tx + dx;
+          const ty = court.ty + dy;
+          if (world.canPlace('biserica', tx, ty)) churchSite = { tx, ty };
+        }
+      }
+      const church = world.placeBuilding('biserica', 'ardeal', churchSite!.tx, churchSite!.ty, true);
+      const scoutPos = nearestPassable(world.map, court.tx + 2, court.ty + 3);
+      const sx = scoutPos % world.map.width;
+      const scout = world.spawnUnit('ardeal', sx, (scoutPos - sx) / world.map.width, 'iscoada');
+      return { world, court, churchId: church.id, scoutId: scout.id };
+    };
+
+    const a = makeWorld();
+    const b = makeWorld();
+
+    const pending = new Map<number, Map<string, { cmds: readonly Command[]; hash?: number }>>();
+    const flush = (turn: number) => {
+      const bucket = pending.get(turn);
+      if (!bucket || bucket.size < 2) return;
+      const merged: Command[] = [];
+      let refHash: number | undefined;
+      let desync = false;
+      for (const peer of [...bucket.keys()].sort()) {
+        const sub = bucket.get(peer)!;
+        merged.push(...sub.cmds);
+        if (sub.hash !== undefined) {
+          if (refHash === undefined) refHash = sub.hash;
+          else if (refHash !== sub.hash) desync = true;
+        }
+      }
+      pending.delete(turn);
+      const packet = { type: 'turn' as const, turn, cmds: merged, desync };
+      sinkA.receive(packet);
+      sinkB.receive(packet);
+    };
+    const submit = (peer: string) => (msg: RelayClientMsg) => {
+      if (msg.type !== 'turn') return;
+      let bucket = pending.get(msg.turn);
+      if (!bucket) {
+        bucket = new Map();
+        pending.set(msg.turn, bucket);
+      }
+      bucket.set(peer, { cmds: msg.cmds, hash: msg.hash });
+      flush(msg.turn);
+    };
+
+    const sinkA = new LockstepSink(submit('HostA'));
+    const sinkB = new LockstepSink(submit('GuestB'));
+    const farCourt = a.world.courtOf('dobrogea')!;
+    const scoutDest = nearestPassable(a.world.map, a.court.tx + 18, a.court.ty + 6);
+    const dx = scoutDest % a.world.map.width;
+    const dy = (scoutDest - dx) / a.world.map.width;
+
+    for (let turn = 0; turn < 70; turn++) {
+      if (turn === 1) {
+        sinkA.send({ type: 'move', faction: 'ardeal', unitIds: [a.scoutId], tx: dx, ty: dy });
+        sinkB.send({ type: 'vedenie', faction: 'ardeal', buildingId: a.churchId });
+      }
+      for (let sub = 0; sub < TURN_TICKS; sub++) {
+        const rA = sinkA.beforeStep(a.world);
+        const rB = sinkB.beforeStep(b.world);
+        expect(rA || sinkA.beforeStep(a.world)).toBe(true);
+        expect(rB || sinkB.beforeStep(b.world)).toBe(true);
+        a.world.step();
+        b.world.step();
+        sinkA.afterStep();
+        sinkB.afterStep();
+      }
+      expect(a.world.checksum()).toBe(b.world.checksum());
+      expect(a.world.fogVersion()).toBe(b.world.fogVersion());
+    }
+
+    expect(sinkA.desynced).toBe(false);
+    expect(sinkB.desynced).toBe(false);
+    expect(a.world.vedenieTicks.ardeal).toBe(0);
+    expect(a.world.vedenieCooldown.ardeal).toBeGreaterThan(0);
+    expect(a.world.fog.exploredChecksum()).toBe(b.world.fog.exploredChecksum());
+    expect(a.world.fogState('ardeal', farCourt.tx + 1, farCourt.ty + 1)).toBe(0);
+    expect(b.world.fogState('ardeal', farCourt.tx + 1, farCourt.ty + 1)).toBe(0);
   });
 });

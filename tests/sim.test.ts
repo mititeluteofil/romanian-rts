@@ -39,6 +39,9 @@ import {
   FAITH_CHURCH_LOSS,
   FAITH_VICTORY_GOAL,
   FAITH_VICTORY_TICKS,
+  VEDENIE_COOLDOWN_TICKS,
+  VEDENIE_COST,
+  VEDENIE_DURATION_TICKS,
 } from '../src/data/churches';
 import {
   clearSave,
@@ -51,6 +54,15 @@ import {
   saveNickname,
 } from '../src/save';
 import { PLACES, Region } from '../src/data/romania';
+import {
+  buildingSightRadius,
+  decodeExploredRle,
+  diskOffsets,
+  encodeExploredRle,
+  exploredChecksum,
+  FogOfWar,
+  unitSightRadius,
+} from '../src/sim/fog';
 import { GameMap, generateRomania, latToY, lonToX, placeTile, Terrain, WOOD_PER_FOREST } from '../src/sim/map';
 import { findPath, nearestPassable, nearestTile } from '../src/sim/pathfinding';
 import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
@@ -4747,5 +4759,313 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     expect(trainedKinds.has('ostas')).toBe(true);
     expect(trainedKinds.has('arcas')).toBe(true);
     expect(trainedKinds.has('calaras')).toBe(true);
+  });
+});
+
+describe('fog of war, church vedenie, explored placement & RLE snapshots', () => {
+  it('computes unit & building circular sight radii, tinta_sticla upgrade, and 0 -> 2 -> 1 fog of war transitions', () => {
+    expect(unitSightRadius('iscoada', false)).toBe(11);
+    expect(unitSightRadius('calaras', false)).toBe(8);
+    expect(unitSightRadius('tun', false)).toBe(8);
+    expect(unitSightRadius('arcas', false)).toBe(7);
+    expect(unitSightRadius('arcas', true)).toBe(8);
+    expect(unitSightRadius('ostas', false)).toBe(7);
+    expect(unitSightRadius('preot', false)).toBe(7);
+    expect(unitSightRadius('stegar', false)).toBe(7);
+    expect(unitSightRadius('smecher', false)).toBe(7);
+    expect(unitSightRadius('berbec', false)).toBe(6);
+    expect(unitSightRadius('taran', false)).toBe(6);
+
+    expect(buildingSightRadius('turn', false)).toBe(4);
+    expect(buildingSightRadius('turn', true)).toBe(12);
+    expect(buildingSightRadius('curte', true)).toBe(9);
+    expect(buildingSightRadius('monument_0', true)).toBe(9);
+    expect(buildingSightRadius('monument_4', true)).toBe(9);
+    expect(buildingSightRadius('biserica', true)).toBe(8);
+    expect(buildingSightRadius('mall', true)).toBe(8);
+    expect(buildingSightRadius('tabara', true)).toBe(7);
+    expect(buildingSightRadius('poligon', true)).toBe(7);
+    expect(buildingSightRadius('grajd', true)).toBe(7);
+    expect(buildingSightRadius('asediu', true)).toBe(7);
+    expect(buildingSightRadius('han', true)).toBe(6);
+    expect(buildingSightRadius('bloc', true)).toBe(6);
+    expect(buildingSightRadius('casa', true)).toBe(6);
+    expect(buildingSightRadius('cazan', true)).toBe(6);
+    expect(buildingSightRadius('gater', true)).toBe(6);
+    expect(buildingSightRadius('cherhana', true)).toBe(6);
+    expect(buildingSightRadius('livada', true)).toBe(6);
+    expect(buildingSightRadius('zid', true)).toBe(4);
+    expect(buildingSightRadius('poarta', true)).toBe(4);
+    expect(buildingSightRadius('pod', true)).toBe(4);
+
+    expect(diskOffsets(0)).toEqual([[0, 0]]);
+    expect(diskOffsets(4)).toBe(diskOffsets(4)); // cached reference
+
+    const map = mapFromRows(Array.from({ length: 40 }, () => '.'.repeat(60)));
+    const world = new World({ seed: 1, map });
+    expect(world.fogState('moldova', 20, 20)).toBe(0);
+
+    const scout = world.spawnUnit('moldova', 20, 20, 'iscoada');
+    const foeNear = world.spawnUnit('ardeal', 25, 20, 'taran');
+    const foeFar = world.spawnUnit('ardeal', 33, 20, 'taran');
+    const foeBuildingOverlap = world.placeBuilding('casa', 'ardeal', 30, 22, true);
+    const foeBuildingFar = world.placeBuilding('casa', 'ardeal', 53, 20, true);
+
+    // Circular radius 11: cardinal +11 in, +12 out, diagonal (7,7) in (98 <= 121), (8,8) out (128 > 121)
+    expect(world.fogState('moldova', 20, 20)).toBe(2);
+    expect(world.fogState('moldova', 31, 20)).toBe(2);
+    expect(world.fogState('moldova', 32, 20)).toBe(0);
+    expect(world.fogState('moldova', 27, 27)).toBe(2);
+    expect(world.fogState('moldova', 28, 28)).toBe(0);
+    expect(world.fogState('ardeal', 17, 20)).toBe(0); // 8 tiles west of ardeal foeNear (radius 7)
+    expect(world.fogState('tara', 20, 20)).toBe(0);
+
+    expect(world.isUnitVisibleTo('moldova', foeNear)).toBe(true);
+    expect(world.isUnitVisibleTo('moldova', foeFar)).toBe(false);
+    expect(world.isBuildingVisibleTo('moldova', foeBuildingOverlap)).toBe(true);
+    expect(world.isBuildingVisibleTo('moldova', foeBuildingFar)).toBe(false);
+
+    // Walking scout far away downgrades previous sight 2 -> 1 and hides stationary enemy unit
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [scout.id], tx: 45, ty: 20 });
+    run(world, 150);
+    expect(Math.floor(scout.x / SUB)).toBe(45);
+    expect(world.fogState('moldova', 20, 20)).toBe(1);
+    expect(world.isTileExploredOrVisible('moldova', 20, 20)).toBe(true);
+    expect(world.isUnitVisibleTo('moldova', foeNear)).toBe(false);
+    expect(world.isBuildingVisibleTo('moldova', foeBuildingOverlap)).toBe(false);
+    expect(world.fogState('moldova', 45, 20)).toBe(2);
+    expect(world.isBuildingVisibleTo('moldova', foeBuildingFar)).toBe(true);
+
+    // Building blueprint starts at radius 4 and expands to 12 when finished (turn)
+    const site = world.placeBuilding('turn', 'ardeal', 5, 5, false);
+    expect(world.fogState('ardeal', 6 + 4, 6)).toBe(2); // center (5+1, 5+1) = (6,6)
+    expect(world.fogState('ardeal', 6 + 5, 6)).toBe(0);
+    world.era.ardeal = 2;
+    world.stock.ardeal.prune = 200;
+    world.issue({ type: 'bribe', faction: 'ardeal', buildingId: site.id });
+    // Guarantee finish via peasant builder if bribe pockets
+    const builder = world.spawnUnit('ardeal', 4, 5, 'taran');
+    world.issue({ type: 'act', faction: 'ardeal', unitIds: [builder.id], tx: 5, ty: 5 });
+    run(world, 90);
+    expect(site.done).toBe(true);
+    expect(world.fogState('ardeal', 6 + 12, 6)).toBe(2);
+    expect(world.fogState('ardeal', 6 + 13, 6)).toBe(0);
+
+    // tinta_sticla research expands arcas vision 7 -> 8
+    world.era.tara = 1;
+    const poligon = world.placeBuilding('poligon', 'tara', 10, 30, true);
+    const arc = world.spawnUnit('tara', 10, 34, 'arcas');
+    expect(world.fogState('tara', 10 + 8, 34)).toBe(0);
+    world.stock.tara.lemn = 500;
+    world.stock.tara.prune = 500;
+    world.issue({ type: 'research', faction: 'tara', buildingId: poligon.id, techId: 'tinta_sticla' });
+    run(world, 200);
+    expect(world.hasTech('tara', 'tinta_sticla')).toBe(true);
+    expect(world.fogState('tara', 10 + 8, 34)).toBe(2);
+    expect(arc.hp).toBeGreaterThan(0);
+
+    // Converting an enemy unit transfers vision on stepConvert
+    const priest = world.spawnUnit('moldova', 46, 20, 'preot');
+    const victim = world.spawnUnit('ardeal', 47, 20, 'taran');
+    victim.bowPause = 200;
+    world.issue({ type: 'convert', faction: 'moldova', unitIds: [priest.id], targetId: victim.id });
+    run(world, 60);
+    expect(victim.faction).toBe('moldova');
+    expect(world.fogState('ardeal', 47, 20)).toBe(1);
+  });
+
+  it('enforces Explored-only placement in 4-arg canPlace while preserving 3-arg calls and movement orders', () => {
+    const map = mapFromRows(Array.from({ length: 24 }, () => '.'.repeat(42)));
+    const world = new World({ seed: 1, map });
+    world.placeBuilding('curte', 'moldova', 1, 1, true);
+    world.stock.moldova.lemn = 200;
+    world.stock.moldova.prune = 200;
+
+    // Far tile (30, 10) is Unexplored: 3-arg passes, 4-arg fails
+    expect(world.fogState('moldova', 30, 10)).toBe(0);
+    expect(world.canPlace('casa', 30, 10)).toBe(true);
+    expect(world.canPlace('casa', 30, 10, 'moldova')).toBe(false);
+
+    // Build command onto Unexplored tile is ignored without spending wood
+    const peasant = world.spawnUnit('moldova', 3, 5, 'taran');
+    world.issue({ type: 'build', faction: 'moldova', unitIds: [peasant.id], kind: 'casa', tx: 30, ty: 10 });
+    world.step();
+    expect(world.stock.moldova.lemn).toBe(200);
+    expect(world.buildings.some((b) => b.kind === 'casa')).toBe(false);
+
+    // Partial footprint explored: only (30, 10) within radius 6 of temporary unit at (24, 10), (31, 11) still 0
+    const temp = world.spawnUnit('moldova', 24, 10, 'taran');
+    expect(world.fogState('moldova', 30, 10)).toBe(2);
+    expect(world.fogState('moldova', 31, 11)).toBe(0);
+    expect(world.canPlace('casa', 30, 10, 'moldova')).toBe(false);
+    temp.hp = 0;
+    world.step();
+
+    // Moving a scout over (31, 11) then back far away leaves (30..31, 10..11) Explored (1) -> 4-arg canPlace succeeds
+    const scout = world.spawnUnit('moldova', 31, 11, 'iscoada');
+    expect(world.fogState('moldova', 30, 10)).toBe(2);
+    expect(world.fogState('moldova', 31, 11)).toBe(2);
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [scout.id], tx: 1, ty: 22 });
+    run(world, 150);
+    expect(world.fogState('moldova', 30, 10)).toBe(1);
+    expect(world.fogState('moldova', 31, 11)).toBe(1);
+    expect(world.canPlace('casa', 30, 10, 'moldova')).toBe(true);
+
+    // Movement & attackMove onto completely Unexplored tile (40, 22) remain allowed
+    expect(world.fogState('moldova', 40, 22)).toBe(0);
+    world.issue({ type: 'attackMove', faction: 'moldova', unitIds: [scout.id], tx: 40, ty: 22 });
+    run(world, 200);
+    expect(Math.floor(scout.x / SUB)).toBe(40);
+    expect(Math.floor(scout.y / SUB)).toBe(22);
+    expect(world.fogState('moldova', 40, 22)).toBe(2);
+  });
+
+  it('activates church Vedenie charm (35 Credinta, 150 ticks, 900 cooldown) and restores unexplored tiles to 0 on expiry', () => {
+    expect(VEDENIE_COST).toBe(35);
+    expect(VEDENIE_DURATION_TICKS).toBe(150);
+    expect(VEDENIE_COOLDOWN_TICKS).toBe(900);
+
+    const map = mapFromRows(Array.from({ length: 30 }, () => '.'.repeat(50)));
+    const world = new World({ seed: 1, map });
+    const church = world.placeBuilding('biserica', 'moldova', 2, 2, true);
+    const unfinished = world.placeBuilding('biserica', 'ardeal', 2, 10, false);
+    const enemyUnit = world.spawnUnit('ardeal', 45, 25, 'ostas');
+    const enemyBld = world.placeBuilding('casa', 'ardeal', 44, 22, true);
+
+    world.stock.ardeal.credinta = 100;
+    expect(world.canVedenie('ardeal', unfinished)).toBe(false);
+    expect(world.canVedenie('ardeal', church)).toBe(false);
+    world.stock.moldova.credinta = VEDENIE_COST - 1;
+    expect(world.canVedenie('moldova', church)).toBe(false);
+
+    world.stock.moldova.credinta = 40;
+    expect(world.canVedenie('moldova', church)).toBe(true);
+    expect(world.fogState('moldova', 45, 25)).toBe(0);
+    expect(world.isUnitVisibleTo('moldova', enemyUnit)).toBe(false);
+    expect(world.isBuildingVisibleTo('moldova', enemyBld)).toBe(false);
+    expect(world.canPlace('casa', 42, 22, 'moldova')).toBe(false);
+
+    const v0 = world.fogVersion();
+    world.drainEvents();
+    world.issue({ type: 'vedenie', faction: 'moldova', buildingId: church.id });
+    world.step();
+
+    expect(world.stock.moldova.credinta).toBe(40 - VEDENIE_COST);
+    expect(world.vedenieTicks.moldova).toBe(VEDENIE_DURATION_TICKS - 1);
+    expect(world.vedenieCooldown.moldova).toBe(VEDENIE_COOLDOWN_TICKS - 1);
+    expect(world.canVedenie('moldova', church)).toBe(false);
+    expect(world.fogVersion()).toBeGreaterThan(v0);
+    expect(world.drainEvents()).toContainEqual({ type: 'vedenie', faction: 'moldova', buildingId: church.id });
+
+    // Entire in-bounds map visible for moldova (not ardeal!), out-of-bounds remains 0
+    expect(world.fogState('moldova', 45, 25)).toBe(2);
+    expect(world.fogState('moldova', -1, 0)).toBe(0);
+    expect(world.fogState('ardeal', 45, 25)).toBe(2); // ardeal owns enemyUnit there
+    expect(world.fogState('tara', 45, 25)).toBe(0);
+    expect(world.isUnitVisibleTo('moldova', enemyUnit)).toBe(true);
+    expect(world.isBuildingVisibleTo('moldova', enemyBld)).toBe(true);
+    expect(world.canPlace('casa', 42, 22, 'moldova')).toBe(true);
+
+    // Step to last active tick (149 - 148 = 1)
+    run(world, VEDENIE_DURATION_TICKS - 2);
+    expect(world.vedenieTicks.moldova).toBe(1);
+    expect(world.fogState('moldova', 45, 25)).toBe(2);
+    const vBeforeExpire = world.fogVersion();
+
+    // Expiry tick: drops unseen tiles back to Unexplored (0), NOT Explored (1), and bumps fogVersion()
+    world.step();
+    expect(world.vedenieTicks.moldova).toBe(0);
+    expect(world.fogVersion()).toBeGreaterThan(vBeforeExpire);
+    expect(world.fogState('moldova', 45, 25)).toBe(0);
+    expect(world.isTileExploredOrVisible('moldova', 45, 25)).toBe(false);
+    expect(world.isUnitVisibleTo('moldova', enemyUnit)).toBe(false);
+    expect(world.isBuildingVisibleTo('moldova', enemyBld)).toBe(false);
+    expect(world.canPlace('casa', 42, 22, 'moldova')).toBe(false);
+
+    // Remaining cooldown counts down cleanly and allows recast once 0
+    expect(world.vedenieCooldown.moldova).toBe(VEDENIE_COOLDOWN_TICKS - VEDENIE_DURATION_TICKS);
+    world.stock.moldova.credinta = 40;
+    run(world, VEDENIE_COOLDOWN_TICKS - VEDENIE_DURATION_TICKS);
+    expect(world.vedenieCooldown.moldova).toBe(0);
+    expect(world.canVedenie('moldova', church)).toBe(true);
+  });
+
+  it('round-trips explored RLE, handles corrupt/truncated RLE safely, restores legacy pre-#4b-1 snapshots cleanly, and hashes fog in checksum()', () => {
+    const bigFog = new FogOfWar(432, 312);
+    bigFog.recompute(
+      [
+        { faction: 'ardeal', kind: 'iscoada', x: 50 * SUB, y: 50 * SUB, hp: 60 },
+        { faction: 'moldova', kind: 'calaras', x: 250 * SUB, y: 120 * SUB, hp: 80 },
+      ],
+      [{ faction: 'tara', kind: 'curte', tx: 180, ty: 220, hp: 1200, done: true }],
+      () => false,
+    );
+    const rle = encodeExploredRle(bigFog.cells);
+    expect(rle.length).toBeLessThan(8000);
+    const copy = new FogOfWar(432, 312);
+    decodeExploredRle(rle, copy.cells);
+    expect(exploredChecksum(copy.cells)).toBe(exploredChecksum(bigFog.cells));
+    expect(copy.stateOf('ardeal', 50, 50)).toBe(1); // low explored bits preserved
+
+    // Truncated / negative / overflow RLE inputs never throw or hang
+    const dirtyCells = new Uint16Array(16).fill(0x3f);
+    decodeExploredRle([1, 4, 2, -3, 7, 0, 4, 999999, 5], dirtyCells);
+    expect(dirtyCells[0]).toBe(1);
+    expect(dirtyCells[3]).toBe(1);
+    expect(dirtyCells[4]).toBe(4);
+    expect(dirtyCells[15]).toBe(4);
+
+    // Checksum sensitivity to explored fog and vedenie timers
+    const map = mapFromRows(Array.from({ length: 30 }, () => '.'.repeat(50)));
+    const wA = new World({ seed: 7, map });
+    const wB = new World({ seed: 7, map });
+    const sA = wA.spawnUnit('moldova', 5, 5, 'iscoada');
+    const sB = wB.spawnUnit('moldova', 5, 5, 'iscoada');
+    expect(wA.checksum()).toBe(wB.checksum());
+    // Move sA out and back so positions match at end, only explored trail differs
+    wA.issue({ type: 'move', faction: 'moldova', unitIds: [sA.id], tx: 25, ty: 5 });
+    run(wA, 90);
+    wA.issue({ type: 'move', faction: 'moldova', unitIds: [sA.id], tx: 5, ty: 5 });
+    run(wA, 90);
+    run(wB, 180);
+    expect(Math.floor(sA.x / SUB)).toBe(Math.floor(sB.x / SUB));
+    expect(wA.fogState('moldova', 34, 5)).toBe(1);
+    expect(wB.fogState('moldova', 34, 5)).toBe(0);
+    expect(wA.checksum()).not.toBe(wB.checksum());
+
+    // Snapshot with explored trail + active vedenie + cooldown preserves everything across round-trip
+    const church = wA.placeBuilding('biserica', 'moldova', 2, 2, true);
+    wA.stock.moldova.credinta = 40;
+    wA.issue({ type: 'vedenie', faction: 'moldova', buildingId: church.id });
+    wA.step();
+    const snap = JSON.parse(JSON.stringify(wA.toSnapshot()));
+    const restored = World.fromSnapshot(snap);
+    expect(restored.checksum()).toBe(wA.checksum());
+    expect(restored.vedenieTicks.moldova).toBe(wA.vedenieTicks.moldova);
+    expect(restored.vedenieCooldown.moldova).toBe(wA.vedenieCooldown.moldova);
+    expect(restored.fogState('moldova', 45, 25)).toBe(2);
+    run(wA, 160);
+    run(restored, 160);
+    expect(restored.checksum()).toBe(wA.checksum());
+    expect(restored.fogState('moldova', 45, 25)).toBe(0);
+    expect(restored.fogState('moldova', 34, 5)).toBe(1);
+
+    // Review Focus #1: Legacy pre-#4b-1 snapshot omitting exploredRle, vedenieTicks, vedenieCooldown
+    const legacyBase = new World({ seed: 1600 });
+    const legacyJson = JSON.parse(JSON.stringify(legacyBase.toSnapshot()));
+    delete legacyJson.exploredRle;
+    delete legacyJson.vedenieTicks;
+    delete legacyJson.vedenieCooldown;
+    const fromLegacy = World.fromSnapshot(legacyJson);
+    for (const f of ALL_FACTION_IDS) {
+      expect(fromLegacy.vedenieTicks[f]).toBe(0);
+      expect(fromLegacy.vedenieCooldown[f]).toBe(0);
+    }
+    const mCourt = fromLegacy.courtOf('moldova')!;
+    expect(fromLegacy.fogState('moldova', mCourt.tx + 1, mCourt.ty + 1)).toBe(2);
+    expect(fromLegacy.fogState('moldova', 0, 0)).toBe(0);
+    expect(fromLegacy.checksum()).toBe(legacyBase.checksum());
+    const secondRoundTrip = World.fromSnapshot(JSON.parse(JSON.stringify(fromLegacy.toSnapshot())));
+    expect(secondRoundTrip.checksum()).toBe(fromLegacy.checksum());
   });
 });
