@@ -6,11 +6,13 @@ import { hexToCss, ISO_ELEV_PX, ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W }
 /** How the court looks in each era (index = era). */
 export const COURT_LOOKS: readonly number[] = [0, 0, 1, 2, 3];
 
-/** Visual era tier for defenses (`zid` / `pod` wood -> stone -> concrete/steel; `turn` timber -> stone). */
+/** Visual era tier for buildings & defenses (`zid` / `pod` wood -> stone -> concrete; `poligon` / `grajd` 3 tiers; `turn` / `asediu` 2 tiers). */
 export function buildingLookForEra(kind: BuildingKind, era: number): number {
   if (kind === 'curte') return COURT_LOOKS[era] ?? 0;
   if (kind === 'zid' || kind === 'pod') return era >= 3 ? 2 : era >= 1 ? 1 : 0;
+  if (kind === 'poligon' || kind === 'grajd') return era >= 4 ? 2 : era >= 2 ? 1 : 0;
   if (kind === 'turn') return era >= 2 ? 1 : 0;
+  if (kind === 'asediu') return era >= 3 ? 1 : 0;
   if (kind === 'biserica') return era >= 4 ? 1 : 0;
   return 0;
 }
@@ -1368,6 +1370,21 @@ export function buildProceduralBuildingSprite(kind: BuildingKind, faction: Facti
       break;
     }
 
+    case 'poligon': {
+      bannerAnchor = drawPoligonSprite(d, faction, look);
+      break;
+    }
+
+    case 'grajd': {
+      bannerAnchor = drawGrajdSprite(d, faction, look);
+      break;
+    }
+
+    case 'asediu': {
+      bannerAnchor = drawAsediuSprite(d, faction, look);
+      break;
+    }
+
     case 'turn': {
       d.shadow(-0.68, -0.68, 0.68, 0.68, 0.28);
       if (look >= 1) {
@@ -1640,8 +1657,256 @@ export function buildProceduralTreeVariants(): SpriteAsset[] {
   return result;
 }
 
+/** Procedural archery / rifle / sport shooting range (`poligon`) across 3 era looks. */
+function drawPoligonSprite(
+  d: IsoDrawer,
+  faction: FactionDef,
+  look: number,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+
+  if (look >= 2) {
+    // Era 4: Modern sport range with neon bullseye sign
+    d.groundPad(0.96, 'rgba(92, 96, 104, 0.72)', '#3e4248');
+    d.shadow(-0.86, -0.8, 0.86, 0.72, 0.22);
+    d.box(-0.84, -0.74, 0.84, 0.48, 0, 1.15, 0xcbd3db);
+    d.box(-0.88, -0.78, 0.88, 0.54, 1.15, 1.3, 0x46525e);
+    d.frontLeftRect(-0.68, 0.68, 0.485, 0.26, 0.92, '#4a708b');
+    d.frontLeftRect(-0.74, 0.74, 0.49, 0.98, 1.08, trimCss);
+    // Rooftop neon signboard
+    d.box(-0.64, 0.22, 0.52, 0.46, 1.3, 1.72, 0x1d2129);
+    d.frontLeftRect(-0.56, 0.44, 0.465, 1.38, 1.64, '#111622');
+    const [nx, ny] = d.pt(-0.06, 0.47, 1.51);
+    ctx.strokeStyle = '#32e8ff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(nx - 8, ny, 4.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ff4d6d';
+    ctx.beginPath();
+    ctx.arc(nx - 8, ny, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#32e8ff';
+    ctx.fillRect(nx, ny - 2, 14, 2);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fillRect(nx, ny + 2, 10, 2);
+    return undefined;
+  }
+
+  if (look === 1) {
+    // Era 2-3: Brick shooting gallery with rifle rack & target boards
+    d.groundPad(0.95, 'rgba(130, 120, 94, 0.58)', 'rgba(84, 76, 58, 0.44)');
+    d.shadow(-0.86, -0.8, 0.86, 0.78, 0.22);
+    d.box(-0.84, -0.76, 0.16, 0.46, 0, 1.02, 0x9e4833);
+    d.frontLeftRect(-0.7, -0.34, 0.465, 0.16, 0.78, '#2b2420');
+    d.frontLeftRect(-0.22, 0.08, 0.465, 0.16, 0.78, '#2b2420');
+    d.frontLeftRect(-0.76, 0.08, 0.468, 0.84, 0.94, trimCss);
+    d.pyramidRoof(-0.9, -0.82, 0.24, 0.54, 1.02, 1.64, 0x4b535e);
+    // Wooden rifle rack & target boards on right yard
+    d.box(0.28, -0.68, 0.82, -0.54, 0, 0.52, 0x6c4624);
+    for (const u of [0.38, 0.54, 0.7]) {
+      d.line3D(u, -0.58, 0.08, u + 0.05, -0.52, 0.72, '#3c4248', 1.6);
+    }
+    for (const [tu, tv] of [
+      [0.54, -0.04],
+      [0.58, 0.5],
+    ] as const) {
+      d.line3D(tu, tv, 0, tu, tv, 0.54, '#5a3a1d', 2);
+      const [tx, ty] = d.pt(tu, tv, 0.58);
+      ctx.fillStyle = '#f0ece0';
+      ctx.fillRect(tx - 5, ty - 7, 10, 11);
+      ctx.strokeStyle = '#3a2c20';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tx - 5, ty - 7, 10, 11);
+      ctx.fillStyle = '#c92a2a';
+      ctx.beginPath();
+      ctx.arc(tx, ty - 2, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return d.banner(-0.34, -0.14, 1.64, 0.88, faction.color);
+  }
+
+  // Era 0-1: Timber archery shelter + straw bullseye targets
+  d.groundPad(0.95, 'rgba(138, 122, 86, 0.56)', 'rgba(92, 74, 46, 0.42)');
+  d.shadow(-0.84, -0.78, 0.78, 0.72, 0.22);
+  d.box(-0.84, -0.74, -0.02, 0.46, 0, 0.86, 0x7b522e);
+  d.frontLeftRect(-0.68, -0.16, 0.465, 0.04, 0.66, '#332214');
+  d.frontLeftRect(-0.74, -0.1, 0.468, 0.68, 0.78, trimCss);
+  d.pyramidRoof(-0.92, -0.82, 0.08, 0.56, 0.86, 1.48, 0x5c3a1d);
+  for (const [tu, tv] of [
+    [0.48, -0.34],
+    [0.56, 0.32],
+  ] as const) {
+    d.line3D(tu, tv, 0, tu, tv, 0.45, '#5b3a1e', 2);
+    const [tx, ty] = d.pt(tu, tv, 0.52);
+    ctx.fillStyle = '#dfc068';
+    ctx.beginPath();
+    ctx.arc(tx, ty, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#735022';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#f4f0e4';
+    ctx.beginPath();
+    ctx.arc(tx, ty, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#c92a2a';
+    ctx.beginPath();
+    ctx.arc(tx, ty, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return d.banner(-0.42, -0.14, 1.48, 0.88, faction.color);
+}
+
+/** Procedural stable (`grajd`) transitioning to Era 4 `Service Auto` garage (`look === 2`). */
+function drawGrajdSprite(
+  d: IsoDrawer,
+  faction: FactionDef,
+  look: number,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+
+  if (look >= 2) {
+    // Era 4: Service Auto garage with hydraulic car lift, oil drums, tires & fascia sign
+    d.groundPad(0.98, 'rgba(84, 88, 96, 0.78)', '#3a3d42');
+    d.shadow(-0.88, -0.82, 0.82, 0.72, 0.22);
+    d.box(-0.86, -0.8, 0.76, 0.34, 0, 1.24, 0xd8dfe6);
+    d.box(-0.9, -0.84, 0.8, 0.38, 1.24, 1.38, 0x464e58);
+    // Wide service bay showing hydraulic car lift inside
+    d.frontLeftRect(-0.56, 0.48, 0.345, 0.0, 0.94, '#1b2128');
+    d.frontLeftRect(-0.48, -0.36, 0.348, 0.02, 0.78, '#d93829');
+    d.frontLeftRect(0.28, 0.4, 0.348, 0.02, 0.78, '#d93829');
+    d.frontLeftRect(-0.4, 0.32, 0.35, 0.42, 0.66, '#6ca4cc');
+    d.frontLeftRect(-0.74, 0.64, 0.35, 1.0, 1.12, trimCss);
+    // Rooftop SERVICE AUTO signboard
+    d.box(-0.64, 0.14, 0.54, 0.36, 1.38, 1.76, 0x1a1d24);
+    d.frontLeftRect(-0.56, 0.46, 0.365, 1.44, 1.68, '#f5c430');
+    d.frontLeftRect(-0.48, 0.38, 0.368, 1.51, 1.61, '#1a1d24');
+    // Forecourt oil drums & tire stack
+    d.box(-0.72, 0.52, -0.46, 0.76, 0, 0.42, 0x2172b8);
+    d.box(-0.38, 0.58, -0.14, 0.82, 0, 0.42, 0xc93b2b);
+    const [tx, ty] = d.pt(0.62, 0.64, 0.16);
+    ctx.fillStyle = '#22252a';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty, 7, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#383d46';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - 4, 6.5, 3.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    return undefined;
+  }
+
+  if (look === 1) {
+    // Era 2-3: Masonry cavalry stable
+    d.groundPad(0.96, 'rgba(136, 126, 98, 0.55)', 'rgba(92, 82, 60, 0.42)');
+    d.shadow(-0.88, -0.8, 0.86, 0.74, 0.22);
+    d.box(-0.84, -0.76, 0.78, 0.36, 0, 0.22, 0x7d786e);
+    d.box(-0.8, -0.72, 0.74, 0.32, 0.22, 1.06, 0xd6ceba);
+    d.frontLeftRect(-0.54, -0.12, 0.325, 0.22, 0.78, '#2d2016');
+    d.frontLeftRect(0.12, 0.54, 0.325, 0.22, 0.78, '#2d2016');
+    d.frontLeftRect(-0.68, 0.68, 0.328, 0.86, 0.96, trimCss);
+    d.pyramidRoof(-0.9, -0.82, 0.84, 0.42, 1.04, 1.82, 0x9c3e25);
+    // Water trough & hitching rail
+    d.box(-0.46, 0.54, 0.16, 0.78, 0, 0.24, 0x6b4728);
+    d.frontLeftRect(-0.4, 0.1, 0.785, 0.18, 0.25, '#4b86b4');
+    return d.banner(-0.04, -0.2, 1.82, 0.9, faction.color);
+  }
+
+  // Era 0-1: Thatched timber stable with corral fence & hay
+  d.groundPad(0.95, 'rgba(138, 120, 82, 0.56)', 'rgba(92, 74, 44, 0.42)');
+  d.shadow(-0.86, -0.78, 0.84, 0.76, 0.22);
+  d.box(-0.84, -0.76, 0.08, 0.46, 0, 0.9, 0x6e4726);
+  d.frontLeftRect(-0.66, -0.1, 0.465, 0.04, 0.68, '#281b10');
+  d.frontLeftRect(-0.74, -0.02, 0.468, 0.72, 0.82, trimCss);
+  d.pyramidRoof(-0.92, -0.84, 0.18, 0.56, 0.88, 1.66, 0xb89648);
+  // Corral fence & hay bales
+  for (const [pu, pv] of [
+    [0.24, -0.68],
+    [0.82, -0.68],
+    [0.82, 0.04],
+    [0.82, 0.74],
+    [0.24, 0.74],
+  ] as const) {
+    d.box(pu - 0.05, pv - 0.05, pu + 0.05, pv + 0.05, 0, 0.42, 0x5c3b1e);
+  }
+  d.line3D(0.24, -0.68, 0.28, 0.82, -0.68, 0.28, '#7a512a', 1.6);
+  d.line3D(0.82, -0.68, 0.28, 0.82, 0.74, 0.28, '#7a512a', 1.6);
+  d.line3D(0.24, 0.74, 0.28, 0.82, 0.74, 0.28, '#7a512a', 1.6);
+  d.box(0.26, -0.16, 0.64, 0.22, 0, 0.34, 0xd6b24c);
+  return d.banner(-0.38, -0.14, 1.66, 0.9, faction.color);
+}
+
+/** Procedural siege workshop (`asediu`) across timber (Era 1-2) and iron foundry/crane (Era 3-4). */
+function drawAsediuSprite(
+  d: IsoDrawer,
+  faction: FactionDef,
+  look: number,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+
+  if (look >= 1) {
+    // Era 3-4: Iron foundry & jib crane workshop
+    d.groundPad(0.96, 'rgba(86, 90, 96, 0.72)', '#3e4248');
+    d.shadow(-0.88, -0.82, 0.86, 0.78, 0.24);
+    d.box(-0.84, -0.78, 0.22, 0.42, 0, 0.54, 0x6a4f48);
+    d.box(-0.82, -0.76, 0.2, 0.4, 0.54, 1.24, 0x4e5864);
+    d.box(-0.86, -0.8, 0.26, 0.46, 1.24, 1.4, 0x363d45);
+    d.frontLeftRect(-0.54, -0.06, 0.425, 0.04, 0.64, '#241812');
+    d.frontLeftRect(-0.46, -0.14, 0.428, 0.1, 0.46, '#ff7b24');
+    d.frontLeftRect(-0.74, 0.12, 0.428, 0.92, 1.04, trimCss);
+    // Smokestack
+    d.box(-0.74, -0.74, -0.44, -0.44, 1.4, 2.28, 0x454950);
+    // Industrial jib crane arm hoisting steel payload on right yard
+    d.box(0.42, -0.32, 0.6, -0.14, 0, 1.56, 0xe8b824);
+    d.line3D(0.51, -0.23, 1.5, 0.74, 0.54, 1.38, '#e8b824', 2.4);
+    d.line3D(0.74, 0.54, 1.38, 0.74, 0.54, 0.56, '#cfd6dc', 1.2);
+    d.box(0.6, 0.4, 0.88, 0.68, 0.22, 0.56, 0x7c8792);
+    return d.banner(-0.28, -0.18, 1.4, 0.85, faction.color);
+  }
+
+  // Era 1-2: Timber carpenter workshop with wheeled siege frame & timber beams
+  d.groundPad(0.95, 'rgba(136, 118, 84, 0.56)', 'rgba(88, 72, 46, 0.42)');
+  d.shadow(-0.86, -0.8, 0.84, 0.78, 0.22);
+  d.box(-0.84, -0.78, 0.14, 0.34, 0, 0.96, 0x78502c);
+  d.frontLeftRect(-0.66, -0.06, 0.345, 0.04, 0.72, '#2b1c10');
+  d.frontLeftRect(-0.74, 0.04, 0.348, 0.76, 0.86, trimCss);
+  d.pyramidRoof(-0.92, -0.84, 0.22, 0.42, 0.96, 1.58, 0x5c3a1d);
+  // Stacked timber beams
+  d.box(-0.74, 0.48, -0.1, 0.76, 0, 0.28, 0x996b3d);
+  // Wheeled siege frame resting in yard
+  d.box(0.24, -0.18, 0.82, 0.56, 0.14, 0.56, 0x86592f);
+  d.line3D(0.18, 0.18, 0.35, 0.9, 0.18, 0.35, '#58381c', 3);
+  for (const [wu, wv] of [
+    [0.34, 0.56],
+    [0.74, 0.56],
+  ] as const) {
+    const [wx, wy] = d.pt(wu, wv, 0.16);
+    ctx.fillStyle = '#52341a';
+    ctx.beginPath();
+    ctx.arc(wx, wy, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#7e868e';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+  return d.banner(-0.34, -0.22, 1.58, 0.88, faction.color);
+}
+
 /** Procedural 2.5D shaded isometric unit sprites (idle=0, walk=1, work=2). */
-export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, frame: 0 | 1 | 2): SpriteAsset {
+export function buildProceduralUnitSprite(
+  faction: FactionDef,
+  kind: UnitKind,
+  frame: 0 | 1 | 2,
+  eraTier = 0,
+): SpriteAsset {
+  if (kind === 'calaras') return buildCalarasSprite(faction, frame, eraTier);
+  if (kind === 'berbec') return buildBerbecSprite(faction, frame, eraTier);
+  if (kind === 'tun') return buildTunSprite(faction, frame, eraTier);
+
   const w = 32;
   const h = 38;
   const { canvas, ctx } = makeSpriteCanvas(w, h);
@@ -1734,12 +1999,19 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   const coat =
     kind === 'smecher'
       ? '#26262e'
-      : kind === 'ostas' || kind === 'stegar'
+      : kind === 'ostas' || kind === 'stegar' || kind === 'arcas'
         ? hexToCss(faction.coatColor)
         : kind === 'iscoada'
           ? '#4a5d3a'
           : '#f4f1e6';
-  const hat = kind === 'smecher' ? '#16161a' : kind === 'iscoada' ? '#3b4a36' : hexToCss(faction.hatColor);
+  const hat =
+    kind === 'smecher'
+      ? '#16161a'
+      : kind === 'iscoada'
+        ? '#3b4a36'
+        : kind === 'arcas' && eraTier >= 2
+          ? '#353d44'
+          : hexToCss(faction.hatColor);
 
   ctx.fillStyle = kind === 'smecher' ? '#2e2e38' : '#d7d1bf';
   ctx.fillRect(cx - 4 - stride * 0.4, footY - 8 + bob, 3, 7);
@@ -1752,6 +2024,11 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   ctx.fillRect(cx - 5, footY - 17 + bob, 10, 10);
   ctx.fillStyle = 'rgba(0,0,0,0.16)';
   ctx.fillRect(cx + 1, footY - 17 + bob, 4, 10);
+  if (kind === 'arcas' && eraTier >= 2) {
+    // Tactical vest overlay for Era 4 rifleman
+    ctx.fillStyle = '#2c3238';
+    ctx.fillRect(cx - 4.5, footY - 16 + bob, 9, 6);
+  }
   ctx.fillStyle = belt;
   ctx.fillRect(cx - 5, footY - 11 + bob, 10, 3);
 
@@ -1770,6 +2047,11 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   ctx.fillStyle = hat;
   if (kind === 'smecher') {
     ctx.fillRect(cx - 3.5, footY - 25.5 + bob, 7, 2.8);
+  } else if (kind === 'arcas' && eraTier >= 2) {
+    // Modern rounded tactical helmet + faction band
+    ctx.fillRect(cx - 5, footY - 26 + bob, 10, 4);
+    ctx.fillStyle = belt;
+    ctx.fillRect(cx - 5, footY - 23.5 + bob, 10, 1.2);
   } else {
     ctx.fillRect(cx - 6, footY - 24.5 + bob, 12, 2);
     ctx.fillRect(cx - 4, footY - 27 + bob, 8, 3);
@@ -1791,6 +2073,8 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
       ctx.fillStyle = '#d8dde2';
       ctx.fillRect(raised ? cx + 10 : cx + 7, raised ? footY - 27 + bob : footY - 24 + bob, 4, 4);
     }
+  } else if (kind === 'arcas') {
+    drawArcasWeapon(ctx, faction, eraTier, raised, cx, footY, bob);
   } else if (kind === 'stegar') {
     ctx.strokeStyle = '#5c3b1e';
     ctx.lineWidth = 2;
@@ -1814,6 +2098,490 @@ export function buildProceduralUnitSprite(faction: FactionDef, kind: UnitKind, f
   ctx.strokeStyle = 'rgba(20, 18, 14, 0.35)';
   ctx.lineWidth = 0.8;
   ctx.strokeRect(cx - 5, footY - 17 + bob, 10, 10);
+
+  return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+}
+
+function drawArcasWeapon(
+  ctx: CanvasRenderingContext2D,
+  faction: FactionDef,
+  eraTier: number,
+  raised: boolean,
+  cx: number,
+  footY: number,
+  bob: number,
+): void {
+  if (eraTier >= 1) {
+    // Era 2-3 rifle / Era 4 dark carbine + muzzle flash on work frame
+    const barrelCol = eraTier >= 2 ? '#23282e' : '#525a62';
+    const stockCol = eraTier >= 2 ? '#363d46' : '#6b4524';
+    if (raised) {
+      ctx.fillStyle = stockCol;
+      ctx.fillRect(cx + 2, footY - 16 + bob, 5, 2.5);
+      ctx.fillStyle = barrelCol;
+      ctx.fillRect(cx + 6, footY - 16 + bob, 8, 1.8);
+      // Muzzle flash
+      ctx.fillStyle = '#ff7b24';
+      ctx.beginPath();
+      ctx.arc(cx + 14.5, footY - 15.2 + bob, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff088';
+      ctx.fillRect(cx + 13.5, footY - 16 + bob, 2, 1.6);
+    } else {
+      ctx.strokeStyle = stockCol;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, footY - 10 + bob);
+      ctx.lineTo(cx + 8, footY - 17 + bob);
+      ctx.stroke();
+      ctx.strokeStyle = barrelCol;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + 7, footY - 16 + bob);
+      ctx.lineTo(cx + 11, footY - 23 + bob);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  // Era 0-1: quiver + Oltenia sling / Dobrogea crossbow / wooden bow
+  if (faction.id === 'oltenia') {
+    ctx.strokeStyle = '#7b4f26';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (raised) {
+      ctx.moveTo(cx + 4, footY - 18 + bob);
+      ctx.lineTo(cx + 11, footY - 27 + bob);
+      ctx.stroke();
+      ctx.fillStyle = '#9ea6ad';
+      ctx.beginPath();
+      ctx.arc(cx + 11.5, footY - 27 + bob, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.moveTo(cx + 5, footY - 13 + bob);
+      ctx.lineTo(cx + 7, footY - 7 + bob);
+      ctx.stroke();
+      ctx.fillStyle = '#8b939a';
+      ctx.fillRect(cx + 6, footY - 8 + bob, 2.5, 2.5);
+    }
+    return;
+  }
+
+  // Quiver on back
+  ctx.fillStyle = '#6d4220';
+  ctx.fillRect(cx - 7.5, footY - 18 + bob, 2.5, 7);
+  ctx.fillStyle = '#e8e2cc';
+  ctx.fillRect(cx - 7.5, footY - 20 + bob, 2.5, 2);
+
+  if (faction.id === 'dobrogea') {
+    // Arbaletier crossbow
+    ctx.fillStyle = '#6b4422';
+    ctx.fillRect(cx + 3, footY - 15 + bob, 8, 2);
+    ctx.strokeStyle = '#9ba4ad';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx + 10, footY - 19 + bob);
+    ctx.lineTo(cx + 10, footY - 10 + bob);
+    ctx.stroke();
+    if (raised) {
+      ctx.fillStyle = '#f2ead0';
+      ctx.fillRect(cx + 9, footY - 15 + bob, 5, 1.4);
+    }
+    return;
+  }
+
+  // Curved wooden bow
+  const bx = raised ? cx + 6.5 : cx + 5.5;
+  const by = raised ? footY - 15 + bob : footY - 13 + bob;
+  ctx.strokeStyle = '#7d4e25';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(bx, by, 6.5, -Math.PI * 0.45, Math.PI * 0.45);
+  ctx.stroke();
+  ctx.strokeStyle = '#ded6c0';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(bx + 1, by - 6.3);
+  ctx.lineTo(raised ? bx - 3 : bx + 1, by);
+  ctx.lineTo(bx + 1, by + 6.3);
+  ctx.stroke();
+  if (raised) {
+    ctx.strokeStyle = '#f2ead0';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(bx - 3, by);
+    ctx.lineTo(bx + 9, by);
+    ctx.stroke();
+  }
+}
+
+function drawWheel(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, spin: number): void {
+  ctx.fillStyle = '#1d2024';
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#b8c0c8';
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#2d3138';
+  ctx.fillRect(x - 0.8 + spin * 0.7, y - 0.8, 1.6, 1.6);
+}
+
+/** Mounted cavalry (Era 0-3, plus ALL eras for otomani Sipahiu) or Era-4 regional car/ATV. */
+function buildCalarasSprite(faction: FactionDef, frame: 0 | 1 | 2, eraTier: number): SpriteAsset {
+  const w = 44;
+  const h = 46;
+  const { canvas, ctx } = makeSpriteCanvas(w, h);
+  const cx = 22;
+  const footY = 38;
+
+  ctx.fillStyle = 'rgba(14, 22, 12, 0.38)';
+  ctx.beginPath();
+  ctx.ellipse(cx, footY + 1, 13, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const belt = hexToCss(faction.color);
+  const coat = hexToCss(faction.coatColor);
+  const hat = hexToCss(faction.hatColor);
+
+  // IMPORTANT: otomani Sipahiu stays mounted medieval cavalry across all eras
+  if (eraTier >= 2 && faction.id !== 'otomani') {
+    const bob = frame === 1 ? -1 : 0;
+    const lunge = frame === 2 ? 2 : 0;
+    const spin = frame === 1 ? 1.5 : 0;
+    const wheelY = footY - 2;
+
+    if (faction.id === 'dobrogea') {
+      // Chunky ATV de plajă + helmeted rider
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 10 + lunge, footY - 12 + bob, 20, 6);
+      ctx.fillStyle = belt;
+      ctx.fillRect(cx - 11 + lunge, footY - 13 + bob, 7, 2.5);
+      ctx.fillRect(cx + 4 + lunge, footY - 13 + bob, 7, 2.5);
+      // Handlebars & rider
+      ctx.strokeStyle = '#282d33';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5 + lunge, footY - 12 + bob);
+      ctx.lineTo(cx + 7 + lunge, footY - 18 + bob);
+      ctx.stroke();
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 4 + lunge, footY - 20 + bob, 7, 8);
+      ctx.fillStyle = '#262b30';
+      ctx.beginPath();
+      ctx.arc(cx + lunge, footY - 23 + bob, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2c230';
+      ctx.fillRect(cx + 1 + lunge, footY - 24 + bob, 3, 2);
+      drawWheel(ctx, cx - 8 + lunge, wheelY, 4.4, spin);
+      drawWheel(ctx, cx + 8 + lunge, wheelY, 4.4, spin);
+      return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+    }
+
+    if (faction.id === 'ardeal') {
+      // Boxy SUV de Cluj with roof rack & rear spare wheel
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 13 + lunge, footY - 14 + bob, 26, 9);
+      ctx.fillRect(cx - 11 + lunge, footY - 21 + bob, 19, 8);
+      ctx.fillStyle = '#8cb6cc';
+      ctx.fillRect(cx - 9 + lunge, footY - 20 + bob, 7, 5);
+      ctx.fillRect(cx + lunge, footY - 20 + bob, 6, 5);
+      ctx.fillStyle = '#262a30';
+      ctx.fillRect(cx - 11 + lunge, footY - 22.5 + bob, 18, 1.8);
+      ctx.fillRect(cx - 15 + lunge, footY - 15 + bob, 2.5, 6);
+      ctx.fillStyle = belt;
+      ctx.fillRect(cx - 13 + lunge, footY - 10 + bob, 26, 2);
+      ctx.fillStyle = '#b8c0c8';
+      ctx.fillRect(cx + 13 + lunge, footY - 12 + bob, 2.5, 5);
+    } else if (faction.id === 'moldova') {
+      // Classic 2-box hatchback Golf 4 TDI with smoky diesel exhaust
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 13 + lunge, footY - 12 + bob, 26, 8);
+      ctx.fillRect(cx - 10 + lunge, footY - 19 + bob, 16, 7);
+      ctx.fillStyle = '#7ea6be';
+      ctx.fillRect(cx - 8 + lunge, footY - 18 + bob, 6, 4.5);
+      ctx.fillRect(cx - 1 + lunge, footY - 18 + bob, 6, 4.5);
+      ctx.fillStyle = belt;
+      ctx.fillRect(cx - 13 + lunge, footY - 9 + bob, 26, 2);
+      if (frame >= 1) {
+        ctx.fillStyle = 'rgba(85, 90, 96, 0.72)';
+        ctx.beginPath();
+        ctx.arc(cx - 16 + lunge, footY - 7 + bob, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (faction.id === 'tara') {
+      // Aggressive coupé Bemveu de Bulgaria with gold racing stripe & avarii blinkers
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 14 + lunge, footY - 11 + bob, 28, 7);
+      ctx.fillRect(cx - 8 + lunge, footY - 18 + bob, 15, 7);
+      ctx.fillStyle = '#8ab6d0';
+      ctx.fillRect(cx - 6 + lunge, footY - 17 + bob, 11, 4.5);
+      ctx.fillStyle = belt;
+      ctx.fillRect(cx - 14 + lunge, footY - 9 + bob, 28, 2);
+      ctx.fillStyle = '#dce2e8';
+      ctx.fillRect(cx + 12 + lunge, footY - 10 + bob, 2.5, 4);
+      if (frame === 2) {
+        ctx.fillStyle = '#ffa818';
+        ctx.fillRect(cx - 14 + lunge, footY - 11 + bob, 2.5, 2.5);
+        ctx.fillRect(cx + 11.5 + lunge, footY - 11 + bob, 2.5, 2.5);
+      }
+    } else {
+      // Oltenia Dacia 1300 tunată: boxy 3-box sedan + rear spoiler wing + racing stripe
+      ctx.fillStyle = coat;
+      ctx.fillRect(cx - 14 + lunge, footY - 12 + bob, 28, 8);
+      ctx.fillRect(cx - 7 + lunge, footY - 18 + bob, 13, 6);
+      ctx.fillStyle = '#8ab6d0';
+      ctx.fillRect(cx - 5 + lunge, footY - 17 + bob, 9, 4);
+      ctx.fillStyle = '#1b1d22';
+      ctx.fillRect(cx - 14 + lunge, footY - 16 + bob, 2, 4);
+      ctx.fillRect(cx - 15.5 + lunge, footY - 17 + bob, 4, 1.8);
+      ctx.fillRect(cx + 5 + lunge, footY - 12.5 + bob, 8, 2);
+      ctx.fillStyle = '#dce2e8';
+      ctx.fillRect(cx + 13 + lunge, footY - 9 + bob, 2, 3);
+    }
+
+    if (frame === 2) {
+      ctx.fillStyle = '#fff59d';
+      ctx.fillRect(cx + 13.5 + lunge, footY - 10 + bob, 3, 2.5);
+    }
+    drawWheel(ctx, cx - 8 + lunge, wheelY, 3.8, spin);
+    drawWheel(ctx, cx + 8 + lunge, wheelY, 3.8, spin);
+    return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+  }
+
+  // Mounted horse + rider (tier 0-1, and otomani Sipahiu)
+  const stride = frame === 1 ? 3 : 0;
+  const bob = frame === 1 ? -1.5 : 0;
+  const rear = frame === 2 ? -2 : 0;
+  const horseCol = faction.id === 'otomani' ? '#5e351d' : eraTier >= 1 ? '#6e4022' : '#7f4f2a';
+
+  // Horse legs
+  ctx.fillStyle = '#4e2e16';
+  ctx.fillRect(cx - 9 - stride * 0.5, footY - 9 + bob, 3, 9);
+  ctx.fillRect(cx - 5 + stride * 0.4, footY - 9 + bob, 3, 9);
+  ctx.fillRect(cx + 4 - stride * 0.4, footY - 9 + bob + rear, 3, 9 - rear);
+  ctx.fillRect(cx + 8 + stride * 0.5, footY - 9 + bob + rear, 3, 9 - rear);
+
+  // Horse body, tail, neck & head
+  ctx.fillStyle = horseCol;
+  ctx.fillRect(cx - 11, footY - 17 + bob, 22, 9);
+  ctx.fillRect(cx + 6, footY - 25 + bob + rear * 0.5, 6, 10);
+  ctx.fillRect(cx + 9, footY - 26 + bob + rear * 0.5, 6, 4.5);
+  ctx.fillStyle = '#2b1c12';
+  ctx.fillRect(cx - 13, footY - 16 + bob, 3, 8);
+  ctx.fillRect(cx + 5, footY - 25 + bob + rear * 0.5, 2, 7);
+
+  // Saddle cloth
+  ctx.fillStyle = belt;
+  ctx.fillRect(cx - 5, footY - 18 + bob, 10, 5);
+
+  // Rider
+  ctx.fillStyle = coat;
+  ctx.fillRect(cx - 4, footY - 27 + bob, 8, 10);
+  if (eraTier >= 1 && faction.id !== 'otomani') {
+    ctx.fillStyle = '#8e99a4';
+    ctx.fillRect(cx - 3.5, footY - 26 + bob, 7, 4);
+  }
+  ctx.fillStyle = '#e8b88a';
+  ctx.beginPath();
+  ctx.arc(cx, footY - 30 + bob, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = hat;
+  if (faction.id === 'otomani') {
+    ctx.fillRect(cx - 4.5, footY - 35 + bob, 9, 4);
+    ctx.fillStyle = '#9a1f1f';
+    ctx.fillRect(cx - 2, footY - 36.5 + bob, 4, 2);
+  } else {
+    ctx.fillRect(cx - 4.5, footY - 34.5 + bob, 9, 3);
+    if (eraTier >= 1) {
+      ctx.fillStyle = belt;
+      ctx.fillRect(cx - 1, footY - 36.5 + bob, 2, 2.5);
+    }
+  }
+
+  // Weapon: lancer at tier 1 (non-otomani) or sabre/spear at tier 0 / otomani
+  const raised = frame === 2;
+  if (eraTier >= 1 && faction.id !== 'otomani') {
+    ctx.strokeStyle = '#5c3b1e';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (raised) {
+      ctx.moveTo(cx - 4, footY - 22 + bob);
+      ctx.lineTo(cx + 18, footY - 23 + bob);
+    } else {
+      ctx.moveTo(cx + 3, footY - 17 + bob);
+      ctx.lineTo(cx + 10, footY - 36 + bob);
+    }
+    ctx.stroke();
+    ctx.fillStyle = belt;
+    ctx.fillRect(raised ? cx + 13 : cx + 9, raised ? footY - 23 + bob : footY - 35 + bob, 4, 3);
+  } else {
+    ctx.strokeStyle = faction.weapon === 'spear' ? '#5e3c1f' : '#dce2e8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (raised) {
+      ctx.moveTo(cx + 3, footY - 24 + bob);
+      ctx.lineTo(cx + 14, footY - 34 + bob);
+    } else {
+      ctx.moveTo(cx + 3, footY - 22 + bob);
+      ctx.lineTo(cx + 9, footY - 33 + bob);
+    }
+    ctx.stroke();
+  }
+
+  return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+}
+
+/** Siege ram (`tier 0`) or industrial `Buldozer` (`tier 2`, Era 3-4). */
+function buildBerbecSprite(faction: FactionDef, frame: 0 | 1 | 2, eraTier: number): SpriteAsset {
+  const w = 46;
+  const h = 42;
+  const { canvas, ctx } = makeSpriteCanvas(w, h);
+  const cx = 23;
+  const footY = 34;
+  const belt = hexToCss(faction.color);
+  const bob = frame === 1 ? -1 : 0;
+  const lunge = frame === 2 ? 3 : 0;
+
+  ctx.fillStyle = 'rgba(14, 22, 12, 0.38)';
+  ctx.beginPath();
+  ctx.ellipse(cx, footY + 1, 14, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (eraTier >= 2) {
+    // Buldozer: tracks, yellow body, cab, hydraulic arms & steel blade
+    ctx.fillStyle = '#26292e';
+    ctx.fillRect(cx - 14, footY - 7, 25, 7);
+    ctx.fillStyle = '#5c646d';
+    const cleat = frame === 1 ? 2 : 0;
+    for (let x = cx - 12 + cleat; x <= cx + 7; x += 6) {
+      ctx.fillRect(x, footY - 5, 3, 3);
+    }
+    ctx.fillStyle = '#eab31e';
+    ctx.fillRect(cx - 13, footY - 16 + bob, 20, 9);
+    ctx.fillRect(cx - 11, footY - 26 + bob, 11, 10);
+    ctx.fillStyle = '#7ec2df';
+    ctx.fillRect(cx - 9, footY - 24 + bob, 7, 6);
+    ctx.fillStyle = belt;
+    ctx.fillRect(cx - 13, footY - 13 + bob, 20, 2.5);
+    ctx.fillStyle = '#383d44';
+    ctx.fillRect(cx + 2, footY - 23 + bob, 2.5, 7);
+    // Hydraulic arm & front steel blade
+    ctx.fillStyle = '#68727c';
+    ctx.fillRect(cx + 4, footY - 11 + bob, 8 + lunge, 3);
+    ctx.fillStyle = '#8e99a4';
+    ctx.fillRect(cx + 10 + lunge, footY - 18 + bob, 5, 16);
+    ctx.fillStyle = '#d2dbe3';
+    ctx.fillRect(cx + 14 + lunge, footY - 17 + bob, 2, 14);
+    return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+  }
+
+  // Timber Battering Ram
+  const spin = frame === 1 ? 1.5 : 0;
+  ctx.fillStyle = '#54351a';
+  ctx.fillRect(cx - 13, footY - 14 + bob, 24, 9);
+  ctx.fillStyle = '#7d522c';
+  ctx.beginPath();
+  ctx.moveTo(cx - 15, footY - 14 + bob);
+  ctx.lineTo(cx - 1, footY - 25 + bob);
+  ctx.lineTo(cx + 13, footY - 14 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = belt;
+  ctx.fillRect(cx - 6, footY - 17 + bob, 10, 2.5);
+  // Log ram & iron head
+  ctx.fillStyle = '#9b6e3f';
+  ctx.fillRect(cx - 10 + lunge, footY - 10 + bob, 22, 4);
+  ctx.fillStyle = '#828c96';
+  ctx.beginPath();
+  ctx.moveTo(cx + 12 + lunge, footY - 11 + bob);
+  ctx.lineTo(cx + 18 + lunge, footY - 8 + bob);
+  ctx.lineTo(cx + 12 + lunge, footY - 5 + bob);
+  ctx.closePath();
+  ctx.fill();
+  // Timber wheels
+  drawWheel(ctx, cx - 9, footY - 3, 4, spin);
+  drawWheel(ctx, cx + 6, footY - 3, 4, spin);
+  return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
+}
+
+/** Artillery cannon carriage (`tier 1`, Era 2-3) or modern steel howitzer (`tier 2`, Era 4). */
+function buildTunSprite(faction: FactionDef, frame: 0 | 1 | 2, eraTier: number): SpriteAsset {
+  const w = 44;
+  const h = 42;
+  const { canvas, ctx } = makeSpriteCanvas(w, h);
+  const cx = 22;
+  const footY = 34;
+  const belt = hexToCss(faction.color);
+  const coat = hexToCss(faction.coatColor);
+  const hat = eraTier >= 2 ? '#353d44' : hexToCss(faction.hatColor);
+  const bob = frame === 1 ? -1 : 0;
+  const recoil = frame === 2 ? -2 : 0;
+  const spin = frame === 1 ? 1.5 : 0;
+
+  ctx.fillStyle = 'rgba(14, 22, 12, 0.38)';
+  ctx.beginPath();
+  ctx.ellipse(cx, footY + 1, 13, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Artilleryman standing behind breech
+  ctx.fillStyle = coat;
+  ctx.fillRect(cx - 15, footY - 18 + bob, 7, 11);
+  ctx.fillStyle = belt;
+  ctx.fillRect(cx - 15, footY - 12 + bob, 7, 2.5);
+  ctx.fillStyle = '#e8b88a';
+  ctx.beginPath();
+  ctx.arc(cx - 11.5, footY - 21 + bob, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = hat;
+  ctx.fillRect(cx - 15, footY - 25 + bob, 7, 3);
+
+  if (eraTier >= 2) {
+    // Modern steel howitzer
+    ctx.fillStyle = '#485446';
+    ctx.fillRect(cx - 9, footY - 8 + bob, 14, 4);
+    ctx.fillStyle = belt;
+    ctx.fillRect(cx - 5, footY - 8 + bob, 5, 2.5);
+    // Long rifled steel tube + muzzle brake
+    ctx.strokeStyle = '#646e78';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 3 + recoil, footY - 12 + bob);
+    ctx.lineTo(cx + 16 + recoil, footY - 21 + bob);
+    ctx.stroke();
+    ctx.fillStyle = '#383e45';
+    ctx.fillRect(cx + 14 + recoil, footY - 23 + bob, 4, 4);
+    drawWheel(ctx, cx + 1, footY - 4, 4.5, spin);
+  } else {
+    // Era 2-3 field/fortress cannon carriage
+    ctx.fillStyle = '#6b4220';
+    ctx.fillRect(cx - 9, footY - 8 + bob, 14, 4);
+    ctx.fillStyle = belt;
+    ctx.fillRect(cx - 6, footY - 8 + bob, 4, 2.5);
+    const barrelCol = faction.id === 'dobrogea' || faction.id === 'otomani' ? '#b08438' : '#4a5058';
+    ctx.strokeStyle = barrelCol;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2 + recoil, footY - 12 + bob);
+    ctx.lineTo(cx + 14 + recoil, footY - 18 + bob);
+    ctx.stroke();
+    drawWheel(ctx, cx, footY - 5, 5, spin);
+  }
+
+  if (frame === 2) {
+    // Cannon muzzle blast
+    const mx = eraTier >= 2 ? cx + 19 + recoil : cx + 16 + recoil;
+    const my = eraTier >= 2 ? footY - 22 + bob : footY - 19 + bob;
+    ctx.fillStyle = '#ff9824';
+    ctx.beginPath();
+    ctx.arc(mx, my, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff088';
+    ctx.beginPath();
+    ctx.arc(mx, my, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   return { image: canvas, width: w, height: h, anchorX: cx, anchorY: footY };
 }

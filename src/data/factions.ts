@@ -29,7 +29,17 @@ export function perFaction<T>(make: (faction: FactionId) => T): Record<FactionId
   };
 }
 
-export type UnitKind = 'taran' | 'ostas' | 'smecher' | 'stegar' | 'iscoada' | 'preot';
+export type UnitKind =
+  | 'taran'
+  | 'ostas'
+  | 'smecher'
+  | 'stegar'
+  | 'iscoada'
+  | 'preot'
+  | 'arcas'
+  | 'calaras'
+  | 'berbec'
+  | 'tun';
 
 /** Everyone except the peasants marches with the army. */
 export function isFighter(kind: UnitKind): boolean {
@@ -113,13 +123,35 @@ export interface FactionDef {
 
 const SMECHER: UnitDef = {
   name: 'Băiat de băiat',
-  hp: 60,
-  damage: 12,
-  cooldown: 9,
-  costPrune: 120,
+  hp: 95,
+  damage: 16,
+  cooldown: 8,
+  costPrune: 80,
   costLemn: 0,
-  trainTicks: 150,
+  trainTicks: 120,
   speedPercent: 130,
+};
+
+const BERBEC: UnitDef = {
+  name: 'Berbec',
+  hp: 180,
+  damage: 15,
+  cooldown: 16,
+  costPrune: 35,
+  costLemn: 60,
+  trainTicks: 130,
+  speedPercent: 68,
+};
+
+const TUN: UnitDef = {
+  name: 'Tun',
+  hp: 95,
+  damage: 18,
+  cooldown: 22,
+  costPrune: 45,
+  costLemn: 80,
+  trainTicks: 150,
+  speedPercent: 62,
 };
 
 export const STEGAR: UnitDef = {
@@ -193,6 +225,46 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Vânător de munte',
+        hp: 46,
+        damage: 9,
+        cooldown: 14,
+        costPrune: 25,
+        costLemn: 15,
+        trainTicks: 95,
+        speedPercent: 80,
+      },
+      calaras: {
+        name: 'Husar',
+        hp: 108,
+        damage: 11,
+        cooldown: 12,
+        costPrune: 45,
+        costLemn: 15,
+        trainTicks: 115,
+        speedPercent: 135,
+      },
+      berbec: {
+        name: 'Berbec de fier',
+        hp: 215,
+        damage: 16,
+        cooldown: 18,
+        costPrune: 35,
+        costLemn: 65,
+        trainTicks: 145,
+        speedPercent: 60,
+      },
+      tun: {
+        name: 'Tun de cetate',
+        hp: 115,
+        damage: 18,
+        cooldown: 24,
+        costPrune: 45,
+        costLemn: 85,
+        trainTicks: 165,
+        speedPercent: 58,
+      },
     },
     ability: {
       id: 'palinca',
@@ -272,6 +344,28 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Arcaș de codru',
+        hp: 34,
+        damage: 7,
+        cooldown: 11,
+        costPrune: 22,
+        costLemn: 15,
+        trainTicks: 80,
+        speedPercent: 115,
+      },
+      calaras: {
+        name: 'Călăraș',
+        hp: 85,
+        damage: 10,
+        cooldown: 9,
+        costPrune: 38,
+        costLemn: 15,
+        trainTicks: 95,
+        speedPercent: 155,
+      },
+      berbec: BERBEC,
+      tun: TUN,
     },
     ability: {
       id: 'taunt',
@@ -355,11 +449,32 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       taran: { name: 'Țăran', hp: 25, damage: 2, cooldown: 10, costPrune: 15, costLemn: 0, trainTicks: 80 },
       // Hired foot soldier: nothing special, always available.
       ostas: { name: 'Dorobanț', hp: 60, damage: 8, cooldown: 9, costPrune: 20, costLemn: 5, trainTicks: 90 },
-      // At home in the malls of the capital: half the price, and quicker to turn up.
-      smecher: { ...SMECHER, costPrune: 60, trainTicks: 90 },
+      // At home in the malls of the capital: cheaper, and quicker to turn up.
+      smecher: { ...SMECHER, costPrune: 45, trainTicks: 90 },
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Arcaș de curte',
+        hp: 38,
+        damage: 7,
+        cooldown: 10,
+        costPrune: 25,
+        costLemn: 15,
+        trainTicks: 85,
+      },
+      calaras: {
+        name: 'Călăraș',
+        hp: 85,
+        damage: 10,
+        cooldown: 10,
+        costPrune: 40,
+        costLemn: 15,
+        trainTicks: 100,
+        speedPercent: 150,
+      },
+      berbec: BERBEC,
+      tun: TUN,
     },
     ability: {
       id: 'rezolva',
@@ -426,6 +541,27 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Arbaletier',
+        hp: 38,
+        damage: 6,
+        cooldown: 11,
+        costPrune: 22,
+        costLemn: 15,
+        trainTicks: 80,
+      },
+      calaras: {
+        name: 'Călăreț de stepă',
+        hp: 88,
+        damage: 10,
+        cooldown: 10,
+        costPrune: 38,
+        costLemn: 15,
+        trainTicks: 100,
+        speedPercent: 150,
+      },
+      berbec: BERBEC,
+      tun: { ...TUN, name: 'Tun de coastă' },
     },
     ability: {
       id: 'plaja',
@@ -477,10 +613,50 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     units: {
       taran: { name: 'Oltean', hp: 25, damage: 3, cooldown: 9, costPrune: 15, costLemn: 0, trainTicks: 75 },
       ostas: { name: 'Pandur', hp: 55, damage: 8, cooldown: 8, costPrune: 18, costLemn: 5, trainTicks: 75 },
-      smecher: { ...SMECHER, costPrune: 75, trainTicks: 100 },
+      smecher: { ...SMECHER, costPrune: 55, trainTicks: 100 },
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Prăștier',
+        hp: 36,
+        damage: 7,
+        cooldown: 9,
+        costPrune: 22,
+        costLemn: 12,
+        trainTicks: 75,
+        speedPercent: 115,
+      },
+      calaras: {
+        name: 'Haiduc călare',
+        hp: 80,
+        damage: 10,
+        cooldown: 9,
+        costPrune: 38,
+        costLemn: 15,
+        trainTicks: 95,
+        speedPercent: 160,
+      },
+      berbec: {
+        name: 'Berbec iute',
+        hp: 165,
+        damage: 16,
+        cooldown: 14,
+        costPrune: 35,
+        costLemn: 55,
+        trainTicks: 120,
+        speedPercent: 75,
+      },
+      tun: {
+        name: 'Tun cu fitil scurt',
+        hp: 90,
+        damage: 18,
+        cooldown: 18,
+        costPrune: 45,
+        costLemn: 75,
+        trainTicks: 140,
+        speedPercent: 66,
+      },
     },
     ability: {
       id: 'iures',
@@ -532,6 +708,36 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
+      arcas: {
+        name: 'Arcaș ienicer',
+        hp: 40,
+        damage: 7,
+        cooldown: 11,
+        costPrune: 0,
+        costLemn: 0,
+        trainTicks: 1,
+      },
+      calaras: {
+        name: 'Sipahiu',
+        hp: 95,
+        damage: 11,
+        cooldown: 10,
+        costPrune: 0,
+        costLemn: 0,
+        trainTicks: 1,
+        speedPercent: 145,
+      },
+      berbec: BERBEC,
+      tun: {
+        name: 'Bombardă',
+        hp: 110,
+        damage: 18,
+        cooldown: 24,
+        costPrune: 0,
+        costLemn: 0,
+        trainTicks: 1,
+        speedPercent: 60,
+      },
     },
     ability: { id: 'none', name: '', costPalinca: 0, cooldownTicks: 0, description: '' },
     motto: '',

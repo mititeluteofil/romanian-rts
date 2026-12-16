@@ -23,6 +23,28 @@ import {
   type FactionId,
   type UnitKind,
 } from '../data/factions';
+import {
+  baseRangeSubFor,
+  buildingMultiplierPercent,
+  counterMultiplierPercent,
+  DOBROGEA_COASTAL_BONUS_PERCENT,
+  FARA_AUTORIZATIE_HP_PERCENT,
+  MILITARY_CLASS_PROFILE,
+  MOLDOVA_SMOKE_INTERVAL,
+  OLTENIA_CHARGE_BONUS_PERCENT,
+  OLTENIA_CHARGE_COOLDOWN,
+  POTCOAVE_SPEED_PERCENT,
+  projectileStyleFor,
+  STEGAR_METAL_COOLDOWN,
+  STEGAR_METAL_RADIUS_SUB,
+  TARA_AVARII_INTERVAL,
+  TARA_AVARII_PAUSE_TICKS,
+  TARA_ERA4_CAR_COST_PERCENT,
+  TARA_ERA4_CAR_SPEED_PERCENT,
+  TARA_MISFIRE_ONE_IN,
+  type MilitaryQuirkTag,
+  type ProjectileStyle,
+} from '../data/military';
 import { PLACES } from '../data/romania';
 import { isMonumentKind, monumentProfile, type MonumentProfile } from '../data/monuments';
 import { GameMap, generateRomania, placeTile, Terrain, WOOD_PER_FOREST } from './map';
@@ -53,7 +75,7 @@ const BASE_UNIT_CAP = 24;
 const UNITS_PER_CASA = 4;
 const UNITS_PER_HAN = 6;
 const UNITS_PER_BLOC = 6;
-const MAX_UNIT_CAP = 48;
+const MAX_UNIT_CAP = 72;
 /** Watchtower range, cooldown and base damage. */
 const TOWER_RANGE = 6 * SUB;
 const TOWER_COOLDOWN = 12;
@@ -134,8 +156,7 @@ const DRINK_RADIUS = 5 * SUB;
 /** Taunt: enemies this close must attack the taunter for this long. */
 const TAUNT_RADIUS = 5 * SUB;
 const TAUNT_TICKS = 50;
-/** Melee reach, and how far a soldier notices an enemy. */
-const ATTACK_RANGE = SUB + HALF;
+/** How far a soldier notices an enemy by default. */
 const AGGRO_RADIUS = 5 * SUB;
 const REPATH_TICKS = 8;
 /** Priest passive heal/cleanse aura, prayer radius, conversion range, leash & cooldowns. */
@@ -234,7 +255,7 @@ export interface Unit {
   facing: 1 | -1;
   order: Order;
   hp: number;
-  readonly maxHp: number;
+  maxHp: number;
   readonly damage: number;
   readonly attackCooldown: number;
   /** Ticks until he can hit again. */
@@ -267,6 +288,10 @@ export interface Unit {
   chantLeft: number;
   /** Target unit id currently chanted at, 0 when not chanting. */
   chantTargetId: number;
+  /** Oltenia cavalry charge cooldown in ticks (0 = next strike triggers charge bonus). */
+  chargeCooldown: number;
+  /** Deterministic quirk tick counter or cooldown (smoke, avarii, or stegar metal shout). */
+  quirkTick: number;
 }
 
 export type UnitSnapshot = Omit<
@@ -279,6 +304,8 @@ export type UnitSnapshot = Omit<
   | 'convertCooldown'
   | 'chantLeft'
   | 'chantTargetId'
+  | 'chargeCooldown'
+  | 'quirkTick'
 > & {
   readonly blessedTicks?: number;
   readonly scandalImmune?: number;
@@ -288,6 +315,8 @@ export type UnitSnapshot = Omit<
   readonly convertCooldown?: number;
   readonly chantLeft?: number;
   readonly chantTargetId?: number;
+  readonly chargeCooldown?: number;
+  readonly quirkTick?: number;
 };
 
 export interface FactionDebuffs {
@@ -407,7 +436,15 @@ export type SimEvent =
   | { readonly type: 'tax'; readonly faction: FactionId }
   | { readonly type: 'summer'; readonly visitors: number }
   | { readonly type: 'eliminated'; readonly faction: FactionId }
-  | { readonly type: 'hit'; readonly x: number; readonly y: number }
+  | {
+      readonly type: 'hit';
+      readonly x: number;
+      readonly y: number;
+      readonly fromX?: number;
+      readonly fromY?: number;
+      readonly projectile?: ProjectileStyle;
+    }
+  | { readonly type: 'militaryQuirk'; readonly faction: FactionId; readonly unitId: number; readonly tag: MilitaryQuirkTag }
   | { readonly type: 'died'; readonly unitId: number; readonly faction: FactionId; readonly x: number; readonly y: number; readonly kind?: UnitKind }
   | { readonly type: 'destroyed'; readonly buildingId: number; readonly faction: FactionId }
   | { readonly type: 'era'; readonly faction: FactionId; readonly era: number }
@@ -673,6 +710,8 @@ export class World {
         convertCooldown: u.convertCooldown ?? 0,
         chantLeft: u.chantLeft ?? 0,
         chantTargetId: u.chantTargetId ?? 0,
+        chargeCooldown: u.chargeCooldown ?? 0,
+        quirkTick: u.quirkTick ?? 0,
         path: [...u.path],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
@@ -993,11 +1032,32 @@ export class World {
 
   unitCost(faction: FactionId, kind: UnitKind): { prune: number; lemn: number; credinta: number } {
     const def = FACTIONS[faction].units[kind];
+    let costPrune = def.costPrune;
+    let costLemn = def.costLemn;
+    if (faction === 'tara' && kind === 'calaras' && this.era[faction] >= LAST_ERA) {
+      costPrune = Math.floor((costPrune * TARA_ERA4_CAR_COST_PERCENT) / 100);
+      costLemn = Math.floor((costLemn * TARA_ERA4_CAR_COST_PERCENT) / 100);
+    }
     let credinta = this.price(faction, def.costCredinta ?? 0);
     if (kind === 'preot' && credinta > 0 && this.priestPoolCount(faction) === 0) {
       credinta = 0;
     }
-    return { prune: this.price(faction, def.costPrune), lemn: this.price(faction, def.costLemn), credinta };
+    return { prune: this.price(faction, costPrune), lemn: this.price(faction, costLemn), credinta };
+  }
+
+  /** Effective walking speed in sub-units per tick including potcoave_foc and Tara Era 4 car bonus. */
+  effectiveSpeedFor(faction: FactionId, kind: UnitKind): number {
+    const def = FACTIONS[faction].units[kind];
+    let speed = Math.floor((BASE_SPEED * (def.speedPercent ?? FACTIONS[faction].speedPercent)) / 100);
+    if (kind === 'calaras') {
+      if (this.hasTech(faction, 'potcoave_foc')) {
+        speed = Math.floor((speed * POTCOAVE_SPEED_PERCENT) / 100);
+      }
+      if (faction === 'tara' && this.era[faction] >= LAST_ERA) {
+        speed = Math.floor((speed * TARA_ERA4_CAR_SPEED_PERCENT) / 100);
+      }
+    }
+    return speed;
   }
 
   trainTime(faction: FactionId, kind: UnitKind): number {
@@ -1097,9 +1157,12 @@ export class World {
     );
   }
 
-  /** What this building can train right now (the court stops in the present). */
+  /** What this building can train right now (the court stops in the present; tun unlocks in Era 2). */
   trainable(building: Building): readonly UnitKind[] {
     if (building.kind === 'curte' && this.era[building.faction] >= LAST_ERA) return [];
+    if (building.kind === 'asediu' && this.era[building.faction] < 2) {
+      return BUILDINGS.asediu.trains.filter((k) => k !== 'tun');
+    }
     return BUILDINGS[building.kind].trains;
   }
 
@@ -1204,6 +1267,13 @@ export class World {
     const def = FACTIONS[faction].units[kind];
     const x = tx * SUB + HALF;
     const y = ty * SUB + HALF;
+    let maxHp = back?.maxHp ?? def.hp;
+    let hp = back?.hp ?? def.hp;
+    if (!back && (kind === 'berbec' || kind === 'tun') && this.hasTech(faction, 'fara_autorizatie')) {
+      const gain = Math.floor((maxHp * (FARA_AUTORIZATIE_HP_PERCENT - 100)) / 100);
+      maxHp += gain;
+      hp += gain;
+    }
     const unit: Unit = {
       id: back?.id ?? this.nextId++,
       faction,
@@ -1213,11 +1283,11 @@ export class World {
       prevX: x,
       prevY: y,
       path: [],
-      speed: Math.floor((BASE_SPEED * (def.speedPercent ?? FACTIONS[faction].speedPercent)) / 100),
+      speed: this.effectiveSpeedFor(faction, kind),
       facing: 1,
       order: { type: 'idle' },
-      hp: back?.hp ?? def.hp,
-      maxHp: back?.maxHp ?? def.hp,
+      hp,
+      maxHp,
       damage: def.damage,
       attackCooldown: def.cooldown,
       cooldown: 0,
@@ -1236,6 +1306,8 @@ export class World {
       convertCooldown: 0,
       chantLeft: 0,
       chantTargetId: 0,
+      chargeCooldown: 0,
+      quirkTick: 0,
     };
     this.units.push(unit);
     return unit;
@@ -1706,6 +1778,19 @@ export class World {
       }
     } else if (techId === 'pana_curent' && target) {
       this.debuffs[target].panaCurent = 300;
+    } else if (techId === 'potcoave_foc') {
+      for (const u of this.units) {
+        if (u.faction !== faction || u.kind !== 'calaras' || u.hp <= 0) continue;
+        u.speed = this.effectiveSpeedFor(faction, 'calaras');
+      }
+    } else if (techId === 'fara_autorizatie') {
+      for (const u of this.units) {
+        if (u.faction !== faction || u.hp <= 0) continue;
+        if (u.kind !== 'berbec' && u.kind !== 'tun') continue;
+        const gain = Math.floor((u.maxHp * (FARA_AUTORIZATIE_HP_PERCENT - 100)) / 100);
+        u.maxHp += gain;
+        u.hp += gain;
+      }
     }
     this.events.push({ type: 'researched', faction, techId, targetFaction: target });
   }
@@ -1884,8 +1969,10 @@ export class World {
     const court = this.courtOf(faction);
     if (!court) return;
     const owed = this.haraci[faction];
-    const count = RAID_BASE + RAID_STEP * owed.refused;
+    const refusedBefore = owed.refused;
+    const count = RAID_BASE + RAID_STEP * refusedBefore;
     owed.refused++;
+    const mixCavalry = this.era[faction] >= 1 || refusedBefore >= 1;
     const taken = new Set<number>();
     for (const u of this.units) taken.add(this.tileOf(u));
     for (let n = 0; n < count; n++) {
@@ -1894,7 +1981,8 @@ export class World {
       if (spot === -1) break;
       taken.add(spot);
       const sx = spot % this.map.width;
-      const raider = this.spawnUnit(RAIDERS, sx, (spot - sx) / this.map.width, 'ostas');
+      const kind: UnitKind = mixCavalry && n % 3 === 2 ? 'calaras' : 'ostas';
+      const raider = this.spawnUnit(RAIDERS, sx, (spot - sx) / this.map.width, kind);
       raider.expires = RAID_TICKS;
       this.orderAttack(raider, court.id);
     }
@@ -2232,6 +2320,8 @@ export class World {
       return;
     }
     if (unit.cooldown > 0) unit.cooldown--;
+    if (unit.chargeCooldown > 0) unit.chargeCooldown--;
+    if (unit.kind === 'stegar' && unit.quirkTick > 0) unit.quirkTick--;
     if (unit.convertCooldown > 0) unit.convertCooldown--;
     if (unit.shield > 0) unit.shield--;
     if (unit.blessedTicks > 0) {
@@ -2261,6 +2351,27 @@ export class World {
       unit.chantTargetId = 0;
       return;
     }
+    if (unit.kind === 'calaras' && this.era[unit.faction] >= LAST_ERA) {
+      if (unit.faction === 'moldova') {
+        if (unit.path.length > 0) {
+          unit.quirkTick++;
+          if (unit.quirkTick >= MOLDOVA_SMOKE_INTERVAL) {
+            unit.quirkTick = 0;
+            this.events.push({ type: 'militaryQuirk', faction: 'moldova', unitId: unit.id, tag: 'smoke' });
+          }
+        }
+      } else if (unit.faction === 'tara') {
+        if (unit.path.length > 0 || unit.order.type === 'attack') {
+          unit.quirkTick++;
+          if (unit.quirkTick >= TARA_AVARII_INTERVAL && unit.scandalImmune === 0) {
+            unit.quirkTick = 0;
+            unit.bowPause = TARA_AVARII_PAUSE_TICKS;
+            this.events.push({ type: 'militaryQuirk', faction: 'tara', unitId: unit.id, tag: 'avarii' });
+            return;
+          }
+        }
+      }
+    }
     if (unit.kind === 'smecher') this.stepScandal(unit);
     const order = unit.order;
     if (order.type !== 'convert' && (unit.chantLeft > 0 || unit.chantTargetId !== 0)) {
@@ -2282,7 +2393,13 @@ export class World {
           }
         } else if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
           // Soldiers standing around keep an eye out; peasants mind their own business.
-          const threat = this.nearestEnemy(unit, AGGRO_RADIUS);
+          const threat = this.nearestEnemy(
+            unit,
+            this.aggroRadiusFor(unit),
+            false,
+            false,
+            MILITARY_CLASS_PROFILE[unit.kind].preferUnits,
+          );
           if (threat !== 0) this.orderAttack(unit, threat);
         }
         break;
@@ -2305,7 +2422,13 @@ export class World {
           break;
         }
         if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
-          const threat = this.nearestEnemy(unit, AGGRO_RADIUS);
+          const threat = this.nearestEnemy(
+            unit,
+            this.aggroRadiusFor(unit),
+            false,
+            false,
+            MILITARY_CLASS_PROFILE[unit.kind].preferUnits,
+          );
           if (threat !== 0) {
             this.orderAttack(unit, threat);
             break;
@@ -2375,12 +2498,69 @@ export class World {
     return distSq(unit.x, unit.y, nx, ny);
   }
 
+  /** True if any tile within `radiusTiles` Chebyshev distance of `unit` matches `match`. */
+  private unitNearTerrain(
+    unit: Unit,
+    radiusTiles: number,
+    match: (tileIdx: number, terrain: Terrain) => boolean,
+  ): boolean {
+    const ux = Math.floor(unit.x / SUB);
+    const uy = Math.floor(unit.y / SUB);
+    for (let dy = -radiusTiles; dy <= radiusTiles; dy++) {
+      for (let dx = -radiusTiles; dx <= radiusTiles; dx++) {
+        const tx = ux + dx;
+        const ty = uy + dy;
+        if (!this.map.inBounds(tx, ty)) continue;
+        const idx = this.map.index(tx, ty);
+        if (match(idx, this.map.terrainAt(tx, ty))) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Effective attack range in sub-units (`256` per tile) including tinta_sticla and Moldova forest bonus. */
+  attackRangeFor(unit: Unit): number {
+    let range = baseRangeSubFor(unit.faction, unit.kind, this.hasTech(unit.faction, 'tinta_sticla'));
+    if (
+      unit.faction === 'moldova' &&
+      unit.kind === 'arcas' &&
+      this.unitNearTerrain(unit, 1, (idx, t) => t === Terrain.Forest && this.map.wood[idx]! > 0)
+    ) {
+      range += SUB;
+    }
+    return range;
+  }
+
+  private aggroRadiusFor(unit: Unit): number {
+    return Math.max(AGGRO_RADIUS, this.attackRangeFor(unit));
+  }
+
   /**
-   * Id of the closest enemy within `radius`: soldiers first, then any unit,
-   * then buildings. 0 if there is nothing to fight.
+   * Id of the closest enemy within `radius`: soldiers first (unless `preferUnits` is false for siege),
+   * then any unit, then buildings. 0 if there is nothing to fight.
    */
-  private nearestEnemy(unit: Unit, radius: number, unitsOnly = false, fightersOnly = false): number {
+  private nearestEnemy(
+    unit: Unit,
+    radius: number,
+    unitsOnly = false,
+    fightersOnly = false,
+    preferUnits = true,
+  ): number {
     const limit = radius * radius;
+    if (!preferUnits && !unitsOnly) {
+      let bestB = 0;
+      let bestBD = 0;
+      for (const b of this.buildings) {
+        if (b.faction === unit.faction || b.hp <= 0) continue;
+        const d = this.reachSq(unit, { building: b });
+        if (d > limit) continue;
+        if (bestB === 0 || d < bestBD) {
+          bestB = b.id;
+          bestBD = d;
+        }
+      }
+      if (bestB !== 0) return bestB;
+    }
     let best = 0;
     let bestD = 0;
     let bestRank = 3;
@@ -2396,7 +2576,7 @@ export class World {
         bestRank = rank;
       }
     }
-    if (best !== 0 || unitsOnly) return best;
+    if (best !== 0 || unitsOnly || !preferUnits) return best;
     for (const b of this.buildings) {
       if (b.faction === unit.faction || b.hp <= 0) continue;
       const d = this.reachSq(unit, { building: b });
@@ -2534,6 +2714,10 @@ export class World {
       target.chantTargetId = 0;
       target.bowPause = PRIEST_CONVERT_BOW_PAUSE;
       target.expires = 0;
+      target.quirkTick = 0;
+      if (target.kind === 'calaras') {
+        target.speed = this.effectiveSpeedFor(unit.faction, 'calaras');
+      }
       if (this.hasTech(unit.faction, 'slujba_iute')) {
         target.blessedTicks = Math.max(target.blessedTicks, 100);
         target.speedBoost = Math.max(target.speedBoost, 100);
@@ -2594,10 +2778,19 @@ export class World {
       if (current && (current.unit ?? current.building).faction === unit.faction) current = undefined;
     }
     // On the way to a building, defenders come first — but an army on a siege
-    // leaves the peasants alone. With nothing left to hit, anything will do.
-    const scan = !current || (order.lock === 0 && current.building && (this.tick + unit.id) % 5 === 0);
+    // leaves the peasants alone. Siege units (preferUnits=false) stay locked on buildings.
+    const preferUnits = MILITARY_CLASS_PROFILE[unit.kind].preferUnits;
+    const scan =
+      !current ||
+      (preferUnits && order.lock === 0 && current.building && (this.tick + unit.id) % 5 === 0);
     if (scan) {
-      const threat = this.nearestEnemy(unit, AGGRO_RADIUS, current !== undefined, current !== undefined);
+      const threat = this.nearestEnemy(
+        unit,
+        this.aggroRadiusFor(unit),
+        current !== undefined,
+        current !== undefined,
+        preferUnits,
+      );
       if (threat !== 0) {
         order.current = threat;
         if (!current) order.target = threat;
@@ -2610,7 +2803,8 @@ export class World {
       return;
     }
 
-    if (this.reachSq(unit, current) <= ATTACK_RANGE * ATTACK_RANGE) {
+    const range = this.attackRangeFor(unit);
+    if (this.reachSq(unit, current) <= range * range) {
       unit.path.length = 0;
       const tx = current.unit ? current.unit.x : (current.building.tx * 2 + BUILDINGS[current.building.kind].size) * HALF;
       if (tx !== unit.x) unit.facing = tx > unit.x ? 1 : -1;
@@ -2668,6 +2862,11 @@ export class World {
   }
 
   private hit(attacker: Unit, target: Target): void {
+    if (attacker.faction === 'tara' && attacker.kind === 'arcas' && this.rng.int(TARA_MISFIRE_ONE_IN) === 0) {
+      attacker.cooldown = attacker.attackCooldown;
+      this.events.push({ type: 'militaryQuirk', faction: attacker.faction, unitId: attacker.id, tag: 'misfire' });
+      return;
+    }
     let damage = attacker.damage;
     if (attacker.kind === 'stegar') {
       // "De ce nu lovește? Ăla-i cu steagul!" — only swings his pole for 3 dmg when cornered alone.
@@ -2677,7 +2876,13 @@ export class World {
       }
       damage = 3;
     }
-    if (isFighter(attacker.kind) && attacker.kind !== 'stegar' && this.hasTech(attacker.faction, 'instructie')) {
+    if (
+      (attacker.kind === 'ostas' || attacker.kind === 'smecher' || attacker.kind === 'calaras') &&
+      this.hasTech(attacker.faction, 'instructie')
+    ) {
+      damage += 2;
+    }
+    if (attacker.kind === 'arcas' && this.hasTech(attacker.faction, 'tinta_sticla')) {
       damage += 2;
     }
     if (this.hasNearbyStegar(attacker)) {
@@ -2691,19 +2896,100 @@ export class World {
       const armyBonus = this.monumentSum(attacker.faction, (p) => p.armyDamageBonusPercent);
       if (armyBonus > 0) damage = Math.floor((damage * (100 + armyBonus)) / 100);
     }
+    if (
+      attacker.faction === 'dobrogea' &&
+      attacker.kind === 'arcas' &&
+      this.unitNearTerrain(
+        attacker,
+        2,
+        (idx, t) => t === Terrain.Water || t === Terrain.Ford || this.map.bridge[idx] === 1,
+      )
+    ) {
+      damage = Math.floor((damage * DOBROGEA_COASTAL_BONUS_PERCENT) / 100);
+    }
+    if (attacker.faction === 'oltenia' && attacker.kind === 'calaras' && attacker.chargeCooldown === 0) {
+      damage = Math.floor((damage * OLTENIA_CHARGE_BONUS_PERCENT) / 100);
+      attacker.chargeCooldown = OLTENIA_CHARGE_COOLDOWN;
+      this.events.push({ type: 'militaryQuirk', faction: 'oltenia', unitId: attacker.id, tag: 'charge' });
+    }
     const victim = (target.unit ?? target.building).faction;
     if (isRival(attacker.faction, victim)) damage = Math.floor((damage * RIVAL_DAMAGE_PERCENT) / 100);
     if (this.hasEnemySmecherNearby(attacker)) damage = Math.max(1, Math.floor((damage * 4) / 5));
     attacker.cooldown = attacker.attackCooldown;
+
+    const profile = MILITARY_CLASS_PROFILE[attacker.kind];
+    const projectile = projectileStyleFor(attacker.kind, this.era[attacker.faction]) ?? undefined;
+    const fromMeta = projectile ? { fromX: attacker.x, fromY: attacker.y, projectile } : undefined;
+    const hasFaraAutorizatie = this.hasTech(attacker.faction, 'fara_autorizatie');
+    const buildingMult = buildingMultiplierPercent(attacker.kind, hasFaraAutorizatie);
+    const buildingDmg = buildingMult !== 100 ? Math.floor((damage * buildingMult) / 100) : damage;
+
+    let impactX: number;
+    let impactY: number;
     if (target.unit) {
-      this.applyUnitDamage(target.unit, damage);
+      const counterPct = counterMultiplierPercent(
+        attacker.kind,
+        target.unit.kind,
+        this.hasTech(attacker.faction, 'potcoave_foc'),
+      );
+      const unitDmg = counterPct !== 100 ? Math.floor((damage * counterPct) / 100) : damage;
+      impactX = target.unit.x;
+      impactY = target.unit.y;
+      this.applyUnitDamage(target.unit, unitDmg, profile.isRanged, fromMeta);
     } else {
-      this.applyBuildingDamage(target.building, damage, attacker);
+      const b = target.building;
+      const size = BUILDINGS[b.kind].size;
+      impactX = Math.min(Math.max(attacker.x, b.tx * SUB), (b.tx + size) * SUB);
+      impactY = Math.min(Math.max(attacker.y, b.ty * SUB), (b.ty + size) * SUB);
+      this.applyBuildingDamage(b, buildingDmg, attacker, false, fromMeta);
+    }
+
+    if (attacker.kind === 'tun' && profile.splashSub > 0) {
+      const splashR2 = profile.splashSub * profile.splashSub;
+      const unitSplashDmg = Math.max(1, damage >> 1);
+      for (const eu of this.units) {
+        if (eu.hp <= 0 || eu.faction === attacker.faction) continue;
+        if (target.unit && eu.id === target.unit.id) continue;
+        if (distSq(impactX, impactY, eu.x, eu.y) <= splashR2) {
+          this.applyUnitDamage(eu, unitSplashDmg, true);
+        }
+      }
+      const bldgSplashDmg = Math.max(1, Math.floor(buildingDmg / 2));
+      for (const eb of this.buildings) {
+        if (eb.hp <= 0 || eb.faction === attacker.faction) continue;
+        if (target.building && eb.id === target.building.id) continue;
+        const eSize = BUILDINGS[eb.kind].size;
+        const nx = Math.min(Math.max(impactX, eb.tx * SUB), (eb.tx + eSize) * SUB);
+        const ny = Math.min(Math.max(impactY, eb.ty * SUB), (eb.ty + eSize) * SUB);
+        if (distSq(impactX, impactY, nx, ny) <= splashR2) {
+          this.applyBuildingDamage(eb, bldgSplashDmg, attacker, true);
+        }
+      }
+    }
+
+    if (attacker.kind === 'berbec' || attacker.kind === 'tun') {
+      const r2 = STEGAR_METAL_RADIUS_SUB * STEGAR_METAL_RADIUS_SUB;
+      for (const u of this.units) {
+        if (u.hp <= 0 || u.kind !== 'stegar' || u.quirkTick !== 0) continue;
+        if (
+          distSq(attacker.x, attacker.y, u.x, u.y) <= r2 ||
+          distSq(impactX, impactY, u.x, u.y) <= r2
+        ) {
+          u.quirkTick = STEGAR_METAL_COOLDOWN;
+          this.events.push({ type: 'militaryQuirk', faction: u.faction, unitId: u.id, tag: 'metal' });
+        }
+      }
     }
   }
 
   /** Apply incoming damage modifiers (wall/tower reinforcement and nearby Monument aura) to a building. */
-  private applyBuildingDamage(building: Building, baseDamage: number, attacker: Unit): void {
+  private applyBuildingDamage(
+    building: Building,
+    baseDamage: number,
+    attacker: Unit,
+    isSplash = false,
+    fromMeta?: { readonly fromX: number; readonly fromY: number; readonly projectile: ProjectileStyle },
+  ): void {
     let damage = baseDamage;
     if (building.kind === 'zid' || building.kind === 'poarta' || building.kind === 'turn') {
       const wallBonus = this.monumentSum(building.faction, (p) => p.wallTowerHpPercent);
@@ -2715,11 +3001,13 @@ export class World {
     }
     const size = BUILDINGS[building.kind].size;
     building.hp -= damage;
-    this.events.push({
-      type: 'hit',
-      x: Math.min(Math.max(attacker.x, building.tx * SUB), (building.tx + size) * SUB),
-      y: Math.min(Math.max(attacker.y, building.ty * SUB), (building.ty + size) * SUB),
-    });
+    const x = Math.min(Math.max(attacker.x, building.tx * SUB), (building.tx + size) * SUB);
+    const y = Math.min(Math.max(attacker.y, building.ty * SUB), (building.ty + size) * SUB);
+    this.events.push(
+      !isSplash && fromMeta
+        ? { type: 'hit', x, y, fromX: fromMeta.fromX, fromY: fromMeta.fromY, projectile: fromMeta.projectile }
+        : { type: 'hit', x, y },
+    );
   }
 
   private nearbyMonumentBuildingArmor(target: Building): number {
@@ -2736,9 +3024,18 @@ export class World {
     return armor;
   }
 
-  /** Apply incoming damage modifiers (shield, blessing, Ardeal Camera împăcării, Monument armor aura) to a target unit. */
-  private applyUnitDamage(target: Unit, baseDamage: number): void {
+  /** Apply incoming damage modifiers (ranged armor, shield, blessing, Camera împăcării, Monument armor aura) to a target unit. */
+  private applyUnitDamage(
+    target: Unit,
+    baseDamage: number,
+    isRanged = false,
+    fromMeta?: { readonly fromX: number; readonly fromY: number; readonly projectile: ProjectileStyle },
+  ): void {
     let damage = baseDamage;
+    const rangedArmor = isRanged ? MILITARY_CLASS_PROFILE[target.kind].rangedArmorPercent : 0;
+    if (rangedArmor > 0) {
+      damage = Math.max(1, Math.floor((damage * (100 - rangedArmor)) / 100));
+    }
     if (target.shield > 0) damage = Math.max(1, damage >> 1);
     if (target.blessedTicks > 0) damage = Math.max(1, Math.floor((damage * 70) / 100));
     if (this.hasChurchArmorAura(target)) damage = Math.max(1, Math.floor((damage * 85) / 100));
@@ -2747,7 +3044,11 @@ export class World {
       if (armor > 0) damage = Math.max(1, Math.floor((damage * (100 - Math.min(75, armor))) / 100));
     }
     target.hp -= damage;
-    this.events.push({ type: 'hit', x: target.x, y: target.y });
+    this.events.push(
+      fromMeta
+        ? { type: 'hit', x: target.x, y: target.y, fromX: fromMeta.fromX, fromY: fromMeta.fromY, projectile: fromMeta.projectile }
+        : { type: 'hit', x: target.x, y: target.y },
+    );
   }
 
   private nearbyMonumentFighterArmor(unit: Unit): number {
@@ -3230,6 +3531,13 @@ export class World {
       building.advanceLeft--;
       if (building.advanceLeft === 0 && this.era[building.faction] < LAST_ERA) {
         this.era[building.faction]++;
+        if (building.faction === 'tara' && this.era[building.faction] >= LAST_ERA) {
+          for (const u of this.units) {
+            if (u.faction === 'tara' && u.kind === 'calaras' && u.hp > 0) {
+              u.speed = this.effectiveSpeedFor('tara', 'calaras');
+            }
+          }
+        }
         this.events.push({ type: 'era', faction: building.faction, era: this.era[building.faction] });
       }
     }
@@ -3258,7 +3566,7 @@ export class World {
         if (bestEnemy) {
           const baseDmg = building.kind === 'turn' || mProfile?.firesArrows ? TOWER_BASE_DAMAGE : 4;
           const dmg = baseDmg + this.era[building.faction] * 2 + garrisoned * TOWER_GARRISON_DAMAGE;
-          this.applyUnitDamage(bestEnemy, dmg);
+          this.applyUnitDamage(bestEnemy, dmg, true);
           let cd = Math.max(6, TOWER_COOLDOWN - garrisoned);
           if (garrisoned > 0 && this.hasTech(building.faction, 'clopot_alarma')) {
             cd = Math.max(4, Math.floor((cd * 70) / 100));
@@ -3514,7 +3822,7 @@ export class World {
     const terrain = this.map.tiles[tileIdx];
     const onBridge = this.map.bridge[tileIdx] === 1;
     let moveBonus = 0;
-    let fordFullSpeed = false;
+    let fordFullSpeed = unit.faction === 'dobrogea' && unit.kind === 'calaras';
     let removeTraffic = false;
     const unitIsFighter = isFighter(unit.kind);
     for (const b of this.buildings) {
@@ -3632,6 +3940,8 @@ export class World {
         u.convertCooldown,
         u.chantLeft,
         u.chantTargetId,
+        u.chargeCooldown,
+        u.quirkTick,
         u.order.type === 'convert' ? u.order.targetId : 0,
         ORDER_CODE[u.order.type],
       );

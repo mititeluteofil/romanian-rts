@@ -1,5 +1,6 @@
 import type { BuildingKind } from '../data/buildings';
 import type { FactionDef, UnitKind } from '../data/factions';
+import { unitEraTier } from '../data/military';
 import {
   buildingLookForEra,
   buildProceduralBuildingSprite,
@@ -17,7 +18,8 @@ export type UnitAnimState = 'idle' | 'walk' | 'work';
  * Key conventions:
  * - Buildings: `building/<kind>/<look>` (neutral art; optional `bannerAnchor` composites faction flag)
  *              or `building/<kind>/<faction>/<look>` (faction-specific art)
- * - Units:     `unit/<kind>/<faction>/<state>` or `unit/<kind>/<state>`
+ * - Units:     `unit/<kind>/tier<eraTier>/<faction>/<state>`, `unit/<kind>/tier<eraTier>/<state>`,
+ *              `unit/<kind>/<faction>/<state>`, or `unit/<kind>/<state>`
  * - Trees:     `prop/tree/<variant>`
  */
 export interface ArtManifestEntry {
@@ -115,17 +117,24 @@ export class SpriteRegistry {
     return { asset: cached, needsBannerOverlay: false };
   }
 
-  getUnit(faction: FactionDef, kind: UnitKind, state: UnitAnimState): SpriteAsset {
+  getUnit(faction: FactionDef, kind: UnitKind, state: UnitAnimState, era = 0): SpriteAsset {
+    const rawTier = unitEraTier(kind, era);
+    // Keep otomani cavalry (Sipahiu) medieval even in Era 4 raids/scenarios.
+    const eraTier: 0 | 1 | 2 = faction.id === 'otomani' && kind === 'calaras' && rawTier > 1 ? 1 : rawTier;
+    const tierFactionOverride = this.overrides.get(`unit/${kind}/tier${eraTier}/${faction.id}/${state}`);
+    if (tierFactionOverride) return tierFactionOverride;
+    const tierNeutralOverride = this.overrides.get(`unit/${kind}/tier${eraTier}/${state}`);
+    if (tierNeutralOverride) return tierNeutralOverride;
     const factionOverride = this.overrides.get(`unit/${kind}/${faction.id}/${state}`);
     if (factionOverride) return factionOverride;
     const neutralOverride = this.overrides.get(`unit/${kind}/${state}`);
     if (neutralOverride) return neutralOverride;
 
     const frame = STATE_TO_FRAME[state];
-    const cacheKey = `${kind}-${faction.id}-${frame}`;
+    const cacheKey = `${kind}-${faction.id}-${eraTier}-${frame}`;
     let cached = this.unitCache.get(cacheKey);
     if (!cached) {
-      cached = buildProceduralUnitSprite(faction, kind, frame);
+      cached = buildProceduralUnitSprite(faction, kind, frame, eraTier);
       this.unitCache.set(cacheKey, cached);
     }
     return cached;

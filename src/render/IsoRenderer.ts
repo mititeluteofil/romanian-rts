@@ -2,6 +2,7 @@ import { BUILDINGS, TECHS, type BuildingKind } from '../data/buildings';
 import { CHURCHES } from '../data/churches';
 import { ERAS } from '../data/eras';
 import { FACTIONS, type FactionId } from '../data/factions';
+import { type ProjectileStyle } from '../data/military';
 import { isMonumentKind, monumentProfile } from '../data/monuments';
 import { Region } from '../data/romania';
 import { IsoCameraControls, type ScreenRect, type TilePoint } from '../input/IsoCameraControls';
@@ -31,6 +32,26 @@ const MAX_CACHED_CHUNKS = 140;
 const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
+const BULLET_MS = 140;
+const CANNON_MS = 380;
+const SMOKE_MS = 550;
+const MAX_SMOKE_PUFFS = 32;
+
+function projectileDurationMs(style: ProjectileStyle): number {
+  return style === 'bullet' ? BULLET_MS : style === 'cannonball' ? CANNON_MS : ARROW_MS;
+}
+
+function arcPoint(
+  p0: { readonly x: number; readonly y: number },
+  p1: { readonly x: number; readonly y: number },
+  t: number,
+  arcHeight: number,
+): { x: number; y: number } {
+  return {
+    x: p0.x + (p1.x - p0.x) * t,
+    y: p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * arcHeight,
+  };
+}
 
 export function totalBuildTicks(b: Building): number {
   let ticks = Math.floor((BUILDINGS[b.kind].buildTicks * FACTIONS[b.faction].buildTimePercent) / 100);
@@ -77,6 +98,7 @@ interface ArrowStreak {
   toTx: number;
   toTy: number;
   bornAt: number;
+  style: ProjectileStyle;
 }
 
 interface TerrainChunk {
@@ -132,6 +154,7 @@ export class IsoRenderer {
   private markers: EffectMark[] = [];
   private sparks: EffectMark[] = [];
   private arrows: ArrowStreak[] = [];
+  private smokePuffs: EffectMark[] = [];
   private lastUnits: Array<{ unit: Unit; sx: number; sy: number }> = [];
   private lastBuildings: BuildingHitBox[] = [];
   private lastDrawOps = 0;
@@ -258,8 +281,23 @@ export class IsoRenderer {
     this.sparks.push({ tx, ty, bornAt: now });
   }
 
-  addArrow(fromTx: number, fromTy: number, toTx: number, toTy: number, now: number): void {
-    this.arrows.push({ fromTx, fromTy, toTx, toTy, bornAt: now });
+  addArrow(
+    fromTx: number,
+    fromTy: number,
+    toTx: number,
+    toTy: number,
+    now: number,
+    style: ProjectileStyle = 'arrow',
+  ): void {
+    this.arrows.push({ fromTx, fromTy, toTx, toTy, bornAt: now, style });
+  }
+
+  addSmokePuff(tx: number, ty: number, now: number): void {
+    this.smokePuffs = this.smokePuffs.filter((p) => now - p.bornAt < SMOKE_MS);
+    while (this.smokePuffs.length >= MAX_SMOKE_PUFFS) {
+      this.smokePuffs.shift();
+    }
+    this.smokePuffs.push({ tx, ty, bornAt: now });
   }
 
   getDrawOps(): number {
@@ -869,7 +907,7 @@ export class IsoRenderer {
       else if (world.isWorking(u)) anim = Math.floor(now / 260) % 2 === 0 ? 'work' : 'idle';
       else if (world.isMoving(u) && Math.floor(now / 160) % 2 === 0) anim = 'walk';
 
-      const sp = this.sprites.getUnit(FACTIONS[u.faction], u.kind, anim);
+      const sp = this.sprites.getUnit(FACTIONS[u.faction], u.kind, anim, world.era[u.faction]);
       const selected = selectedUnits.has(u.id);
       const r = rotatePoint(tx, ty, this.map.width, this.map.height, rot);
       entities.push({
@@ -984,23 +1022,90 @@ export class IsoRenderer {
       ctx.globalAlpha = 1;
     }
 
-    // 5. Watchtower arrow/bolt streaks & combat sparks
-    this.arrows = this.arrows.filter((a) => now - a.bornAt < ARROW_MS);
+    // 5. Projectile streaks (arrows, musket bullets, cannonballs), smoke puffs & combat sparks
+    this.arrows = this.arrows.filter((a) => now - a.bornAt < projectileDurationMs(a.style));
     for (const a of this.arrows) {
-      const t = (now - a.bornAt) / ARROW_MS;
-      const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + 2.2, rot);
+      const t = (now - a.bornAt) / projectileDurationMs(a.style);
+      const z0 = a.style === 'bullet' ? 1.1 : a.style === 'cannonball' ? 0.9 : 2.1;
+      const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + z0, rot);
       const p1 = tileToIso(a.toTx, a.toTy, this.elev, this.elev.sample(a.toTx, a.toTy) + 0.5, rot);
-      const x = p0.x + (p1.x - p0.x) * t;
-      const y = p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * 18;
-      const prevT = Math.max(0, t - 0.18);
-      const px = p0.x + (p1.x - p0.x) * prevT;
-      const py = p0.y + (p1.y - p0.y) * prevT - Math.sin(prevT * Math.PI) * 18;
-      ctx.strokeStyle = '#f5e6b3';
-      ctx.lineWidth = 1.8;
+
+      if (a.style === 'bullet') {
+        if (t < 0.35) {
+          ctx.fillStyle = `rgba(255, 224, 112, ${(0.85 * (1 - t / 0.35)).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p0.x, p0.y, 3.6 * (1 - t / 0.35), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const cur = arcPoint(p0, p1, t, 3);
+        const prev = arcPoint(p0, p1, Math.max(0, t - 0.35), 3);
+        ctx.strokeStyle = '#fff5a8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(cur.x, cur.y);
+        ctx.stroke();
+      } else if (a.style === 'cannonball') {
+        const impactAt = 0.74;
+        if (t < impactAt) {
+          const ft = t / impactAt;
+          const cur = arcPoint(p0, p1, ft, 38);
+          const prev = arcPoint(p0, p1, Math.max(0, ft - 0.16), 38);
+          ctx.strokeStyle = 'rgba(110, 114, 120, 0.45)';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(cur.x, cur.y);
+          ctx.stroke();
+          ctx.fillStyle = '#22262b';
+          ctx.beginPath();
+          ctx.arc(cur.x, cur.y, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#6f7780';
+          ctx.beginPath();
+          ctx.arc(cur.x - 1, cur.y - 1, 1.2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const ringT = (t - impactAt) / (1 - impactAt);
+          const radius = 4 + ringT * 18;
+          const alpha = Math.max(0, 0.9 * (1 - ringT));
+          ctx.strokeStyle = `rgba(255, 132, 32, ${alpha.toFixed(2)})`;
+          ctx.lineWidth = 2.4 * (1 - ringT * 0.45);
+          ctx.beginPath();
+          ctx.arc(p1.x, p1.y, radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255, 224, 112, ${(alpha * 0.55).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p1.x, p1.y, Math.max(2, (1 - ringT) * 7), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        const cur = arcPoint(p0, p1, t, 18);
+        const prev = arcPoint(p0, p1, Math.max(0, t - 0.18), 18);
+        ctx.strokeStyle = '#f5e6b3';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(cur.x, cur.y);
+        ctx.stroke();
+      }
+    }
+
+    this.smokePuffs = this.smokePuffs.filter((p) => now - p.bornAt < SMOKE_MS);
+    for (const puff of this.smokePuffs) {
+      const age = (now - puff.bornAt) / SMOKE_MS;
+      const p = tileToIso(puff.tx, puff.ty, this.elev, undefined, rot);
+      const radius = 3.5 + age * 6.5;
+      const riseY = p.y - 10 - age * 14;
+      const alpha = Math.max(0, 0.58 * (1 - age));
+      ctx.fillStyle = `rgba(92, 96, 102, ${alpha.toFixed(2)})`;
       ctx.beginPath();
-      ctx.moveTo(px, py);
-      ctx.lineTo(x, y);
-      ctx.stroke();
+      ctx.arc(p.x + age * 3, riseY, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(155, 160, 168, ${(alpha * 0.65).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(p.x - 2, riseY - 3, radius * 0.65, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     this.sparks = this.sparks.filter((s) => now - s.bornAt < SPARK_MS);
