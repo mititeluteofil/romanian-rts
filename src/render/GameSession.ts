@@ -11,7 +11,7 @@ import {
   type TechId,
 } from '../data/buildings';
 import { BRIBE_ERA, COURT_NAMES, ERAS, LAST_ERA } from '../data/eras';
-import { BLESSING_COST, CHURCHES, churchNameForEra, FAITH_VICTORY_GOAL } from '../data/churches';
+import { BLESSING_COST, CHURCHES, churchNameForEra, FAITH_VICTORY_GOAL, VEDENIE_COST } from '../data/churches';
 import {
   FACTION_IDS,
   FACTIONS,
@@ -50,6 +50,7 @@ import {
   type SimEvent,
   type Unit,
 } from '../sim/world';
+import type { ChronicleEntry } from '../ui/chronicle';
 import { Hud, type ActionButton } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
 import { OFF_SCREEN_MARGIN, type RadialBuildingItem, type RadialMenuState } from '../ui/radialMenu';
@@ -103,6 +104,10 @@ function pick<T>(items: readonly T[]): T {
 
 function withJoke(description: string, joke?: string): string {
   return joke ? `${description} — ${joke}` : description;
+}
+
+function factionHexColor(faction: FactionId): string {
+  return `#${FACTIONS[faction].color.toString(16).padStart(6, '0')}`;
 }
 
 function isLineBuildable(kind: BuildingKind): boolean {
@@ -477,23 +482,29 @@ export class GameSession {
         session: this,
         sound: this.sfx,
         getPerf: () => this.lastPerf,
-        getState: () => ({
-          tick: this.world.tick,
-          checksum: this.world.checksum(),
-          player: this.player,
-          units: this.world.units.length,
-          buildings: this.world.buildings.length,
-          stock: { ...this.world.stock[this.player] },
-          paused: this.paused,
-          speed: SPEEDS[this.speedIndex] ?? 1,
-          rotation: this.renderer.controls.rotation,
-          mapWidth: this.world.map.width,
-          mapHeight: this.world.map.height,
-          online: Boolean(this.online),
-          seed: this.online?.seed ?? this.initialSave?.world.seed ?? 1600,
-          desynced: Boolean((this.commandSink as { desynced?: boolean } | undefined)?.desynced),
-          perf: this.lastPerf,
-        }),
+        getState: () => {
+          const chronicle = this.hud.chronicleState();
+          return {
+            tick: this.world.tick,
+            checksum: this.world.checksum(),
+            player: this.player,
+            units: this.world.units.length,
+            buildings: this.world.buildings.length,
+            stock: { ...this.world.stock[this.player] },
+            paused: this.paused,
+            speed: SPEEDS[this.speedIndex] ?? 1,
+            rotation: this.renderer.controls.rotation,
+            mapWidth: this.world.map.width,
+            mapHeight: this.world.map.height,
+            online: Boolean(this.online),
+            seed: this.online?.seed ?? this.initialSave?.world.seed ?? 1600,
+            desynced: Boolean((this.commandSink as { desynced?: boolean } | undefined)?.desynced),
+            vedenieTicks: this.world.vedenieTicks[this.player],
+            chronicleActive: chronicle.active,
+            chroniclePending: chronicle.pendingCount,
+            perf: this.lastPerf,
+          };
+        },
         spawnStress: (count: number) => this.spawnStressUnits(count),
       };
     }
@@ -664,10 +675,12 @@ export class GameSession {
       this.trackStall(stalled, now);
     }
 
+    this.hud.updateChronicle(now);
     const alpha = this.accumulator / TICK_MS;
     this.renderer.render({
       world: this.world,
       player: this.player,
+      fogViewer: this.player,
       alpha,
       now,
       frame: this.frame,
@@ -683,7 +696,7 @@ export class GameSession {
 
     this.refreshHud(now);
     if (this.frame++ % 4 === 0) {
-      this.minimap.render({ quad: this.renderer.viewQuadTiles() }, this.renderer.controls.rotation);
+      this.minimap.render({ quad: this.renderer.viewQuadTiles() }, this.renderer.controls.rotation, this.player);
     }
 
     this.rafId = requestAnimationFrame(this.loop);
@@ -707,15 +720,59 @@ export class GameSession {
     };
   }
 
+  private footprintHasUnexplored(kind: BuildingKind, tx: number, ty: number): boolean {
+    const size = BUILDINGS[kind].size;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        if (this.world.fogState(this.player, tx + dx, ty + dy) === 0) return true;
+      }
+    }
+    return false;
+  }
+
+  private isTileVisible(tx: number, ty: number): boolean {
+    const ix = Math.max(0, Math.min(this.world.map.width - 1, Math.floor(tx)));
+    const iy = Math.max(0, Math.min(this.world.map.height - 1, Math.floor(ty)));
+    return this.world.fogState(this.player, ix, iy) === 2;
+  }
+
+  private announceChronicle(
+    faction: FactionId,
+    tone: ChronicleEntry['tone'],
+    title: string,
+    joke: string,
+    time: number,
+    id?: string,
+  ): void {
+    this.hud.pushChronicle(
+      {
+        id,
+        faction,
+        factionName: FACTIONS[faction].name,
+        color: factionHexColor(faction),
+        title,
+        joke,
+        tone,
+      },
+      time,
+    );
+  }
+
   private validateLineTiles(placing: Placement): {
-    readonly tiles: ReadonlyArray<{ readonly tx: number; readonly ty: number; readonly ok: boolean }>;
+    readonly tiles: ReadonlyArray<{
+      readonly tx: number;
+      readonly ty: number;
+      readonly ok: boolean;
+      readonly unexplored: boolean;
+    }>;
     readonly accepted: ReadonlyArray<{ readonly tx: number; readonly ty: number }>;
   } {
     const accepted: Array<{ tx: number; ty: number }> = [];
     const tiles = this.wallLineTiles(placing).map((pt) => {
-      const ok = this.world.canPlace(placing.kind, pt.tx, pt.ty, this.player, accepted);
+      const unexplored = this.footprintHasUnexplored(placing.kind, pt.tx, pt.ty);
+      const ok = !unexplored && this.world.canPlace(placing.kind, pt.tx, pt.ty, this.player, accepted);
       if (ok) accepted.push(pt);
-      return { tx: pt.tx, ty: pt.ty, ok };
+      return { tx: pt.tx, ty: pt.ty, ok, unexplored };
     });
     return { tiles, accepted };
   }
@@ -754,6 +811,38 @@ export class GameSession {
           this.hud.say(`b${event.buildingId}`, line, time);
           this.sfx.play('built');
           this.sfx.voice({ faction: this.player, kind: 'built', text: line });
+        }
+        if (building) {
+          if (building.kind === 'biserica') {
+            const churchName = churchNameForEra(building.faction, this.world.era[building.faction]);
+            const churchProfile = CHURCHES[building.faction];
+            this.announceChronicle(
+              building.faction,
+              'church',
+              `${FACTIONS[building.faction].name} a sfințit ${churchName}`,
+              churchProfile.joke || churchProfile.description,
+              time,
+              `built:${building.id}`,
+            );
+          } else if (building.kind === 'mall') {
+            this.announceChronicle(
+              building.faction,
+              'era',
+              `${FACTIONS[building.faction].name} a deschis Mall-ul`,
+              '„Promoții la țăranii de azi și băieți de băieți!”',
+              time,
+              `built:${building.id}`,
+            );
+          } else if (building.kind === 'grajd' && this.world.era[building.faction] >= 4) {
+            this.announceChronicle(
+              building.faction,
+              'era',
+              `${FACTIONS[building.faction].name} a deschis Service Auto`,
+              '„Mecanicii sunt gata — nu întreba de ITP!”',
+              time,
+              `built:${building.id}`,
+            );
+          }
         }
         break;
       }
@@ -847,9 +936,16 @@ export class GameSession {
         if (event.faction === this.player) {
           this.sfx.play('era');
           this.sfx.voice({ faction: this.player, kind: 'era', text: era.announcement });
-          this.hud.toast(era.announcement, time, 9000);
-        } else {
-          this.hud.toast(`${FACTIONS[event.faction].name} a trecut în ${era.name}.`, time, 4000);
+        }
+        if (event.era >= 1) {
+          this.announceChronicle(
+            event.faction,
+            'era',
+            `${FACTIONS[event.faction].name} → ${era.name}`,
+            era.announcement,
+            time,
+            `era:${event.faction}:${event.era}`,
+          );
         }
         break;
       }
@@ -920,13 +1016,19 @@ export class GameSession {
           this.sfx.play('lose');
           this.sfx.voice({ faction: this.player, kind: 'lose', text: line });
           this.hud.toast(line, time);
-        } else if (this.world.winner === null && !this.lost) {
-          this.hud.toast(`${FACTIONS[event.faction].name} a rămas fără curte.`, time, 5000);
         }
+        this.announceChronicle(
+          event.faction,
+          'elimination',
+          `${FACTIONS[event.faction].name} a rămas fără curte`,
+          FACTIONS[event.faction].loseLine,
+          time,
+          `eliminated:${event.faction}`,
+        );
         break;
       case 'scandal': {
         const instigator = this.world.getUnit(event.unitId);
-        if (instigator && this.nearView(instigator.x / SUB, instigator.y / SUB)) {
+        if (instigator && this.world.isUnitVisibleTo(this.player, instigator) && this.nearView(instigator.x / SUB, instigator.y / SUB)) {
           this.sfx.play('scandal');
         }
         this.speak(instigator, 'scandal', time);
@@ -936,11 +1038,14 @@ export class GameSession {
       case 'hit': {
         const tx = event.x / SUB;
         const ty = event.y / SUB;
+        const toVisible = this.isTileVisible(tx, ty);
         this.renderer.addSpark(tx, ty, time);
         if (event.fromX !== undefined && event.fromY !== undefined) {
+          const fromTx = event.fromX / SUB;
+          const fromTy = event.fromY / SUB;
           const projectile = event.projectile ?? 'arrow';
-          this.renderer.addArrow(event.fromX / SUB, event.fromY / SUB, tx, ty, time, projectile);
-          if (this.nearView(tx, ty) || this.nearView(event.fromX / SUB, event.fromY / SUB)) {
+          this.renderer.addArrow(fromTx, fromTy, tx, ty, time, projectile);
+          if ((toVisible && this.nearView(tx, ty)) || (this.isTileVisible(fromTx, fromTy) && this.nearView(fromTx, fromTy))) {
             this.sfx.play(projectile === 'bullet' ? 'gun' : projectile === 'cannonball' ? 'cannon' : 'hit');
           }
         } else {
@@ -964,7 +1069,7 @@ export class GameSession {
               break;
             }
           }
-          if (this.nearView(tx, ty)) this.sfx.play('hit');
+          if (toVisible && this.nearView(tx, ty)) this.sfx.play('hit');
         }
         break;
       }
@@ -976,6 +1081,7 @@ export class GameSession {
         if (event.tag === 'smoke' || event.tag === 'misfire') {
           this.renderer.addSmokePuff(ux, uy, time);
         }
+        if (!this.world.isUnitVisibleTo(this.player, u)) break;
         const near = this.nearView(ux, uy);
         if (event.faction === this.player || near) {
           this.hud.say(`u${event.unitId}`, pick(MILITARY_QUIRK_LINES[event.tag]), time);
@@ -990,11 +1096,13 @@ export class GameSession {
         this.selectedUnits.delete(event.unitId);
         const tx = event.x / SUB;
         const ty = event.y / SUB;
-        const line = pick(this.unitLines(event.faction, event.kind).die);
-        this.hud.say(`p${tx.toFixed(2)},${ty.toFixed(2)}`, line, time);
-        if (event.faction === this.player || this.nearView(tx, ty)) {
-          this.sfx.play('die');
-          this.sfx.voice({ faction: event.faction, unitKind: event.kind, kind: 'die', text: line });
+        if (event.faction === this.player || this.isTileVisible(tx, ty)) {
+          const line = pick(this.unitLines(event.faction, event.kind).die);
+          this.hud.say(`p${tx.toFixed(2)},${ty.toFixed(2)}`, line, time);
+          if (event.faction === this.player || this.nearView(tx, ty)) {
+            this.sfx.play('die');
+            this.sfx.voice({ faction: event.faction, unitKind: event.kind, kind: 'die', text: line });
+          }
         }
         break;
       }
@@ -1004,7 +1112,10 @@ export class GameSession {
       case 'blessing': {
         const b = this.world.getBuilding(event.buildingId);
         const line = pick(PRIEST_SPECIAL_LINES.blessing);
-        if (event.faction === this.player || (b && this.nearView(b.tx, b.ty))) {
+        if (
+          event.faction === this.player ||
+          (b && this.world.isBuildingVisibleTo(this.player, b) && this.nearView(b.tx, b.ty))
+        ) {
           this.hud.say(`b${event.buildingId}`, line, time);
           this.sfx.play('blessing');
           this.sfx.voice({ faction: event.faction, unitKind: 'preot', kind: 'blessing', text: line });
@@ -1014,11 +1125,43 @@ export class GameSession {
         }
         break;
       }
+      case 'vedenie': {
+        if (event.faction === this.player) {
+          this.sfx.play('blessing');
+          const joke = '„Tot ce mișcă-n țară se vede 15 secunde!”';
+          this.sfx.voice({ faction: this.player, unitKind: 'preot', kind: 'chant', text: joke });
+          this.announceChronicle(
+            event.faction,
+            'vedenie',
+            'Vedenie peste toată țara',
+            joke,
+            time,
+            `vedenie:${event.faction}`,
+          );
+        } else if (
+          !this.lost &&
+          this.world.winner === null &&
+          this.world.courtOf(this.player) &&
+          this.world.courtOf(event.faction)
+        ) {
+          this.sfx.play('haraci');
+          this.announceChronicle(
+            event.faction,
+            'vedenie',
+            `${FACTIONS[event.faction].name} face Vedenie!`,
+            '„Te spionează popa vecinului!”',
+            time,
+            `vedenie:${event.faction}`,
+          );
+        }
+        break;
+      }
       case 'cleanse': {
         const priest = this.world.getUnit(event.priestId);
+        if (!priest || !this.world.isUnitVisibleTo(this.player, priest)) break;
         const line = pick(PRIEST_SPECIAL_LINES.heal);
         this.hud.say(`u${event.priestId}`, line, time);
-        if (event.faction === this.player || (priest && this.nearView(priest.x / SUB, priest.y / SUB))) {
+        if (event.faction === this.player || this.nearView(priest.x / SUB, priest.y / SUB)) {
           this.sfx.voice({ faction: event.faction, unitKind: 'preot', kind: 'heal', text: line });
         }
         break;
@@ -1027,14 +1170,16 @@ export class GameSession {
         if (event.fromFaction === this.player) {
           this.selectedUnits.delete(event.unitId);
         }
-        const priestLine = pick(PRIEST_SPECIAL_LINES.convert);
-        this.hud.say(`u${event.priestId}`, priestLine, time);
-        this.hud.say(`u${event.unitId}`, 'Stai, cu cine țin eu?!', time);
         const unit = this.world.getUnit(event.unitId);
         const priest = this.world.getUnit(event.priestId);
+        const priestVisible = priest !== undefined && this.world.isUnitVisibleTo(this.player, priest);
+        const unitVisible = unit !== undefined && this.world.isUnitVisibleTo(this.player, unit);
+        const priestLine = pick(PRIEST_SPECIAL_LINES.convert);
+        if (priestVisible) this.hud.say(`u${event.priestId}`, priestLine, time);
+        if (unitVisible) this.hud.say(`u${event.unitId}`, 'Stai, cu cine țin eu?!', time);
         const near =
-          (unit && this.nearView(unit.x / SUB, unit.y / SUB)) ||
-          (priest && this.nearView(priest.x / SUB, priest.y / SUB));
+          (unitVisible && this.nearView(unit!.x / SUB, unit!.y / SUB)) ||
+          (priestVisible && this.nearView(priest!.x / SUB, priest!.y / SUB));
         if (event.toFaction === this.player || event.fromFaction === this.player || near) {
           this.sfx.play('convert');
           this.sfx.voice({ faction: event.toFaction, unitKind: 'preot', kind: 'convert', text: priestLine });
@@ -1071,7 +1216,7 @@ export class GameSession {
                 : event.quirk === 'dervent'
                   ? 'Ce apă bună, Doamne-ajută!'
                   : null;
-        if (!line || (event.faction !== this.player && !(b && this.nearView(b.tx, b.ty)))) break;
+        if (!line || (event.faction !== this.player && !(b && this.world.isBuildingVisibleTo(this.player, b) && this.nearView(b.tx, b.ty)))) break;
         if ((event.quirk === 'voronet' || event.quirk === 'dervent') && b) {
           const size = BUILDINGS[b.kind].size;
           const cx = (b.tx + size / 2) * SUB;
@@ -1094,15 +1239,16 @@ export class GameSession {
           this.sfx.play('faithCountdown');
           if (event.faction === this.player) {
             const line = 'Slujba pentru Victorie prin Credință a început! Apără bisericile 60 de secunde!';
-            this.hud.toast(line, time, 7000);
             this.sfx.voice({ faction: event.faction, unitKind: 'preot', kind: 'faithCountdown', text: line });
-          } else {
-            this.hud.toast(
-              `⚠️ ${FACTIONS[event.faction].name} începe Victoria prin Credință (60s)! Dărâmă-i bisericile!`,
-              time,
-              7000,
-            );
           }
+          this.announceChronicle(
+            event.faction,
+            'faith',
+            `${FACTIONS[event.faction].name} aproape de Victorie prin Credință!`,
+            '„60 de secunde până la mântuirea hărții — dărâmați-le biserica!”',
+            time,
+            `faith:${event.faction}`,
+          );
         } else if (this.world.winner === null) {
           if (event.faction === this.player) {
             this.hud.toast('Slujba a fost întreruptă! Strânge 500 Credință și ține o biserică.', time, 6000);
@@ -1158,22 +1304,35 @@ export class GameSession {
         if (event.faction === this.player) {
           this.sfx.play('era');
           this.hud.say(`b${event.buildingId}`, `${name}!`, time);
-          const bonus = profile?.civBonus ? ` ${profile.civBonus}` : '';
-          this.hud.toast(`Monument inaugurat: ${name}!${bonus}`, time, 7000);
-        } else {
-          if (b && this.nearView(b.tx, b.ty)) {
-            this.sfx.play('built');
-            this.hud.say(`b${event.buildingId}`, `${name}!`, time);
-          }
-          if (this.world.winner === null && !this.lost) {
-            this.hud.toast(`${FACTIONS[event.faction].name} a inaugurat ${name}!`, time, 5000);
-          }
+        } else if (b && this.world.isBuildingVisibleTo(this.player, b) && this.nearView(b.tx, b.ty)) {
+          this.sfx.play('built');
+          this.hud.say(`b${event.buildingId}`, `${name}!`, time);
+        }
+        if (profile) {
+          const jokeText = profile.joke
+            ? profile.civBonus && profile.civBonus.length <= 80
+              ? `${profile.joke} (${profile.civBonus})`
+              : profile.joke
+            : profile.civBonus || profile.description;
+          this.announceChronicle(
+            event.faction,
+            'monument',
+            `${FACTIONS[event.faction].name} a inaugurat ${profile.name}`,
+            jokeText,
+            time,
+            `monument:${event.buildingId}`,
+          );
         }
         break;
       }
       case 'monumentQuirk': {
         const b = this.world.getBuilding(event.buildingId);
-        if (event.faction !== this.player && !(b && this.nearView(b.tx, b.ty))) break;
+        if (
+          event.faction !== this.player &&
+          !(b && this.world.isBuildingVisibleTo(this.player, b) && this.nearView(b.tx, b.ty))
+        ) {
+          break;
+        }
         const profile = monumentProfile(event.faction, event.kind);
         if (!profile) break;
         if (event.kindTag === 'fee') {
@@ -1227,7 +1386,10 @@ export class GameSession {
     for (const u of this.world.units) {
       if (u.hp <= 0 || u.chantLeft <= 0) continue;
       active.add(u.id);
-      if (!this.chantingUnitIds.has(u.id) && (u.faction === this.player || this.nearView(u.x / SUB, u.y / SUB))) {
+      if (
+        !this.chantingUnitIds.has(u.id) &&
+        (u.faction === this.player || (this.world.isUnitVisibleTo(this.player, u) && this.nearView(u.x / SUB, u.y / SUB)))
+      ) {
         const line = pick(PRIEST_SPECIAL_LINES.chant);
         this.hud.say(`u${u.id}`, line, time);
         this.sfx.play('chant');
@@ -1246,7 +1408,7 @@ export class GameSession {
   }
 
   private speak(unit: Unit | undefined, kind: LineKind, time: number): void {
-    if (!unit) return;
+    if (!unit || !this.world.isUnitVisibleTo(this.player, unit)) return;
     const speechEvent: MilitarySpeechEvent | null =
       kind === 'select' || kind === 'move' || kind === 'attack' ? kind : null;
     const unitLine = speechEvent
@@ -1438,48 +1600,54 @@ export class GameSession {
       return;
     }
 
-    if (hitUnit && hitUnit.faction !== this.player) {
+    const visibleHitUnit = hitUnit && this.world.isUnitVisibleTo(this.player, hitUnit) ? hitUnit : undefined;
+    if (visibleHitUnit && visibleHitUnit.faction !== this.player) {
       if (unitIds.length === 0) {
-        this.speak(hitUnit, 'select', now);
+        this.speak(visibleHitUnit, 'select', now);
         return;
       }
       const selected = this.selected();
       const priestIds = selected.filter((u) => u.kind === 'preot').map((u) => u.id);
       const fighterIds = selected.filter((u) => u.kind !== 'preot').map((u) => u.id);
       if (fighterIds.length > 0) {
-        this.issue({ type: 'attack', faction: this.player, unitIds: fighterIds, targetId: hitUnit.id });
+        this.issue({ type: 'attack', faction: this.player, unitIds: fighterIds, targetId: visibleHitUnit.id });
       }
       if (priestIds.length > 0) {
-        this.issue({ type: 'convert', faction: this.player, unitIds: priestIds, targetId: hitUnit.id });
+        this.issue({ type: 'convert', faction: this.player, unitIds: priestIds, targetId: visibleHitUnit.id });
       }
       this.sfx.play('order');
       if (fighterIds.length > 0) {
-        this.speakAttack(this.world.getUnit(fighterIds[0]!), hitUnit.faction, now);
+        this.speakAttack(this.world.getUnit(fighterIds[0]!), visibleHitUnit.faction, now);
       } else if (priestIds.length > 0) {
         this.speak(this.world.getUnit(priestIds[0]!), 'attack', now);
       }
       this.hud.hideToast();
       return;
     }
-    if (hitUnit) {
+    if (visibleHitUnit) {
       this.sfx.play('select');
-      this.speak(hitUnit, 'select', now);
-      const tappedAgain = this.selectedUnits.size === 1 && this.selectedUnits.has(hitUnit.id);
+      this.speak(visibleHitUnit, 'select', now);
+      const tappedAgain = this.selectedUnits.size === 1 && this.selectedUnits.has(visibleHitUnit.id);
       this.selectedUnits.clear();
       this.selectedBuilding = null;
       if (tappedAgain) {
         for (const u of this.world.units) {
-          if (u.faction === this.player && u.kind === hitUnit.kind) this.selectedUnits.add(u.id);
+          if (u.faction === this.player && u.kind === visibleHitUnit.kind) this.selectedUnits.add(u.id);
         }
       } else {
-        this.selectedUnits.add(hitUnit.id);
+        this.selectedUnits.add(visibleHitUnit.id);
       }
       return;
     }
 
     // Prefer visual silhouette building hit (e.g. tapping a Curte or Turn roof), else ground footprint lookup
-    const groundBuilding = this.world.map.inBounds(tx, ty) ? this.world.buildingAt(tx, ty) : undefined;
-    const building = groundBuilding ?? hitBuilding;
+    const rawGroundBuilding = this.world.map.inBounds(tx, ty) ? this.world.buildingAt(tx, ty) : undefined;
+    const hiddenGroundBuilding =
+      rawGroundBuilding !== undefined && !this.world.isBuildingVisibleTo(this.player, rawGroundBuilding);
+    const groundBuilding = hiddenGroundBuilding ? undefined : rawGroundBuilding;
+    const visibleHitBuilding =
+      hitBuilding && this.world.isBuildingVisibleTo(this.player, hitBuilding) ? hitBuilding : undefined;
+    const building = groundBuilding ?? visibleHitBuilding;
     const targetTx = building ? building.tx : tx;
     const targetTy = building ? building.ty : ty;
 
@@ -1490,6 +1658,14 @@ export class GameSession {
     }
 
     if (!this.world.map.inBounds(targetTx, targetTy)) return;
+    if (!building && (hiddenGroundBuilding || this.world.fogState(this.player, tx, ty) === 0)) {
+      this.issue({ type: 'move', faction: this.player, unitIds, tx, ty });
+      this.sfx.play('order');
+      this.renderer.addMarker(tx + 0.5, ty + 0.5, now);
+      this.speak(this.world.getUnit(unitIds[0]!), 'move', now);
+      this.hud.hideToast();
+      return;
+    }
     if (building && building.faction !== this.player) {
       const selected = this.selected();
       const priests = selected.filter((u) => u.kind === 'preot');
@@ -1677,6 +1853,10 @@ export class GameSession {
       this.issue({ type: 'bribe', faction: player, buildingId: building });
     } else if (id === 'blessing' && building !== null) {
       this.issue({ type: 'blessing', faction: player, buildingId: building });
+    } else if (id === 'vedenie' && building !== null) {
+      this.issue({ type: 'vedenie', faction: player, buildingId: building });
+      this.closeRadial();
+      this.sfx.play('select');
     } else if (id === 'ability') {
       this.useAbility();
     } else if (id === 'deselect') {
@@ -1817,6 +1997,10 @@ export class GameSession {
     for (const uid of this.selectedUnits) {
       const u = world.getUnit(uid);
       if (!u || u.faction !== player) this.selectedUnits.delete(uid);
+    }
+    if (this.selectedBuilding !== null) {
+      const sb = world.getBuilding(this.selectedBuilding);
+      if (!sb || !world.isBuildingVisibleTo(player, sb)) this.selectedBuilding = null;
     }
     const stock = world.stock[player];
     const selectedPeasants = this.selected().filter((u) => u.kind === 'taran');
@@ -1984,22 +2168,27 @@ export class GameSession {
       this.faithGoalReached = true;
       this.hud.toast('500 Credință! Ai ridicat un adevărat pelerinaj!', time, 9000);
     }
+    const vedenieTicks = world.vedenieTicks[this.player];
+    const vedenieBanner = vedenieTicks > 0 ? `👁️ Vedenie: ${Math.ceil(vedenieTicks / TICK_RATE)}s` : '';
+    const withVedenie = (text: string): string => (vedenieBanner ? `${vedenieBanner} · ${text}` : text);
     const faithRunners = PLAYABLE_FACTION_IDS.filter((f) => world.faithCountdown[f] > 0).sort(
       (a, b) => world.faithCountdown[a] - world.faithCountdown[b],
     );
     if (faithRunners.length > 0) {
-      return faithRunners
-        .map((f) => {
-          const sec = Math.ceil(world.faithCountdown[f] / TICK_RATE);
-          return f === this.player
-            ? `🙏 Slujba ta împlinește minunea în ${sec} s! Apără bisericile!`
-            : `🙏 ${FACTIONS[f].name} — Victorie prin Credință în ${sec} s! Dărâmă bisericile!`;
-        })
-        .join(' · ');
+      return withVedenie(
+        faithRunners
+          .map((f) => {
+            const sec = Math.ceil(world.faithCountdown[f] / TICK_RATE);
+            return f === this.player
+              ? `🙏 Slujba ta împlinește minunea în ${sec} s! Apără bisericile!`
+              : `🙏 ${FACTIONS[f].name} — Victorie prin Credință în ${sec} s! Dărâmă bisericile!`;
+          })
+          .join(' · '),
+      );
     }
     const owed = world.haraci[this.player];
     if (owed.due > 0) {
-      return `Haraci: ${owed.amount} ${this.food}, în ${Math.ceil(owed.due / TICK_RATE)} s. Altfel vin ienicerii.`;
+      return withVedenie(`Haraci: ${owed.amount} ${this.food}, în ${Math.ceil(owed.due / TICK_RATE)} s. Altfel vin ienicerii.`);
     }
     if (this.peaceful) {
       const hasMall = world.buildings.some((b) => b.faction === this.player && b.kind === 'mall' && b.done);
@@ -2011,13 +2200,15 @@ export class GameSession {
             : 'Avem mall, wăi! De la Ștefan încoace n-o fost așa ceva.';
         this.hud.toast(line, time, 10000);
       }
-      return hasMall ? 'Țel atins: ai ajuns în prezent și ai mall.' : 'Țel: ajungi în Prezent și faci un mall.';
+      return withVedenie(
+        hasMall ? 'Țel atins: ai ajuns în prezent și ai mall.' : 'Țel: ajungi în Prezent și faci un mall.',
+      );
     }
     const courts = world
       .alive()
       .map((f) => `${f === this.player ? `${this.nickname} (a ta)` : FACTIONS[f].name} ${world.courtOf(f)?.hp ?? 0}`)
       .join(' · ');
-    return `Țel: rămâi ultimul cu curtea în picioare. Curți: ${courts}`;
+    return withVedenie(`Țel: rămâi ultimul cu curtea în picioare. Curți: ${courts}`);
   }
 
   private bubbleAnchor(key: string, alpha: number): { x: number; y: number } | undefined {
@@ -2028,10 +2219,11 @@ export class GameSession {
     const id = Number(key.slice(1));
     if (key.startsWith('u')) {
       const unit = this.world.getUnit(id);
-      return unit ? this.renderer.unitToScreen(unit, alpha) : undefined;
+      if (!unit || !this.world.isUnitVisibleTo(this.player, unit)) return undefined;
+      return this.renderer.unitToScreen(unit, alpha);
     }
     const building = this.world.getBuilding(id);
-    if (!building) return undefined;
+    if (!building || !this.world.isBuildingVisibleTo(this.player, building)) return undefined;
     const size = BUILDINGS[building.kind].size;
     return this.renderer.tileToScreen(building.tx + size / 2, building.ty + size / 2, 1.8);
   }
@@ -2060,8 +2252,10 @@ export class GameSession {
     const world = this.world;
     if (this.placing) {
       const name = this.placingName(this.placing.kind);
-      const { accepted } = this.validateLineTiles(this.placing);
-      return accepted.length > 0 ? `${name}: aici se poate.` : `${name}: aici nu se poate, atinge alt loc.`;
+      const { tiles, accepted } = this.validateLineTiles(this.placing);
+      if (accepted.length > 0) return `${name}: aici se poate.`;
+      if (tiles.some((t) => t.unexplored)) return `${name}: loc necercetat — trimite o iscoadă întâi.`;
+      return `${name}: aici nu se poate, atinge alt loc.`;
     }
     const units = this.selected();
     if (units.length === 1) {
@@ -2216,6 +2410,13 @@ export class GameSession {
           label: 'Slujbă de protecție',
           detail: cd > 0 ? `${Math.ceil(cd / TICK_RATE)}s` : `${BLESSING_COST} 🙏`,
           enabled: world.canBless(player, building),
+        });
+        const vCd = world.vedenieCooldown[player];
+        buttons.push({
+          id: 'vedenie',
+          label: 'Vedenie',
+          detail: vCd > 0 ? `Aștepți ${Math.ceil(vCd / TICK_RATE)}s` : `${VEDENIE_COST} Credință · 15s`,
+          enabled: world.canVedenie(player, building),
         });
       }
       if (building.done && BUILDINGS[building.kind].trains.length > 0) {
