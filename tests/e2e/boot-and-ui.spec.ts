@@ -1291,4 +1291,396 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('renders militar radial wheel, Era 1 asediu with locked Tun Ep.2, Era 4 Service Auto & vehicle renames, and projectile/quirk VFX without errors', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=tara&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Țara Românească');
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { stock: Record<string, { lemn: number; prune: number }> } };
+      }).__unirea;
+      api.world.stock.tara!.lemn = 1200;
+      api.world.stock.tara!.prune = 1200;
+    });
+
+    // Era 0 peasant 'militar' wheel shows 4 nodes: tabara, poligon, grajd unlocked, and asediu locked (Ep.1).
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await expect(radialMenu).not.toHaveClass(/hidden/);
+    await radialMenu.locator('[data-radial-cat="militar"]').click();
+
+    const milNodes = radialMenu.locator('.radial-node');
+    await expect(milNodes).toHaveCount(4);
+    for (let i = 0; i < 4; i++) {
+      const box = await milNodes.nth(i).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(720);
+    }
+
+    const tabaraBtn = radialMenu.locator('[data-radial-build="tabara"][data-locked="false"]');
+    const poligonBtn = radialMenu.locator('[data-radial-build="poligon"][data-locked="false"]');
+    const grajdBtn = radialMenu.locator('[data-radial-build="grajd"][data-locked="false"]');
+    const asediuLockedBtn = radialMenu.locator('[data-radial-build="asediu"][data-locked="true"]');
+    await expect(tabaraBtn).toBeVisible();
+    await expect(poligonBtn).toBeVisible();
+    await expect(poligonBtn.locator('.radial-label')).toHaveText('Poligon');
+    await expect(grajdBtn).toBeVisible();
+    await expect(grajdBtn.locator('.radial-label')).toHaveText('Grajd');
+    await expect(asediuLockedBtn).toBeVisible();
+    await expect(asediuLockedBtn).toBeDisabled();
+    await expect(asediuLockedBtn.locator('.radial-cost')).toHaveText('Ep.1');
+    await expect(asediuLockedBtn.locator('.radial-label')).toHaveText('Atelier de asediu');
+
+    await expect
+      .poll(async () =>
+        radialMenu.locator('img.radial-thumb').evaluateAll((imgs) =>
+          imgs.filter((node) => {
+            const img = node as HTMLImageElement;
+            return (img.getAttribute('src') ?? '').startsWith('data:image/png') && img.complete && img.naturalWidth > 0;
+          }).length,
+        ),
+      )
+      .toBe(4);
+
+    // Place & finish Poligon via the radial wheel.
+    await poligonBtn.click();
+    await expect(radialMenu).toHaveClass(/hidden/);
+    await expect(page.locator('#actions')).toContainText('Construiește aici');
+    await page.locator('#actions button[data-action="place:ok"]').click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: { buildings: Array<{ faction: string; kind: string; buildLeft: number; done: boolean }> };
+            };
+          }).__unirea;
+          const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'poligon');
+          if (b && !b.done && b.buildLeft > 1) b.buildLeft = 1;
+          return Boolean(b?.done);
+        }),
+      )
+      .toBe(true);
+
+    // Place & finish Grajd via the radial wheel.
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    await radialMenu.locator('[data-radial-cat="militar"]').click();
+    await grajdBtn.click();
+    await page.locator('#actions button[data-action="place:ok"]').click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: { buildings: Array<{ faction: string; kind: string; buildLeft: number; done: boolean }> };
+            };
+          }).__unirea;
+          const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'grajd');
+          if (b && !b.done && b.buildLeft > 1) b.buildLeft = 1;
+          return Boolean(b?.done);
+        }),
+      )
+      .toBe(true);
+
+    // Advance to Era 1, verify asediu unlocks in radial wheel, and place & finish it.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            stock: Record<string, { lemn: number; prune: number }>;
+          };
+        };
+      }).__unirea;
+      api.world.era.tara = 1;
+      api.world.stock.tara!.lemn = 1500;
+      api.world.stock.tara!.prune = 1500;
+    });
+
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    await radialMenu.locator('[data-radial-cat="militar"]').click();
+    const asediuBtn = radialMenu.locator('[data-radial-build="asediu"][data-locked="false"]');
+    await expect(asediuBtn).toBeVisible();
+    await expect(asediuBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await asediuBtn.click();
+    await page.locator('#actions button[data-action="place:ok"]').click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: { buildings: Array<{ faction: string; kind: string; buildLeft: number; done: boolean }> };
+            };
+          }).__unirea;
+          const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'asediu');
+          if (b && !b.done && b.buildLeft > 1) b.buildLeft = 1;
+          return Boolean(b?.done);
+        }),
+      )
+      .toBe(true);
+
+    // Verify Poligon & Grajd action bars in Era 1.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const poligon = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'poligon')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = poligon.id;
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Poligon');
+    await expect(page.locator('#actions button[data-action="train:arcas"]')).toBeEnabled();
+    await expect(page.locator('#actions button[data-action="train:arcas"]')).toContainText('Arcaș de curte');
+    await expect(page.locator('#actions button[data-action="research:tinta_sticla"]')).toBeEnabled();
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const grajd = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'grajd')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = grajd.id;
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Grajd');
+    await expect(page.locator('#actions button[data-action="train:calaras"]')).toBeEnabled();
+    await expect(page.locator('#actions button[data-action="train:calaras"]')).toContainText('Călăraș');
+    await expect(page.locator('#actions button[data-action="research:potcoave_foc"]')).toBeEnabled();
+
+    // Verify Era 1 Asediu shows enabled Berbec and disabled Tun (Ep. 2 (România Mare)), then train Berbec.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const asediu = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'asediu')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = asediu.id;
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Atelier de asediu');
+    const berbecTrainBtn = page.locator('#actions button[data-action="train:berbec"]');
+    const tunLockedBtn = page.locator('#actions button[data-action="train:tun"]');
+    await expect(berbecTrainBtn).toBeVisible();
+    await expect(berbecTrainBtn).toBeEnabled();
+    await expect(berbecTrainBtn).toContainText('Berbec');
+    await expect(tunLockedBtn).toBeVisible();
+    await expect(tunLockedBtn).toBeDisabled();
+    await expect(tunLockedBtn).toContainText('Tun');
+    await expect(tunLockedBtn.locator('small')).toHaveText('Ep. 2 (România Mare)');
+
+    await berbecTrainBtn.click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: {
+                buildings: Array<{ faction: string; kind: string; trainLeft: number }>;
+                units: Array<{ faction: string; kind: string }>;
+              };
+            };
+          }).__unirea;
+          const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'asediu');
+          if (b && b.trainLeft > 1) b.trainLeft = 1;
+          return api.world.units.some((u) => u.faction === 'tara' && u.kind === 'berbec');
+        }),
+      )
+      .toBe(true);
+
+    // Advance to Era 2 -> Tun unlocks on Asediu and Poligon shows Pușcaș de gardă.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            stock: Record<string, { lemn: number; prune: number }>;
+          };
+        };
+      }).__unirea;
+      api.world.era.tara = 2;
+      api.world.stock.tara!.lemn = 1500;
+      api.world.stock.tara!.prune = 1500;
+    });
+    await expect(tunLockedBtn).toBeEnabled();
+    await expect(tunLockedBtn).toContainText('Tun nou');
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const poligon = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'poligon')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = poligon.id;
+    });
+    await expect(page.locator('#actions button[data-action="train:arcas"]')).toContainText('Pușcaș de gardă');
+
+    // Advance to Era 4 -> Grajd renames to Service Auto (both HUD & radial), and trains Bemveu de Bulgaria.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            stock: Record<string, { lemn: number; prune: number }>;
+            buildings: Array<{ id: number; faction: string; kind: string }>;
+          };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      api.world.era.tara = 4;
+      api.world.stock.tara!.lemn = 2000;
+      api.world.stock.tara!.prune = 2000;
+      const grajd = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'grajd')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = grajd.id;
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Service Auto');
+    await expect(page.locator('#hud-selection')).not.toContainText('Grajd');
+    const calarasTrainBtn = page.locator('#actions button[data-action="train:calaras"]');
+    await expect(calarasTrainBtn).toBeEnabled();
+    await expect(calarasTrainBtn).toContainText('Bemveu de Bulgaria');
+
+    // Train a Bemveu de Bulgaria, select it, and verify Era 4 unit naming.
+    await calarasTrainBtn.click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: {
+                buildings: Array<{ faction: string; kind: string; trainLeft: number }>;
+                units: Array<{ faction: string; kind: string }>;
+              };
+            };
+          }).__unirea;
+          const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'grajd');
+          if (b && b.trainLeft > 1) b.trainLeft = 1;
+          return api.world.units.some((u) => u.faction === 'tara' && u.kind === 'calaras');
+        }),
+      )
+      .toBe(true);
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { units: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const car = api.world.units.find((u) => u.faction === 'tara' && u.kind === 'calaras')!;
+      api.session.selectedBuilding = null;
+      api.session.selectedUnits.clear();
+      api.session.selectedUnits.add(car.id);
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Bemveu de Bulgaria — viață');
+
+    // Multi-selection summary shows Era 4 unit display names.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { units: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number> };
+        };
+      }).__unirea;
+      const ram = api.world.units.find((u) => u.faction === 'tara' && u.kind === 'berbec')!;
+      api.session.selectedUnits.add(ram.id);
+    });
+    await expect(page.locator('#hud-selection')).toContainText('Bemveu de Bulgaria');
+    await expect(page.locator('#hud-selection')).toContainText('Buldozer');
+    await expect(page.locator('#hud-selection')).toContainText('aleși');
+
+    // Verify Era 4 Asediu shows Buldozer and Era 4 radial wheel shows Service Auto.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      const asediu = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'asediu')!;
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = asediu.id;
+    });
+    await expect(page.locator('#actions button[data-action="train:berbec"]')).toContainText('Buldozer');
+
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    await radialMenu.locator('[data-radial-cat="militar"]').click();
+    await expect(radialMenu.locator('[data-radial-build="grajd"] .radial-label')).toHaveText('Service Auto');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    // Exercise ranged projectile 'hit' + Stegar 'metal' militaryQuirk live without errors or audio 404s.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { isPassable: (x: number, y: number) => boolean; width: number; height: number };
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (k: string, f: string, x: number, y: number, done: boolean) => { id: number };
+            spawnUnit: (f: string, x: number, y: number, kind: string) => { id: number };
+            issue: (cmd: { type: string; faction: string; unitIds: number[]; targetId: number }) => void;
+          };
+          renderer: { controls: { centerOnTile: (tx: number, ty: number, z?: number) => void } };
+        };
+      }).__unirea;
+      const court = api.world.courtOf('tara')!;
+      let bx = court.tx;
+      let by = court.ty + 6;
+      outer: for (let r = 4; r <= 16; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const x = court.tx + dx;
+            const y = court.ty + dy;
+            if (api.world.canPlace('casa', x, y) && api.world.map.isPassable(x + 5, y)) {
+              bx = x;
+              by = y;
+              break outer;
+            }
+          }
+        }
+      }
+      const target = api.world.placeBuilding('casa', 'moldova', bx, by, true);
+      const tun = api.world.spawnUnit('tara', bx + 5, by, 'tun');
+      const stegar = api.world.spawnUnit('tara', bx + 4, by, 'stegar');
+      api.renderer.controls.centerOnTile(bx + 2, by, 1.1);
+      api.world.issue({ type: 'attack', faction: 'tara', unitIds: [tun.id], targetId: target.id });
+      void stegar;
+    });
+
+    await expect(page.locator('#bubbles')).toContainText('Ștefan! Ăștia au metal!', { timeout: 10_000 });
+    expect(errors).toEqual([]);
+  });
 });

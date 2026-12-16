@@ -27,6 +27,13 @@ import {
   type UnitKind,
 } from '../data/factions';
 import { isMonumentKind, monumentDisplayName, monumentProfile } from '../data/monuments';
+import {
+  MILITARY_QUIRK_LINES,
+  militaryBuildingName,
+  militaryUnitSpeech,
+  unitDisplayName,
+  type MilitarySpeechEvent,
+} from '../data/military';
 import { REGION_NAMES } from '../data/romania';
 import type { CommandSink } from '../net/lockstep';
 import { clearSave, loadNickname, sanitizeNickname, saveGame, type SaveGame } from '../save';
@@ -930,27 +937,53 @@ export class GameSession {
         const tx = event.x / SUB;
         const ty = event.y / SUB;
         this.renderer.addSpark(tx, ty, time);
-        // Show an arrow streak when a nearby watchtower, firing Monument, or garrisoned building is within range
-        for (const b of this.world.buildings) {
-          if (!b.done) continue;
-          const mProfile = monumentProfile(b.faction, b.kind);
-          const shoots =
-            b.kind === 'turn' ||
-            ((b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind)) &&
-              this.world.garrisonCount(b) > 0) ||
-            Boolean(mProfile?.firesArrows);
-          if (!shoots) continue;
-          const def = BUILDINGS[b.kind];
-          const bx = b.tx + def.size / 2;
-          const by = b.ty + def.size / 2;
-          const d = Math.hypot(bx - tx, by - ty);
-          const maxRange = this.world.towerRangeFor(b.faction) / SUB + 0.5;
-          if (d >= 1.6 && d <= maxRange) {
-            this.renderer.addArrow(bx, by, tx, ty, time);
-            break;
+        if (event.fromX !== undefined && event.fromY !== undefined) {
+          const projectile = event.projectile ?? 'arrow';
+          this.renderer.addArrow(event.fromX / SUB, event.fromY / SUB, tx, ty, time, projectile);
+          if (this.nearView(tx, ty) || this.nearView(event.fromX / SUB, event.fromY / SUB)) {
+            this.sfx.play(projectile === 'bullet' ? 'gun' : projectile === 'cannonball' ? 'cannon' : 'hit');
           }
+        } else {
+          // Show an arrow streak when a nearby watchtower, firing Monument, or garrisoned building is within range
+          for (const b of this.world.buildings) {
+            if (!b.done) continue;
+            const mProfile = monumentProfile(b.faction, b.kind);
+            const shoots =
+              b.kind === 'turn' ||
+              ((b.kind === 'curte' || b.kind === 'biserica' || isMonumentKind(b.kind)) &&
+                this.world.garrisonCount(b) > 0) ||
+              Boolean(mProfile?.firesArrows);
+            if (!shoots) continue;
+            const def = BUILDINGS[b.kind];
+            const bx = b.tx + def.size / 2;
+            const by = b.ty + def.size / 2;
+            const d = Math.hypot(bx - tx, by - ty);
+            const maxRange = this.world.towerRangeFor(b.faction) / SUB + 0.5;
+            if (d >= 1.6 && d <= maxRange) {
+              this.renderer.addArrow(bx, by, tx, ty, time);
+              break;
+            }
+          }
+          if (this.nearView(tx, ty)) this.sfx.play('hit');
         }
-        if (this.nearView(tx, ty)) this.sfx.play('hit');
+        break;
+      }
+      case 'militaryQuirk': {
+        const u = this.world.getUnit(event.unitId);
+        if (!u) break;
+        const ux = u.x / SUB;
+        const uy = u.y / SUB;
+        if (event.tag === 'smoke' || event.tag === 'misfire') {
+          this.renderer.addSmokePuff(ux, uy, time);
+        }
+        const near = this.nearView(ux, uy);
+        if (event.faction === this.player || near) {
+          this.hud.say(`u${event.unitId}`, pick(MILITARY_QUIRK_LINES[event.tag]), time);
+        }
+        if (near) {
+          if (event.tag === 'misfire') this.sfx.play('misfire');
+          else if (event.tag === 'metal') this.sfx.play('metal');
+        }
         break;
       }
       case 'died': {
@@ -1007,7 +1040,9 @@ export class GameSession {
           this.sfx.voice({ faction: event.toFaction, unitKind: 'preot', kind: 'convert', text: priestLine });
         }
         if (event.toFaction === this.player) {
-          const unitName = unit ? FACTIONS[event.toFaction].units[unit.kind].name : 'Un oștean';
+          const unitName = unit
+            ? unitDisplayName(event.toFaction, unit.kind, this.world.era[event.toFaction])
+            : 'Un oștean';
           this.hud.toast(`${unitName} de la ${FACTIONS[event.fromFaction].name} s-a convertit la noi!`, time, 3500);
         } else if (event.fromFaction === this.player) {
           this.hud.toast(`Preotul din ${FACTIONS[event.toFaction].name} ți-a convertit un om!`, time, 4000);
@@ -1212,7 +1247,12 @@ export class GameSession {
 
   private speak(unit: Unit | undefined, kind: LineKind, time: number): void {
     if (!unit) return;
-    const text = pick(this.unitLines(unit.faction, unit.kind)[kind]);
+    const speechEvent: MilitarySpeechEvent | null =
+      kind === 'select' || kind === 'move' || kind === 'attack' ? kind : null;
+    const unitLine = speechEvent
+      ? militaryUnitSpeech(unit.faction, unit.kind, this.world.era[unit.faction], speechEvent)
+      : undefined;
+    const text = unitLine ?? pick(this.unitLines(unit.faction, unit.kind)[kind]);
     this.hud.say(`u${unit.id}`, text, time);
     if (unit.faction === this.player || this.nearView(unit.x / SUB, unit.y / SUB)) {
       this.sfx.voice({ faction: unit.faction, unitKind: unit.kind, kind, text });
@@ -1627,7 +1667,10 @@ export class GameSession {
       this.issue({ type: 'research', faction: player, buildingId: building, techId, targetFaction });
     } else if (id.startsWith('train:') && building !== null) {
       const kind = id.slice('train:'.length) as UnitKind;
-      this.issue({ type: 'train', faction: player, buildingId: building, kind });
+      const b = this.world.getBuilding(building);
+      if (b && this.world.trainable(b).includes(kind)) {
+        this.issue({ type: 'train', faction: player, buildingId: building, kind });
+      }
     } else if (id === 'advance') {
       this.issue({ type: 'advance', faction: player });
     } else if (id === 'bribe' && building !== null) {
@@ -1678,9 +1721,10 @@ export class GameSession {
   }
 
   private placingName(kind: BuildingKind): string {
-    if (kind === 'biserica') return churchNameForEra(this.player, this.world.era[this.player]);
+    const era = this.world.era[this.player];
+    if (kind === 'biserica') return churchNameForEra(this.player, era);
     if (isMonumentKind(kind)) return monumentDisplayName(this.player, kind, false);
-    return BUILDINGS[kind].name;
+    return militaryBuildingName(kind, era) ?? BUILDINGS[kind].name;
   }
 
   private startPlacing(kind: BuildingKind): void {
@@ -1860,7 +1904,7 @@ export class GameSession {
               ? churchNameForEra(player, entry.locked ? entry.unlockEra : eraIndex)
               : isMonument
                 ? monumentDisplayName(player, entry.kind, existing?.done ?? false) || def.name
-                : def.name;
+                : militaryBuildingName(entry.kind, entry.locked ? entry.unlockEra : eraIndex) ?? def.name;
             const woodCost = this.world.buildingCost(player, entry.kind);
             const foodCost = this.world.buildingFoodCost(player, entry.kind);
             const costLabel = existing
@@ -1997,9 +2041,10 @@ export class GameSession {
   }
 
   private buildingName(building: Building): string {
+    const era = this.world.era[building.faction];
     if (building.kind === 'biserica') {
-      const name = churchNameForEra(building.faction, this.world.era[building.faction]);
-      if (building.faction === 'tara' && this.world.era.tara >= 4 && building.done) {
+      const name = churchNameForEra(building.faction, era);
+      if (building.faction === 'tara' && era >= 4 && building.done) {
         return `${name} (99% gata)`;
       }
       return name;
@@ -2007,8 +2052,8 @@ export class GameSession {
     if (isMonumentKind(building.kind)) {
       return monumentDisplayName(building.faction, building.kind, building.done) || BUILDINGS[building.kind].name;
     }
-    if (building.kind !== 'curte') return BUILDINGS[building.kind].name;
-    return COURT_NAMES[this.world.era[building.faction]] ?? BUILDINGS.curte.name;
+    if (building.kind === 'curte') return COURT_NAMES[era] ?? BUILDINGS.curte.name;
+    return militaryBuildingName(building.kind, era) ?? BUILDINGS[building.kind].name;
   }
 
   private selectionText(): string {
@@ -2021,15 +2066,24 @@ export class GameSession {
     const units = this.selected();
     if (units.length === 1) {
       const unit = units[0]!;
-      return `${FACTIONS[unit.faction].units[unit.kind].name} — viață ${unit.hp}/${unit.maxHp}`;
+      return `${unitDisplayName(unit.faction, unit.kind, world.era[unit.faction])} — viață ${unit.hp}/${unit.maxHp}`;
     }
     if (units.length > 1) {
-      const peasants = units.filter((u) => u.kind === 'taran').length;
-      const fighters = units.length - peasants;
-      const parts: string[] = [];
-      if (peasants > 0) parts.push(peasants === 1 ? '1 țăran' : `${peasants} țărani`);
-      if (fighters > 0) parts.push(fighters === 1 ? '1 oștean' : `${fighters} oșteni`);
-      return `${parts.join(', ')} aleși`;
+      const counts = new Map<string, number>();
+      for (const u of units) {
+        const name = unitDisplayName(u.faction, u.kind, world.era[u.faction]);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+      const entries = [...counts.entries()];
+      if (entries.length <= 3) {
+        const parts = entries.map(([name, n]) => `${n}× ${name}`);
+        return `${parts.join(', ')} aleși`;
+      }
+      entries.sort((a, b) => b[1] - a[1]);
+      const shown = entries.slice(0, 2);
+      const rest = entries.slice(2).reduce((sum, [, n]) => sum + n, 0);
+      const parts = shown.map(([name, n]) => `${n}× ${name}`);
+      return `${parts.join(', ')}, +${rest} alții (${units.length} aleși)`;
     }
     const building = this.selectedBuilding === null ? undefined : world.getBuilding(this.selectedBuilding);
     if (!building) return 'Nimic ales';
@@ -2134,6 +2188,7 @@ export class GameSession {
           });
         }
       }
+      const playerEra = world.era[player];
       for (const kind of world.trainable(building)) {
         const cost = world.unitCost(player, kind);
         const parts = [`${cost.prune} ${this.food}`];
@@ -2141,9 +2196,17 @@ export class GameSession {
         if (cost.credinta > 0) parts.push(`${cost.credinta} 🙏`);
         buttons.push({
           id: `train:${kind}`,
-          label: `${FACTIONS[player].units[kind].name} nou`,
+          label: `${unitDisplayName(player, kind, playerEra)} nou`,
           detail: parts.join(', '),
           enabled: world.canTrain(player, building, kind),
+        });
+      }
+      if (building.kind === 'asediu' && building.done && playerEra < 2) {
+        buttons.push({
+          id: 'train:tun',
+          label: 'Tun',
+          detail: 'Ep. 2 (România Mare)',
+          enabled: false,
         });
       }
       if (building.kind === 'biserica' && building.done) {
