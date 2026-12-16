@@ -65,12 +65,18 @@ export interface PlacementPreview {
   readonly kind: BuildingKind;
   readonly tx: number;
   readonly ty: number;
-  readonly tiles: ReadonlyArray<{ readonly tx: number; readonly ty: number; readonly ok: boolean }>;
+  readonly tiles: ReadonlyArray<{
+    readonly tx: number;
+    readonly ty: number;
+    readonly ok: boolean;
+    readonly unexplored?: boolean;
+  }>;
 }
 
 export interface IsoFrameState {
   readonly world: World;
   readonly player: FactionId;
+  readonly fogViewer?: FactionId;
   readonly alpha: number;
   readonly now: number;
   readonly frame: number;
@@ -90,6 +96,7 @@ interface EffectMark {
   tx: number;
   ty: number;
   bornAt: number;
+  faction?: FactionId;
 }
 
 interface ArrowStreak {
@@ -99,6 +106,7 @@ interface ArrowStreak {
   toTy: number;
   bornAt: number;
   style: ProjectileStyle;
+  faction?: FactionId;
 }
 
 interface TerrainChunk {
@@ -158,6 +166,9 @@ export class IsoRenderer {
   private lastUnits: Array<{ unit: Unit; sx: number; sy: number }> = [];
   private lastBuildings: BuildingHitBox[] = [];
   private lastDrawOps = 0;
+  private fogPts = new Float32Array(0);
+  private fogExploredCoords = new Int32Array(0);
+  private fogUnexploredCoords = new Int32Array(0);
 
   constructor(container: HTMLElement, world: World, callbacks: IsoRendererCallbacks) {
     this.container = container;
@@ -277,8 +288,8 @@ export class IsoRenderer {
     this.markers.push({ tx, ty, bornAt: now });
   }
 
-  addSpark(tx: number, ty: number, now: number): void {
-    this.sparks.push({ tx, ty, bornAt: now });
+  addSpark(tx: number, ty: number, now: number, faction?: FactionId): void {
+    this.sparks.push({ tx, ty, bornAt: now, faction });
   }
 
   addArrow(
@@ -288,16 +299,17 @@ export class IsoRenderer {
     toTy: number,
     now: number,
     style: ProjectileStyle = 'arrow',
+    faction?: FactionId,
   ): void {
-    this.arrows.push({ fromTx, fromTy, toTx, toTy, bornAt: now, style });
+    this.arrows.push({ fromTx, fromTy, toTx, toTy, bornAt: now, style, faction });
   }
 
-  addSmokePuff(tx: number, ty: number, now: number): void {
+  addSmokePuff(tx: number, ty: number, now: number, faction?: FactionId): void {
     this.smokePuffs = this.smokePuffs.filter((p) => now - p.bornAt < SMOKE_MS);
     while (this.smokePuffs.length >= MAX_SMOKE_PUFFS) {
       this.smokePuffs.shift();
     }
-    this.smokePuffs.push({ tx, ty, bornAt: now });
+    this.smokePuffs.push({ tx, ty, bornAt: now, faction });
   }
 
   getDrawOps(): number {
@@ -577,6 +589,228 @@ export class IsoRenderer {
     }
   }
 
+  // --- Fog of War helpers ------------------------------------------------------
+
+  private chunkHasExplored(
+    world: World,
+    viewer: FactionId,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    rot: CameraRotation,
+  ): boolean {
+    const w = this.map.width;
+    const h = this.map.height;
+    for (let ry = y0; ry < y1; ry++) {
+      for (let rx = x0; rx < x1; rx++) {
+        const { tx, ty } = unrotateTile(rx, ry, w, h, rot);
+        if (world.isTileExploredOrVisible(viewer, tx, ty)) return true;
+      }
+    }
+    return false;
+  }
+
+  private isTileVisible(world: World, viewer: FactionId, tx: number, ty: number): boolean {
+    const ix = Math.max(0, Math.min(this.map.width - 1, Math.floor(tx)));
+    const iy = Math.max(0, Math.min(this.map.height - 1, Math.floor(ty)));
+    return world.fogState(viewer, ix, iy) === 2;
+  }
+
+  private isEffectVisible(
+    world: World,
+    viewer: FactionId | undefined,
+    tx: number,
+    ty: number,
+    faction?: FactionId,
+  ): boolean {
+    return !viewer || faction === viewer || this.isTileVisible(world, viewer, tx, ty);
+  }
+
+  private isArrowVisible(world: World, viewer: FactionId | undefined, a: ArrowStreak): boolean {
+    return (
+      !viewer ||
+      a.faction === viewer ||
+      this.isTileVisible(world, viewer, a.fromTx, a.fromTy) ||
+      this.isTileVisible(world, viewer, a.toTx, a.toTy)
+    );
+  }
+
+  private footprintHasUnexplored(world: World, viewer: FactionId, tx: number, ty: number, size: number): boolean {
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        if (world.fogState(viewer, tx + dx, ty + dy) === 0) return true;
+      }
+    }
+    return false;
+  }
+
+  private visibleRotatedTileRange(
+    bounds: { readonly width: number; readonly height: number },
+    visMinIsoX: number,
+    visMaxIsoX: number,
+    visMinIsoY: number,
+    visMaxIsoY: number,
+  ): {
+    readonly minRx: number;
+    readonly maxRx: number;
+    readonly minRy: number;
+    readonly maxRy: number;
+    readonly minSum: number;
+    readonly maxSum: number;
+    readonly minDiff: number;
+    readonly maxDiff: number;
+  } {
+    const minDiff = Math.floor(visMinIsoX / ISO_HALF_W) - 1;
+    const maxDiff = Math.ceil(visMaxIsoX / ISO_HALF_W) + 1;
+    const minSum = Math.floor((visMinIsoY - 18) / ISO_HALF_H) - 2;
+    const maxSum = Math.ceil((visMaxIsoY + 108) / ISO_HALF_H);
+    const minRx = Math.max(0, Math.floor((minSum + minDiff) * 0.5) - 1);
+    const maxRx = Math.min(bounds.width - 1, Math.ceil((maxSum + maxDiff) * 0.5) + 1);
+    const minRy = Math.max(0, Math.floor((minSum - maxDiff) * 0.5) - 1);
+    const maxRy = Math.min(bounds.height - 1, Math.ceil((maxSum - minDiff) * 0.5) + 1);
+    return { minRx, maxRx, minRy, maxRy, minSum, maxSum, minDiff, maxDiff };
+  }
+
+  private traceDiamondBatch(
+    ctx: CanvasRenderingContext2D,
+    coords: Int32Array,
+    count: number,
+    minRx: number,
+    minRy: number,
+    stride: number,
+  ): void {
+    const pts = this.fogPts;
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const rx = coords[i * 2]!;
+      const ry = coords[i * 2 + 1]!;
+      const gx = rx - minRx;
+      const gy = ry - minRy;
+      const i00 = (gy * stride + gx) * 2;
+      const i10 = i00 + 2;
+      const i01 = i00 + stride * 2;
+      const i11 = i01 + 2;
+      ctx.moveTo(pts[i00]!, pts[i00 + 1]!);
+      ctx.lineTo(pts[i10]!, pts[i10 + 1]!);
+      ctx.lineTo(pts[i11]!, pts[i11 + 1]!);
+      ctx.lineTo(pts[i01]!, pts[i01 + 1]!);
+      ctx.closePath();
+    }
+  }
+
+  private drawExploredTreesAndFogShroud(
+    ctx: CanvasRenderingContext2D,
+    world: World,
+    viewer: FactionId,
+    rot: CameraRotation,
+    bounds: { readonly width: number; readonly height: number },
+    visMinIsoX: number,
+    visMaxIsoX: number,
+    visMinIsoY: number,
+    visMaxIsoY: number,
+  ): number {
+    const { minRx, maxRx, minRy, maxRy, minSum, maxSum, minDiff, maxDiff } = this.visibleRotatedTileRange(
+      bounds,
+      visMinIsoX,
+      visMaxIsoX,
+      visMinIsoY,
+      visMaxIsoY,
+    );
+    if (minRx > maxRx || minRy > maxRy) return 0;
+
+    const w = this.map.width;
+    const h = this.map.height;
+    let ops = 0;
+
+    const maxTiles = (maxRx - minRx + 1) * (maxRy - minRy + 1);
+    const neededCoords = maxTiles * 2;
+    if (this.fogExploredCoords.length < neededCoords) {
+      this.fogExploredCoords = new Int32Array(neededCoords);
+      this.fogUnexploredCoords = new Int32Array(neededCoords);
+    }
+    let exploredCount = 0;
+    let unexploredCount = 0;
+    const expBuf = this.fogExploredCoords;
+    const unexpBuf = this.fogUnexploredCoords;
+
+    // Single Painter-depth sweep (d = rx + ry): draws Explored (fogState === 1) forest clusters
+    // BEFORE the Explored shroud pass so memory trees dim evenly, while collecting shroud diamonds.
+    const minDiag = Math.max(minRx + minRy, minSum);
+    const maxDiag = Math.min(maxRx + maxRy, maxSum);
+    for (let d = minDiag; d <= maxDiag; d++) {
+      const rxStart = Math.max(minRx, d - maxRy);
+      const rxEnd = Math.min(maxRx, d - minRy);
+      for (let rx = rxStart; rx <= rxEnd; rx++) {
+        const ry = d - rx;
+        const diff = rx - ry;
+        if (diff < minDiff || diff > maxDiff) continue;
+        const { tx, ty } = unrotateTile(rx, ry, w, h, rot);
+        const fog = world.fogState(viewer, tx, ty);
+        if (fog === 1) {
+          const i = exploredCount * 2;
+          expBuf[i] = rx;
+          expBuf[i + 1] = ry;
+          exploredCount++;
+          if (this.map.tiles[ty * w + tx] === Terrain.Forest) {
+            const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
+            if (iso.x >= visMinIsoX && iso.x <= visMaxIsoX && iso.y >= visMinIsoY && iso.y <= visMaxIsoY) {
+              const sp = this.sprites.getTreeCluster(hash2(7, tx, ty));
+              ctx.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
+              ops++;
+            }
+          }
+        } else if (fog === 0) {
+          const i = unexploredCount * 2;
+          unexpBuf[i] = rx;
+          unexpBuf[i + 1] = ry;
+          unexploredCount++;
+        }
+      }
+    }
+
+    if (exploredCount === 0 && unexploredCount === 0) return ops;
+
+    // Project visible rotated grid corners once into reusable float buffer
+    const cols = maxRx - minRx + 2;
+    const rows = maxRy - minRy + 2;
+    const neededPts = cols * rows * 2;
+    if (this.fogPts.length < neededPts) {
+      this.fogPts = new Float32Array(neededPts);
+    }
+    const cw = w + 1;
+    const ch = this.elev.cornerHeight;
+    const pts = this.fogPts;
+    for (let rgy = minRy; rgy <= maxRy + 1; rgy++) {
+      const rowOff = (rgy - minRy) * cols;
+      for (let rgx = minRx; rgx <= maxRx + 1; rgx++) {
+        const u = rot === 0 ? { tx: rgx, ty: rgy } : unrotatePoint(rgx, rgy, w, h, rot);
+        const cornerH = ch[u.ty * cw + u.tx]!;
+        const iso = tileToIso(u.tx, u.ty, this.elev, cornerH, rot);
+        const idx = (rowOff + (rgx - minRx)) * 2;
+        pts[idx] = iso.x;
+        pts[idx + 1] = iso.y;
+      }
+    }
+
+    if (exploredCount > 0) {
+      ctx.fillStyle = 'rgba(14, 12, 10, 0.52)';
+      this.traceDiamondBatch(ctx, expBuf, exploredCount, minRx, minRy, cols);
+      ctx.fill();
+      ops++;
+    }
+    if (unexploredCount > 0) {
+      ctx.fillStyle = '#141210';
+      this.traceDiamondBatch(ctx, unexpBuf, unexploredCount, minRx, minRy, cols);
+      ctx.fill();
+      ctx.strokeStyle = '#141210';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      ops++;
+    }
+    return ops;
+  }
+
   // --- Frame rendering ---------------------------------------------------------
 
   render(state: IsoFrameState): void {
@@ -584,13 +818,15 @@ export class IsoRenderer {
     const rot = this.lastRotation;
     const bounds = rotatedBounds(this.map.width, this.map.height, rot);
     const ctx = this.ctx;
-    const { world, player, alpha, now, frame, selectedUnits, selectedBuilding, placement } = state;
+    const { world, player, fogViewer, alpha, now, frame, selectedUnits, selectedBuilding, placement } = state;
+    if (fogViewer) world.ensureFog();
+    const vedenieActive = fogViewer !== undefined && world.vedenieTicks[fogViewer] > 0;
     const zoom = this.controls.zoom;
     const camIsoX = this.controls.isoX;
     const camIsoY = this.controls.isoY;
     let drawOps = 0;
 
-    ctx.fillStyle = '#25261e';
+    ctx.fillStyle = fogViewer ? '#141210' : '#25261e';
     ctx.fillRect(0, 0, this.width, this.height);
 
     const halfViewW = this.width / 2 / zoom + 80;
@@ -618,6 +854,7 @@ export class IsoRenderer {
         const minY = (x0 + y0) * ISO_HALF_H - 108;
         const maxY = (x1 + y1) * ISO_HALF_H + 28;
         if (maxX < visMinIsoX || minX > visMaxIsoX || maxY < visMinIsoY || minY > visMaxIsoY) continue;
+        if (fogViewer && !vedenieActive && !this.chunkHasExplored(world, fogViewer, x0, y0, x1, y1, rot)) continue;
         visibleCoords.push([cx, cy]);
         // Refresh cached visible chunks to MRU before any eviction so a frame never evicts itself.
         const key = `${cx},${cy}`;
@@ -641,7 +878,7 @@ export class IsoRenderer {
       drawOps++;
     }
 
-    // Subtle animated water shimmer glints in visible viewport (drawn beneath ground-deck bridges)
+    // Subtle animated water shimmer glints in visible viewport (drawn beneath shroud & ground-deck bridges)
     const view = this.controls.viewRectTiles();
     const minTx = Math.max(0, Math.floor(view.x) - 2);
     const maxTx = Math.min(this.map.width - 1, Math.ceil(view.x + view.width) + 2);
@@ -651,12 +888,29 @@ export class IsoRenderer {
     ctx.fillStyle = 'rgba(210, 238, 255, 0.35)';
     for (let ty = minTy; ty <= maxTy; ty += 2) {
       for (let tx = minTx; tx <= maxTx; tx += 2) {
+        if (fogViewer && world.fogState(fogViewer, tx, ty) === 0) continue;
         const idx = ty * this.map.width + tx;
         if (this.map.tiles[idx] !== Terrain.Water || world.map.bridge[idx] === 1) continue;
         if ((hash2(131, tx, ty) + shimmerPhase) % 7 !== 0) continue;
         const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
         ctx.fillRect(iso.x - 4, iso.y - 1, 8, 1.5);
       }
+    }
+
+    // 1b. Explored-memory trees & 2-pass batched Fog Shroud (drawn before ground/tall visible entities
+    //     so Explored terrain & trees dim cleanly while Visible edge units/buildings remain crisp).
+    if (fogViewer && !vedenieActive) {
+      drawOps += this.drawExploredTreesAndFogShroud(
+        ctx,
+        world,
+        fogViewer,
+        rot,
+        bounds,
+        visMinIsoX,
+        visMaxIsoX,
+        visMinIsoY,
+        visMaxIsoY,
+      );
     }
 
     // 2. Ground markers & walkable / ground-deck buildings (livada, poarta, pod)
@@ -680,6 +934,7 @@ export class IsoRenderer {
       size: number;
     }> = [];
     for (const b of world.buildings) {
+      if (fogViewer && !world.isBuildingVisibleTo(fogViewer, b)) continue;
       const def = BUILDINGS[b.kind];
       if (def.blocks) continue;
       const cx = b.tx + def.size / 2;
@@ -715,13 +970,14 @@ export class IsoRenderer {
       drawOps++;
     }
 
-    // 3. Collect all depth-sorted entities (forests, blocking buildings, units)
+    // 3. Collect all depth-sorted entities (visible forests, blocking buildings, units)
     const entities: DrawableEntity[] = [];
 
-    // Forest tree clusters
+    // Forest tree clusters (skip Unexplored; Explored trees already drew before shroud when fogViewer active)
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         if (this.map.tiles[ty * this.map.width + tx] !== Terrain.Forest) continue;
+        if (fogViewer && !vedenieActive && world.fogState(fogViewer, tx, ty) !== 2) continue;
         const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
         if (iso.x < visMinIsoX || iso.x > visMaxIsoX || iso.y < visMinIsoY || iso.y > visMaxIsoY) continue;
         const r = rotatePoint(tx + 0.5, ty + 0.5, this.map.width, this.map.height, rot);
@@ -737,6 +993,7 @@ export class IsoRenderer {
 
     // Blocking buildings
     for (const b of world.buildings) {
+      if (fogViewer && !world.isBuildingVisibleTo(fogViewer, b)) continue;
       const def = BUILDINGS[b.kind];
       if (!def.blocks) continue;
       const cx = b.tx + def.size / 2;
@@ -891,6 +1148,7 @@ export class IsoRenderer {
     this.lastUnits.length = 0;
     const chanting: Array<{ unit: Unit; iso: { x: number; y: number } }> = [];
     for (const u of world.units) {
+      if (fogViewer && !world.isUnitVisibleTo(fogViewer, u)) continue;
       const tx = (u.prevX + (u.x - u.prevX) * alpha) / SUB;
       const ty = (u.prevY + (u.y - u.prevY) * alpha) / SUB;
       const iso = tileToIso(tx, ty, this.elev, undefined, rot);
@@ -979,7 +1237,7 @@ export class IsoRenderer {
       ctx.save();
       for (const { unit: p, iso: pIso } of chanting) {
         const target = unitMap.get(p.chantTargetId);
-        if (!target || target.hp <= 0) continue;
+        if (!target || target.hp <= 0 || (fogViewer && !world.isUnitVisibleTo(fogViewer, target))) continue;
         const tTx = (target.prevX + (target.x - target.prevX) * alpha) / SUB;
         const tTy = (target.prevY + (target.y - target.prevY) * alpha) / SUB;
         const tIso = tileToIso(tTx, tTy, this.elev, undefined, rot);
@@ -1007,17 +1265,27 @@ export class IsoRenderer {
     // 4. Placement isometric diamond preview
     if (placement) {
       const size = BUILDINGS[placement.kind].size;
+      let anyUnexplored = false;
       for (const pt of placement.tiles) {
+        const unexplored =
+          pt.unexplored ?? (fogViewer !== undefined && this.footprintHasUnexplored(world, fogViewer, pt.tx, pt.ty, size));
+        if (unexplored) anyUnexplored = true;
         this.traceFootprint(ctx, pt.tx, pt.ty, size, rot);
-        ctx.fillStyle = pt.ok ? 'rgba(126, 224, 129, 0.38)' : 'rgba(224, 90, 74, 0.42)';
-        ctx.fill();
-        ctx.strokeStyle = pt.ok ? '#7ee081' : '#e05a4a';
+        if (unexplored) {
+          ctx.fillStyle = 'rgba(130, 124, 114, 0.28)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(170, 162, 148, 0.72)';
+        } else {
+          ctx.fillStyle = pt.ok ? 'rgba(126, 224, 129, 0.38)' : 'rgba(224, 90, 74, 0.42)';
+          ctx.fill();
+          ctx.strokeStyle = pt.ok ? '#7ee081' : '#e05a4a';
+        }
         ctx.lineWidth = 2;
         ctx.stroke();
       }
       const { asset } = this.sprites.getBuilding(placement.kind, FACTIONS[player], world.era[player]);
       const center = tileToIso(placement.tx + size / 2, placement.ty + size / 2, this.elev, undefined, rot);
-      ctx.globalAlpha = 0.72;
+      ctx.globalAlpha = anyUnexplored ? 0.38 : 0.72;
       ctx.drawImage(asset.image, center.x - asset.anchorX, center.y - asset.anchorY);
       ctx.globalAlpha = 1;
     }
@@ -1025,6 +1293,7 @@ export class IsoRenderer {
     // 5. Projectile streaks (arrows, musket bullets, cannonballs), smoke puffs & combat sparks
     this.arrows = this.arrows.filter((a) => now - a.bornAt < projectileDurationMs(a.style));
     for (const a of this.arrows) {
+      if (!this.isArrowVisible(world, fogViewer, a)) continue;
       const t = (now - a.bornAt) / projectileDurationMs(a.style);
       const z0 = a.style === 'bullet' ? 1.1 : a.style === 'cannonball' ? 0.9 : 2.1;
       const p0 = tileToIso(a.fromTx, a.fromTy, this.elev, this.elev.sample(a.fromTx, a.fromTy) + z0, rot);
@@ -1093,6 +1362,7 @@ export class IsoRenderer {
 
     this.smokePuffs = this.smokePuffs.filter((p) => now - p.bornAt < SMOKE_MS);
     for (const puff of this.smokePuffs) {
+      if (!this.isEffectVisible(world, fogViewer, puff.tx, puff.ty, puff.faction)) continue;
       const age = (now - puff.bornAt) / SMOKE_MS;
       const p = tileToIso(puff.tx, puff.ty, this.elev, undefined, rot);
       const radius = 3.5 + age * 6.5;
@@ -1111,6 +1381,7 @@ export class IsoRenderer {
     this.sparks = this.sparks.filter((s) => now - s.bornAt < SPARK_MS);
     ctx.fillStyle = '#ffffff';
     for (const s of this.sparks) {
+      if (!this.isEffectVisible(world, fogViewer, s.tx, s.ty, s.faction)) continue;
       const p = tileToIso(s.tx, s.ty, this.elev, undefined, rot);
       const r = 2 + ((now - s.bornAt) / SPARK_MS) * 5;
       ctx.fillRect(p.x - r, p.y - 12, r * 2, 2);
@@ -1126,7 +1397,7 @@ export class IsoRenderer {
 
   private drawScreenOverlay(state: IsoFrameState): void {
     const ctx = this.ctx;
-    const { world, player, selectedUnits, selectedBuilding } = state;
+    const { world, player, fogViewer, selectedUnits, selectedBuilding } = state;
     const zoom = this.controls.zoom;
 
     const drawBar = (sx: number, sy: number, w: number, frac: number, color: string) => {
@@ -1154,6 +1425,7 @@ export class IsoRenderer {
     }
 
     for (const b of world.buildings) {
+      if (fogViewer && !world.isBuildingVisibleTo(fogViewer, b)) continue;
       const def = BUILDINGS[b.kind];
       const cx = b.tx + def.size / 2;
       const cy = b.ty + def.size / 2;

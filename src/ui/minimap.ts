@@ -1,5 +1,5 @@
 import { BUILDINGS } from '../data/buildings';
-import { FACTIONS } from '../data/factions';
+import { FACTIONS, type FactionId } from '../data/factions';
 import { Region } from '../data/romania';
 import type { CameraRotation } from '../render/elevation';
 import { Terrain, type GameMap } from '../sim/map';
@@ -26,6 +26,8 @@ const TERRAIN_RGB: Readonly<Record<Terrain, Rgb>> = {
 };
 
 const MAX_MINIMAP_WIDTH = 216;
+const UNEXPLORED_RGB: Rgb = [20, 18, 16];
+const EXPLORED_DIM = 0.48;
 
 function hexColor(color: number): string {
   return `#${color.toString(16).padStart(6, '0')}`;
@@ -43,6 +45,9 @@ export class Minimap {
   private readonly displayHeight: number;
   private readonly displayScale: number;
   private readonly ac = new AbortController();
+  private foggedBase: ImageData | null = null;
+  private foggedVersion = -1;
+  private foggedViewer: FactionId | undefined;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -92,6 +97,7 @@ export class Minimap {
 
   /** Rebuild the terrain layer; call when tiles change (a forest is cut down). */
   refreshBase(): void {
+    this.foggedVersion = -1;
     const { tiles, regions, width, height } = this.map;
     const data = this.base.data;
     if (this.displayScale === 1) {
@@ -127,17 +133,62 @@ export class Minimap {
     }
   }
 
+  private getFoggedBase(viewer: FactionId): ImageData {
+    const ver = this.world.fogVersion();
+    if (this.foggedBase && this.foggedVersion === ver && this.foggedViewer === viewer) {
+      return this.foggedBase;
+    }
+    if (!this.foggedBase) {
+      this.foggedBase = this.ctx.createImageData(this.displayWidth, this.displayHeight);
+    }
+    const src = this.base.data;
+    const dst = this.foggedBase.data;
+    const { width, height } = this.map;
+    const dw = this.displayWidth;
+    const dh = this.displayHeight;
+    const inv = this.displayScale === 1 ? 1 : 1 / this.displayScale;
+    for (let dy = 0; dy < dh; dy++) {
+      const ty = this.displayScale === 1 ? dy : Math.min(height - 1, Math.floor((dy + 0.5) * inv));
+      const outRow = dy * dw;
+      for (let dx = 0; dx < dw; dx++) {
+        const tx = this.displayScale === 1 ? dx : Math.min(width - 1, Math.floor((dx + 0.5) * inv));
+        const oi = (outRow + dx) * 4;
+        const state = this.world.fogState(viewer, tx, ty);
+        if (state === 0) {
+          dst[oi] = UNEXPLORED_RGB[0];
+          dst[oi + 1] = UNEXPLORED_RGB[1];
+          dst[oi + 2] = UNEXPLORED_RGB[2];
+        } else if (state === 1) {
+          dst[oi] = Math.floor(src[oi]! * EXPLORED_DIM);
+          dst[oi + 1] = Math.floor(src[oi + 1]! * EXPLORED_DIM);
+          dst[oi + 2] = Math.floor(src[oi + 2]! * EXPLORED_DIM);
+        } else {
+          dst[oi] = src[oi]!;
+          dst[oi + 1] = src[oi + 1]!;
+          dst[oi + 2] = src[oi + 2]!;
+        }
+        dst[oi + 3] = 255;
+      }
+    }
+    this.foggedVersion = ver;
+    this.foggedViewer = viewer;
+    return this.foggedBase;
+  }
+
   /** Draw terrain, buildings, units, camera quad, and mini North compass badge. */
   render(
     view:
       | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
       | { readonly quad: ReadonlyArray<{ readonly tx: number; readonly ty: number }> },
     rotation: CameraRotation = 0,
+    viewer?: FactionId,
   ): void {
     const ctx = this.ctx;
     const s = this.displayScale;
-    ctx.putImageData(this.base, 0, 0);
+    const bg = viewer ? this.getFoggedBase(viewer) : this.base;
+    ctx.putImageData(bg, 0, 0);
     for (const b of this.world.buildings) {
+      if (viewer && !this.world.isBuildingVisibleTo(viewer, b)) continue;
       const size = Math.max(1, BUILDINGS[b.kind].size * s);
       const bx = b.tx * s;
       const by = b.ty * s;
@@ -147,6 +198,7 @@ export class Minimap {
       ctx.fillRect(bx, by, size, size);
     }
     for (const u of this.world.units) {
+      if (viewer && !this.world.isUnitVisibleTo(viewer, u)) continue;
       const x = Math.floor((u.x / SUB) * s);
       const y = Math.floor((u.y / SUB) * s);
       ctx.fillStyle = '#1b1b1b';
