@@ -27,7 +27,11 @@ export type SfxKind =
   | 'chant'
   | 'convert'
   | 'blessing'
-  | 'faithCountdown';
+  | 'faithCountdown'
+  | 'gun'
+  | 'cannon'
+  | 'misfire'
+  | 'metal';
 
 export type VoiceEventKind =
   | LineKind
@@ -357,7 +361,16 @@ export class SoundEngine {
   }
 
   play(kind: SfxKind): void {
-    const cooldown = kind === 'hit' ? 90 : kind === 'die' ? 120 : 40;
+    const cooldown =
+      kind === 'hit'
+        ? 90
+        : kind === 'gun'
+          ? 80
+          : kind === 'cannon' || kind === 'metal'
+            ? 140
+            : kind === 'die' || kind === 'misfire'
+              ? 120
+              : 40;
     const ctx = this.ready(kind, cooldown);
     if (!ctx) return;
 
@@ -469,6 +482,22 @@ export class SoundEngine {
         this.tone(ctx, 220, 220, 0.36, 'triangle', 0.075, 0);
         this.tone(ctx, 330, 330, 0.32, 'sine', 0.06, 0.02);
         this.tone(ctx, 440, 440, 0.38, 'sine', 0.05, 0.18);
+        break;
+      case 'gun':
+        this.tone(ctx, 840, 130, 0.055, 'sawtooth', 0.055, 0);
+        this.tone(ctx, 420, 95, 0.04, 'square', 0.04, 0.006);
+        break;
+      case 'cannon':
+        this.tone(ctx, 128, 30, 0.26, 'triangle', 0.1, 0);
+        this.tone(ctx, 85, 28, 0.22, 'sawtooth', 0.075, 0.012);
+        break;
+      case 'misfire':
+        this.tone(ctx, 480, 320, 0.03, 'square', 0.045, 0);
+        this.tone(ctx, 240, 95, 0.09, 'triangle', 0.045, 0.035);
+        break;
+      case 'metal':
+        this.tone(ctx, 740, 710, 0.18, 'triangle', 0.06, 0);
+        this.tone(ctx, 1110, 1080, 0.14, 'sine', 0.04, 0.015);
         break;
     }
   }

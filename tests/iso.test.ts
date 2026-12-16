@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clipForLine, SoundEngine } from '../src/audio/sound';
+import { clipForLine, SoundEngine, type SfxKind } from '../src/audio/sound';
 import { FACTIONS, PLAYABLE_FACTION_IDS } from '../src/data/factions';
+import { type ProjectileStyle } from '../src/data/military';
 import { MONUMENTS, type MonumentKind } from '../src/data/monuments';
 import { IsoCameraControls } from '../src/input/IsoCameraControls';
 import {
@@ -17,6 +18,7 @@ import { IsoRenderer, totalBuildTicks } from '../src/render/IsoRenderer';
 import {
   buildingLookForEra,
   buildProceduralBuildingSprite,
+  buildProceduralUnitSprite,
   drawMonumentSprite,
   getBuildingThumbnailUrl,
   thumbnailCacheKey,
@@ -1012,6 +1014,300 @@ describe('4-way 90-degree isometric camera rotation', () => {
       minimap.destroy();
 
       renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+});
+
+describe('era-tiered military sprites, projectile/smoke VFX & synth cues (#4a)', () => {
+  it('evolves poligon, grajd (Service Auto), and asediu building looks, cache keys, and procedural sprites', () => {
+    expect(buildingLookForEra('poligon', 0)).toBe(0);
+    expect(buildingLookForEra('poligon', 1)).toBe(0);
+    expect(buildingLookForEra('poligon', 2)).toBe(1);
+    expect(buildingLookForEra('poligon', 3)).toBe(1);
+    expect(buildingLookForEra('poligon', 4)).toBe(2);
+
+    expect(buildingLookForEra('grajd', 0)).toBe(0);
+    expect(buildingLookForEra('grajd', 2)).toBe(1);
+    expect(buildingLookForEra('grajd', 4)).toBe(2);
+
+    expect(buildingLookForEra('asediu', 1)).toBe(0);
+    expect(buildingLookForEra('asediu', 2)).toBe(0);
+    expect(buildingLookForEra('asediu', 3)).toBe(1);
+    expect(buildingLookForEra('asediu', 4)).toBe(1);
+
+    expect(thumbnailCacheKey('poligon', 'moldova', 0)).not.toBe(thumbnailCacheKey('poligon', 'moldova', 2));
+    expect(thumbnailCacheKey('poligon', 'moldova', 2)).not.toBe(thumbnailCacheKey('poligon', 'moldova', 4));
+    expect(thumbnailCacheKey('grajd', 'tara', 0)).not.toBe(thumbnailCacheKey('grajd', 'tara', 2));
+    expect(thumbnailCacheKey('grajd', 'tara', 2)).not.toBe(thumbnailCacheKey('grajd', 'tara', 4));
+    expect(thumbnailCacheKey('asediu', 'ardeal', 1)).not.toBe(thumbnailCacheKey('asediu', 'ardeal', 3));
+
+    const stub = installCanvasDocumentStub();
+    try {
+      for (const [kind, eras] of [
+        ['poligon', [0, 2, 4]],
+        ['grajd', [0, 2, 4]],
+        ['asediu', [1, 3]],
+      ] as const) {
+        const fingerprints = new Set<string>();
+        for (const era of eras) {
+          const look = buildingLookForEra(kind, era);
+          const sp = buildProceduralBuildingSprite(kind, FACTIONS.moldova, look);
+          const ops = stub.opsByCanvas.get(sp.image as object) ?? [];
+          expect(ops.length).toBeGreaterThan(8);
+          fingerprints.add(ops.join('|'));
+          expect(getBuildingThumbnailUrl(kind, FACTIONS.moldova, era)).toContain('data:image/png');
+        }
+        expect(fingerprints.size).toBe(eras.length);
+      }
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('produces era-tiered unit sprites, 5 distinct Era 4 vehicles, medieval otomani Sipahiu, and manifest fallbacks', () => {
+    const stub = installCanvasDocumentStub();
+    try {
+      const reg = new SpriteRegistry();
+
+      // 3-arg compatibility equals era = 0
+      expect(reg.getUnit(FACTIONS.moldova, 'arcas', 'idle')).toBe(
+        reg.getUnit(FACTIONS.moldova, 'arcas', 'idle', 0),
+      );
+      expect(buildProceduralUnitSprite(FACTIONS.moldova, 'arcas', 0).width).toBe(32);
+
+      // arcas: Era 0 bow vs Era 2 rifle vs Era 4 tactical rifle + work muzzle flash
+      const arcas0 = reg.getUnit(FACTIONS.moldova, 'arcas', 'work', 0);
+      const arcas2 = reg.getUnit(FACTIONS.moldova, 'arcas', 'work', 2);
+      const arcas4 = reg.getUnit(FACTIONS.moldova, 'arcas', 'work', 4);
+      expect(arcas0).not.toBe(arcas2);
+      expect(arcas2).not.toBe(arcas4);
+      const fpArcas = new Set(
+        [arcas0, arcas2, arcas4].map((s) => (stub.opsByCanvas.get(s.image as object) ?? []).join('|')),
+      );
+      expect(fpArcas.size).toBe(3);
+
+      // Oltenia arcas sling differs from Moldova bow at Era 0, and idle/walk/work differ
+      const oltIdle = stub.opsByCanvas.get(reg.getUnit(FACTIONS.oltenia, 'arcas', 'idle', 0).image as object) ?? [];
+      const oltWalk = stub.opsByCanvas.get(reg.getUnit(FACTIONS.oltenia, 'arcas', 'walk', 0).image as object) ?? [];
+      const oltWork = stub.opsByCanvas.get(reg.getUnit(FACTIONS.oltenia, 'arcas', 'work', 0).image as object) ?? [];
+      expect(oltIdle.join('|')).not.toBe(oltWalk.join('|'));
+      expect(oltIdle.join('|')).not.toBe(oltWork.join('|'));
+
+      // calaras: Era 0 horse vs Era 2 lancer vs 5 distinct Era 4 playable faction vehicles
+      const cal0 = reg.getUnit(FACTIONS.tara, 'calaras', 'idle', 0);
+      const cal2 = reg.getUnit(FACTIONS.tara, 'calaras', 'idle', 2);
+      const cal4 = reg.getUnit(FACTIONS.tara, 'calaras', 'idle', 4);
+      expect(cal0).not.toBe(cal2);
+      expect(cal2).not.toBe(cal4);
+
+      const vehicleFingerprints = new Set<string>();
+      for (const fid of PLAYABLE_FACTION_IDS) {
+        const veh = reg.getUnit(FACTIONS[fid], 'calaras', 'idle', 4);
+        const ops = stub.opsByCanvas.get(veh.image as object) ?? [];
+        expect(ops.length).toBeGreaterThan(8);
+        vehicleFingerprints.add(ops.join('|'));
+      }
+      expect(vehicleFingerprints.size).toBe(5);
+
+      // IMPORTANT: otomani calaras (Sipahiu) stays mounted medieval cavalry even in Era 4
+      const sipahiuEra2 = reg.getUnit(FACTIONS.otomani, 'calaras', 'idle', 2);
+      const sipahiuEra4 = reg.getUnit(FACTIONS.otomani, 'calaras', 'idle', 4);
+      expect(sipahiuEra4).toBe(sipahiuEra2);
+      const directSipahiu1 = stub.opsByCanvas.get(buildProceduralUnitSprite(FACTIONS.otomani, 'calaras', 0, 1).image as object) ?? [];
+      const directSipahiu2 = stub.opsByCanvas.get(buildProceduralUnitSprite(FACTIONS.otomani, 'calaras', 0, 2).image as object) ?? [];
+      expect(directSipahiu2).toEqual(directSipahiu1);
+
+      // berbec: Era 1 timber ram vs Era 3 Buldozer, distinct idle/walk/work frames
+      const ram1 = reg.getUnit(FACTIONS.ardeal, 'berbec', 'work', 1);
+      const dozer3 = reg.getUnit(FACTIONS.ardeal, 'berbec', 'work', 3);
+      expect(ram1).not.toBe(dozer3);
+      expect((stub.opsByCanvas.get(ram1.image as object) ?? []).join('|')).not.toBe(
+        (stub.opsByCanvas.get(dozer3.image as object) ?? []).join('|'),
+      );
+      expect((stub.opsByCanvas.get(reg.getUnit(FACTIONS.ardeal, 'berbec', 'idle', 3).image as object) ?? []).join('|')).not.toBe(
+        (stub.opsByCanvas.get(dozer3.image as object) ?? []).join('|'),
+      );
+
+      // tun: Era 2 cannon vs Era 4 howitzer, distinct idle/walk/work frames
+      const tun2 = reg.getUnit(FACTIONS.dobrogea, 'tun', 'work', 2);
+      const tun4 = reg.getUnit(FACTIONS.dobrogea, 'tun', 'work', 4);
+      expect(tun2).not.toBe(tun4);
+      expect((stub.opsByCanvas.get(tun2.image as object) ?? []).join('|')).not.toBe(
+        (stub.opsByCanvas.get(tun4.image as object) ?? []).join('|'),
+      );
+      expect((stub.opsByCanvas.get(reg.getUnit(FACTIONS.dobrogea, 'tun', 'idle', 2).image as object) ?? []).join('|')).not.toBe(
+        (stub.opsByCanvas.get(tun2.image as object) ?? []).join('|'),
+      );
+
+      // Manifest override precedence: unit/<kind>/tier<eraTier>/<faction>/<state> > neutral tier > legacy
+      const dummyImg = {} as CanvasImageSource;
+      const legacyNeutral: SpriteAsset = { image: dummyImg, width: 32, height: 38, anchorX: 16, anchorY: 31 };
+      const tierNeutral: SpriteAsset = { image: dummyImg, width: 32, height: 38, anchorX: 16, anchorY: 31 };
+      const tierFaction: SpriteAsset = { image: dummyImg, width: 32, height: 38, anchorX: 16, anchorY: 31 };
+      reg.registerOverride('unit/arcas/work', legacyNeutral);
+      reg.registerOverride('unit/arcas/tier2/work', tierNeutral);
+      reg.registerOverride('unit/arcas/tier2/moldova/work', tierFaction);
+      expect(reg.getUnit(FACTIONS.ardeal, 'arcas', 'work', 0)).toBe(legacyNeutral);
+      expect(reg.getUnit(FACTIONS.ardeal, 'arcas', 'work', 4)).toBe(tierNeutral);
+      expect(reg.getUnit(FACTIONS.moldova, 'arcas', 'work', 4)).toBe(tierFaction);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders world-era unit sprites, bullet/cannonball projectile styles, impact ring & capped smoke puffs across rotations', () => {
+    const stub = installDomStubs();
+    try {
+      const map = new GameMap(20, 20);
+      map.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map });
+      world.era.moldova = 4;
+      world.era.otomani = 4;
+      world.placeBuilding('curte', 'moldova', 1, 1, true);
+      world.spawnUnit('moldova', 5, 5, 'calaras');
+      world.spawnUnit('otomani', 7, 5, 'calaras');
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const drawnImages: unknown[] = [];
+      const strokes: string[] = [];
+      const arcCenters: Array<{ x: number; y: number; r: number }> = [];
+      const ctx = (renderer as unknown as {
+        ctx: {
+          drawImage: (img: unknown, ...rest: unknown[]) => void;
+          stroke: () => void;
+          strokeStyle: string;
+          arc: (x: number, y: number, r: number, ...rest: unknown[]) => void;
+        };
+      }).ctx;
+      const origDrawImage = ctx.drawImage;
+      const origStroke = ctx.stroke;
+      const origArc = ctx.arc;
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        drawnImages.push(img);
+        origDrawImage(img, ...rest);
+      };
+      ctx.stroke = () => {
+        strokes.push(ctx.strokeStyle);
+        origStroke();
+      };
+      ctx.arc = (x: number, y: number, r: number, ...rest: unknown[]) => {
+        arcCenters.push({ x, y, r });
+        origArc(x, y, r, ...rest);
+      };
+
+      const moldovaEra0Horse = renderer.sprites.getUnit(FACTIONS.moldova, 'calaras', 'idle', 0).image;
+      const moldovaVeh = renderer.sprites.getUnit(FACTIONS.moldova, 'calaras', 'idle', 4).image;
+      const otomaniSipahiu = renderer.sprites.getUnit(FACTIONS.otomani, 'calaras', 'idle', 4).image;
+      expect(moldovaVeh).not.toBe(moldovaEra0Horse);
+
+      renderer.controls.centerOnTile(6, 5, 1.0);
+      const baseFrame = {
+        world,
+        player: 'moldova' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+      renderer.render(baseFrame);
+      expect(drawnImages).toContain(moldovaVeh);
+      expect(drawnImages).not.toContain(moldovaEra0Horse);
+      expect(drawnImages).toContain(otomaniSipahiu);
+
+      // Default arrow style (260ms)
+      renderer.addArrow(5, 5, 8, 5, 500);
+      strokes.length = 0;
+      renderer.render({ ...baseFrame, now: 600, frame: 2 });
+      expect(strokes.some((s) => s.toLowerCase() === '#f5e6b3')).toBe(true);
+      renderer.render({ ...baseFrame, now: 770, frame: 3 });
+      expect((renderer as unknown as { arrows: unknown[] }).arrows).toHaveLength(0);
+
+      // Bullet tracer (140ms) across camera rotation 1
+      const bulletStyle: ProjectileStyle = 'bullet';
+      renderer.controls.setRotation(1);
+      renderer.addArrow(5, 5, 8, 5, 1000, bulletStyle);
+      strokes.length = 0;
+      renderer.render({ ...baseFrame, now: 1060, frame: 4 });
+      expect(strokes.some((s) => s.toLowerCase() === '#fff5a8')).toBe(true);
+      renderer.render({ ...baseFrame, now: 1150, frame: 5 });
+      expect((renderer as unknown as { arrows: unknown[] }).arrows).toHaveLength(0);
+
+      // Cannonball arc (flight + expanding orange impact blast ring over 380ms) at rotation 2
+      renderer.controls.setRotation(2);
+      renderer.addArrow(5, 5, 9, 7, 2000, 'cannonball');
+      arcCenters.length = 0;
+      renderer.render({ ...baseFrame, now: 2100, frame: 6 });
+      expect(arcCenters.some((a) => Math.abs(a.r - 3.6) < 0.05)).toBe(true);
+      arcCenters.length = 0;
+      strokes.length = 0;
+      renderer.render({ ...baseFrame, now: 2330, frame: 7 });
+      expect(arcCenters.some((a) => a.r >= 8 && a.r <= 23)).toBe(true);
+      expect(strokes.some((s) => s.startsWith('rgba(255, 132, 32'))).toBe(true);
+      renderer.render({ ...baseFrame, now: 2390, frame: 8 });
+      expect((renderer as unknown as { arrows: unknown[] }).arrows).toHaveLength(0);
+
+      // Smoke puffs: capped at 32, rotated with camera, and expire after 550ms
+      for (let i = 0; i < 40; i++) {
+        renderer.addSmokePuff(5 + (i % 3), 5, 3000);
+      }
+      expect((renderer as unknown as { smokePuffs: unknown[] }).smokePuffs.length).toBeLessThanOrEqual(32);
+      arcCenters.length = 0;
+      renderer.controls.setRotation(0);
+      renderer.render({ ...baseFrame, now: 3200, frame: 6 });
+      const rot0Smoke = [...arcCenters];
+      expect(rot0Smoke.length).toBeGreaterThan(0);
+
+      arcCenters.length = 0;
+      renderer.controls.setRotation(3);
+      renderer.render({ ...baseFrame, now: 3210, frame: 7 });
+      const rot3Smoke = [...arcCenters];
+      expect(rot3Smoke.length).toBeGreaterThan(0);
+      expect(`${rot3Smoke[0]!.x.toFixed(1)},${rot3Smoke[0]!.y.toFixed(1)}`).not.toBe(
+        `${rot0Smoke[0]!.x.toFixed(1)},${rot0Smoke[0]!.y.toFixed(1)}`,
+      );
+
+      renderer.render({ ...baseFrame, now: 3560, frame: 8 });
+      expect((renderer as unknown as { smokePuffs: unknown[] }).smokePuffs).toHaveLength(0);
+
+      renderer.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('plays synth audio cues for gun, cannon, misfire, and metal safely in browser and headless contexts', () => {
+    const cues: readonly SfxKind[] = ['gun', 'cannon', 'misfire', 'metal'];
+
+    // Headless no-op (no window / AudioContext)
+    const headlessSound = new SoundEngine();
+    for (const cue of cues) {
+      expect(() => headlessSound.play(cue)).not.toThrow();
+    }
+
+    const stubs = installAudioStubs((() => Promise.resolve(new Response())) as unknown as typeof fetch);
+    try {
+      const sound = new SoundEngine();
+      for (const cue of cues) {
+        const before = stubs.oscillators;
+        sound.play(cue);
+        expect(stubs.oscillators).toBeGreaterThan(before);
+      }
     } finally {
       stubs.cleanup();
     }
