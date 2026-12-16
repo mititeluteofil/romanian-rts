@@ -716,8 +716,11 @@ describe('eras', () => {
     world.placeBuilding('bloc', 'ardeal', 6, 10, true);
     expect(world.unitCap('ardeal')).toBe(30);
     expect(world.canTrain('ardeal', court)).toBe(true);
-    for (let i = 1; i < 6; i++) world.placeBuilding('bloc', 'ardeal', 6 + i * 3, 10, true);
-    expect(world.unitCap('ardeal')).toBe(48);
+    for (let i = 1; i < 9; i++) world.placeBuilding('bloc', 'ardeal', 6 + i * 3, 10, true);
+    expect(world.unitCap('ardeal')).toBe(72);
+    world.placeBuilding('casa', 'ardeal', 33, 10, true);
+    world.placeBuilding('bloc', 'ardeal', 36, 10, true);
+    expect(world.unitCap('ardeal')).toBe(84);
   });
 
   it('Epoca de Aur: half price, twice the queue', () => {
@@ -3338,8 +3341,10 @@ describe('era monuments simulation mechanics, quirks, saves and AI', () => {
     // 7. Pop cap expansion above ceiling: Barajul Bicaz (+10), Casa Poporului (+12)
     expect(world.unitCap('moldova')).toBe(24 + 10);
     world.placeBuilding('monument_3', 'tara', 14, 17, true);
-    for (let i = 0; i < 6; i++) world.placeBuilding('bloc', 'tara', 20 + i * 2, 19, true);
-    expect(world.unitCap('tara')).toBe(48 + 12); // expands above MAX_UNIT_CAP=48!
+    for (let i = 0; i < 8; i++) {
+      world.placeBuilding('bloc', 'tara', 20 + (i % 5) * 2, 19 + Math.floor(i / 5) * 2, true);
+    }
+    expect(world.unitCap('tara')).toBe(72 + 12); // expands above MAX_UNIT_CAP=72!
 
     // 8. EU Funds: Ardeal Metroul din Cluj (+35% -> 60 -> 81), and 71 after Bucharest tax
     world.era.ardeal = LAST_ERA;
@@ -4177,5 +4182,570 @@ describe('expanded military data definitions (#4a)', () => {
     expect(buildingMultiplierPercent('berbec', true)).toBe(455);
     expect(buildingMultiplierPercent('tun', false)).toBe(300);
     expect(buildingMultiplierPercent('tun', true)).toBe(390);
+  });
+});
+
+describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, raids & AI (#4a Task 2)', () => {
+  function combatArena(rows?: string[]): World {
+    const map = mapFromRows(
+      rows ?? [
+        ...Array.from({ length: 24 }, () => '.'.repeat(42)),
+        '~'.repeat(42),
+      ],
+    );
+    const world = new World({ seed: 1600, map, haraci: false });
+    world.placeBuilding('curte', 'ardeal', 1, 1, true);
+    world.placeBuilding('curte', 'moldova', 36, 1, true);
+    world.placeBuilding('curte', 'tara', 1, 17, true);
+    world.placeBuilding('curte', 'oltenia', 18, 10, true);
+    world.placeBuilding('curte', 'dobrogea', 36, 17, true);
+    return world;
+  }
+
+  it('applies combat triangle counters, berbec ranged armor, and siege target preference', () => {
+    const world = combatArena();
+
+    // 1. ostas deals 135% vs calaras (moldova ostas 7 dmg -> floor(7*135/100) = 9 vs non-rival dobrogea calaras)
+    const mOstas = world.spawnUnit('moldova', 10, 6, 'ostas');
+    const dCalaras = world.spawnUnit('dobrogea', 11, 6, 'calaras');
+    dCalaras.drink = 100;
+    const calHp0 = dCalaras.hp;
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mOstas.id], targetId: dCalaras.id });
+    world.step();
+    expect(calHp0 - dCalaras.hp).toBe(9);
+
+    // 2. arcas deals 135% vs ostas & taran at 5*SUB range and emits typed arrow/bullet hit event
+    const mArcas = world.spawnUnit('moldova', 10, 14, 'arcas');
+    expect(world.attackRangeFor(mArcas)).toBe(5 * SUB);
+    const aOstas = world.spawnUnit('ardeal', 15, 14, 'ostas'); // distance 5*SUB -> hits immediately without stepping
+    aOstas.drink = 100;
+    const aOstasHp0 = aOstas.hp;
+    const mArcasX0 = mArcas.x;
+    world.drainEvents();
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mArcas.id], targetId: aOstas.id });
+    world.step();
+    expect(mArcas.x).toBe(mArcasX0);
+    expect(aOstasHp0 - aOstas.hp).toBe(9); // moldova arcas 7 * 135% = 9
+    const arrowHit = world.drainEvents().find((e) => e.type === 'hit' && e.x === aOstas.x && e.y === aOstas.y);
+    expect(arrowHit).toMatchObject({ type: 'hit', fromX: mArcas.x, fromY: mArcas.y, projectile: 'arrow' });
+
+    // Era 2+ arcas emits projectile: 'bullet'
+    world.era.moldova = 2;
+    mArcas.cooldown = 0;
+    world.step();
+    const bulletHit = world.drainEvents().find((e) => e.type === 'hit' && e.x === aOstas.x && e.y === aOstas.y);
+    expect(bulletHit).toMatchObject({ type: 'hit', fromX: mArcas.x, fromY: mArcas.y, projectile: 'bullet' });
+
+    // 3. calaras deals 140% vs arcas/berbec/tun/preot, escalating to 160% with potcoave_foc
+    const dCal2 = world.spawnUnit('dobrogea', 25, 6, 'calaras');
+    const mArcas2 = world.spawnUnit('moldova', 26, 6, 'arcas');
+    mArcas2.drink = 100;
+    const mArc2Hp0 = mArcas2.hp;
+    world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dCal2.id], targetId: mArcas2.id });
+    world.step();
+    expect(mArc2Hp0 - mArcas2.hp).toBe(14); // 10 * 140% = 14
+
+    world.researched.dobrogea.push('potcoave_foc');
+    dCal2.cooldown = 0;
+    const mArc2Hp1 = mArcas2.hp;
+    world.step();
+    expect(mArc2Hp1 - mArcas2.hp).toBe(16); // 10 * 160% = 16
+
+    // 4. berbec 50% ranged armor vs arcas and watchtower arrows, plus 350% vs buildings
+    const mBerbec = world.spawnUnit('moldova', 30, 8, 'berbec');
+    const aArcas = world.spawnUnit('ardeal', 33, 8, 'arcas'); // 9 dmg vs berbec -> ranged halved = 4
+    const bHp0 = mBerbec.hp;
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [aArcas.id], targetId: mBerbec.id });
+    world.step();
+    expect(bHp0 - mBerbec.hp).toBe(4);
+
+    // Watchtower arrow (7 base + 0 era = 7) also halved by berbec -> 3
+    const aTurn = world.placeBuilding('turn', 'ardeal', 30, 12, true);
+    const dBerbec = world.spawnUnit('dobrogea', 31, 15, 'berbec');
+    dBerbec.drink = 100;
+    const dbHp0 = dBerbec.hp;
+    world.step();
+    expect(dbHp0 - dBerbec.hp).toBe(3);
+
+    // berbec 350% vs buildings (15 * 350% = 52) and prefers buildings over closer soldiers on attackMove
+    const aCasa = world.placeBuilding('casa', 'ardeal', 14, 4, true);
+    const aSoldier = world.spawnUnit('ardeal', 12, 4, 'ostas');
+    aSoldier.drink = 100;
+    const ram = world.spawnUnit('moldova', 11, 4, 'berbec');
+    world.issue({ type: 'attackMove', faction: 'moldova', unitIds: [ram.id], tx: 16, ty: 4 });
+    run(world, 6);
+    expect(ram.order.type).toBe('attack');
+    if (ram.order.type === 'attack') expect(ram.order.target).toBe(aCasa.id);
+    const casaHp0 = aCasa.hp;
+    run(world, 30);
+    expect(casaHp0 - aCasa.hp).toBeGreaterThanOrEqual(52);
+    expect(aSoldier.hp).toBe(aSoldier.maxHp);
+    expect(aTurn.hp).toBeGreaterThan(0);
+  });
+
+  it('tun outranges watchtower and applies 1.2-tile splash without friendly fire or cascade', () => {
+    const world = combatArena();
+
+    // Watchtower at (24, 6) size 2 -> center (25, 7), left edge x=24.
+    // tun at (16, 6) -> x = 16.5*SUB, distance to left edge = 7.5*SUB (in tun range), distance to center ~8.5*SUB (> 6*SUB tower range).
+    const tower = world.placeBuilding('turn', 'ardeal', 24, 6, true);
+    const tun = world.spawnUnit('moldova', 16, 6, 'tun');
+    expect(world.attackRangeFor(tun)).toBe(Math.floor(7.5 * SUB));
+    const towerHp0 = tower.hp;
+    const tunHp0 = tun.hp;
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [tun.id], targetId: tower.id });
+    world.step();
+    expect(towerHp0 - tower.hp).toBe(54); // 18 * 300% = 54
+    expect(tun.hp).toBe(tunHp0); // outranges watchtower (no return fire)
+
+    // Splash check vs unarmed enemy casa at (24, 15) size 2 -> impact (24*SUB, 15.5*SUB) from tun2 at (17, 15):
+    // - enemy ostas at (24, 14) -> dist 1.118*SUB <= 1.2*SUB -> hit by 50% unit splash (18 >> 1 = 9)
+    // - enemy berbec at (23, 15) -> dist 0.5*SUB <= 1.2*SUB -> hit by 50% unit splash HALVED by ranged armor (9 >> 1 = 4)
+    // - friendly moldova ostas at (23, 16) -> dist 1.118*SUB -> ZERO friendly fire
+    // - secondary enemy building at (24, 13) size 2 (y=13..15) -> edge dist 0.5*SUB <= 1.2*SUB -> hit by 50% of 300% building dmg (27)
+    // - tertiary enemy building at (27, 13) size 2 -> edge dist 3.04*SUB > 1.2*SUB -> ZERO cascade
+    const tun2 = world.spawnUnit('moldova', 17, 15, 'tun');
+    const primaryCasa = world.placeBuilding('casa', 'ardeal', 24, 15, true);
+    const foeOstas = world.spawnUnit('ardeal', 24, 14, 'ostas');
+    const foeBerbec = world.spawnUnit('ardeal', 23, 15, 'berbec');
+    const allyOstas = world.spawnUnit('moldova', 23, 16, 'ostas');
+    foeOstas.drink = 100;
+    foeBerbec.drink = 100;
+    allyOstas.drink = 100;
+    const secondaryCasa = world.placeBuilding('casa', 'ardeal', 24, 13, true);
+    const cascadeCasa = world.placeBuilding('casa', 'ardeal', 27, 13, true);
+
+    const primaryHp0 = primaryCasa.hp;
+    const foeOstasHp0 = foeOstas.hp;
+    const foeBerbecHp0 = foeBerbec.hp;
+    const allyOstasHp0 = allyOstas.hp;
+    const secondaryHp0 = secondaryCasa.hp;
+    const cascadeHp0 = cascadeCasa.hp;
+
+    world.drainEvents();
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [tun2.id], targetId: primaryCasa.id });
+    world.step();
+
+    expect(primaryHp0 - primaryCasa.hp).toBe(54);
+    expect(foeOstasHp0 - foeOstas.hp).toBe(9);
+    expect(foeBerbecHp0 - foeBerbec.hp).toBe(4);
+    expect(allyOstas.hp).toBe(allyOstasHp0); // zero friendly fire
+    expect(secondaryHp0 - secondaryCasa.hp).toBe(27); // 50% of 54
+    expect(cascadeCasa.hp).toBe(cascadeHp0); // zero cascade
+
+    const events = world.drainEvents();
+    const cannonHits = events.filter((e) => e.type === 'hit' && e.projectile === 'cannonball');
+    expect(cannonHits).toHaveLength(1); // primary only, no extra streaks from splash
+    expect(cannonHits[0]).toMatchObject({ fromX: tun2.x, fromY: tun2.y, projectile: 'cannonball' });
+  });
+
+  it('enforces Era 2 tun gate, rejects forged Era 1 tun train commands, and applies all military techs', () => {
+    const world = combatArena();
+    world.era.moldova = 1;
+    world.stock.moldova.lemn = 500;
+    world.stock.moldova.prune = 500;
+
+    const asediu = world.placeBuilding('asediu', 'moldova', 30, 4, true);
+    expect(world.trainable(asediu)).toEqual(['berbec']);
+    expect(world.canTrain('moldova', asediu, 'tun')).toBe(false);
+
+    // Forged Era 1 train command for 'tun' must be rejected cleanly with zero resource spent
+    world.issue({ type: 'train', faction: 'moldova', buildingId: asediu.id, kind: 'tun' });
+    world.step();
+    expect(asediu.queue).toHaveLength(0);
+    expect(world.stock.moldova.lemn).toBe(500);
+    expect(world.stock.moldova.prune).toBe(500);
+
+    // Era 2 unlocks tun training
+    world.era.moldova = 2;
+    expect(world.trainable(asediu)).toEqual(['berbec', 'tun']);
+    expect(world.canTrain('moldova', asediu, 'tun')).toBe(true);
+
+    // instructie applies +2 only to ostas, smecher, calaras (NOT arcas, berbec, tun, stegar)
+    const poligon = world.placeBuilding('poligon', 'moldova', 27, 4, true);
+    const grajd = world.placeBuilding('grajd', 'moldova', 27, 7, true);
+    const mOstas = world.spawnUnit('moldova', 10, 8, 'ostas');
+    const mSmecher = world.spawnUnit('moldova', 10, 9, 'smecher');
+    const mCalaras = world.spawnUnit('moldova', 10, 10, 'calaras');
+    const mArcas = world.spawnUnit('moldova', 10, 11, 'arcas');
+    const mBerbec = world.spawnUnit('moldova', 10, 12, 'berbec');
+    const mTun = world.spawnUnit('moldova', 10, 13, 'tun');
+    const mStegar = world.spawnUnit('moldova', 10, 14, 'stegar');
+    const calSpeedBefore = mCalaras.speed;
+    const berbecHpBefore = mBerbec.maxHp;
+    const tunHpBefore = mTun.maxHp;
+
+    world.researched.moldova.push('instructie');
+    const dummy1 = world.spawnUnit('ardeal', 11, 8, 'calaras');
+    const dummy2 = world.spawnUnit('ardeal', 11, 9, 'calaras');
+    const dummy3 = world.spawnUnit('ardeal', 11, 10, 'calaras');
+    const dummy4 = world.spawnUnit('ardeal', 15, 11, 'calaras');
+    const dummy5 = world.spawnUnit('ardeal', 11, 12, 'calaras');
+    const dummy6 = world.spawnUnit('ardeal', 17, 13, 'calaras');
+    const dummy7 = world.spawnUnit('ardeal', 11, 14, 'calaras');
+    for (const d of [dummy1, dummy2, dummy3, dummy4, dummy5, dummy6, dummy7]) {
+      d.hp = 500;
+      d.drink = 500;
+    }
+    // Keep stegar alone without nearby fighters? Wait, fighters are within 4 tiles, so move dummy7 + stegar far
+    mStegar.x = 20 * SUB;
+    mStegar.y = 20 * SUB;
+    dummy7.x = 21 * SUB;
+    dummy7.y = 20 * SUB;
+
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mOstas.id], targetId: dummy1.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mSmecher.id], targetId: dummy2.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mCalaras.id], targetId: dummy3.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mArcas.id], targetId: dummy4.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mBerbec.id], targetId: dummy5.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mTun.id], targetId: dummy6.id });
+    world.issue({ type: 'attack', faction: 'moldova', unitIds: [mStegar.id], targetId: dummy7.id });
+    world.step();
+
+    // ostas (7 + 2) * 135% = 12; smecher 16 + 2 = 18; calaras 10 + 2 = 12
+    expect(500 - dummy1.hp).toBe(12);
+    expect(500 - dummy2.hp).toBe(18);
+    expect(500 - dummy3.hp).toBe(12);
+    // arcas 7 (unchanged by instructie), berbec 15, tun 18, stegar 3
+    expect(500 - dummy4.hp).toBe(7);
+    expect(500 - dummy5.hp).toBe(15);
+    expect(500 - dummy6.hp).toBe(18);
+    expect(500 - dummy7.hp).toBe(3);
+
+    // Research tinta_sticla (+1 range & +2 dmg on arcas)
+    world.issue({ type: 'research', faction: 'moldova', buildingId: poligon.id, techId: 'tinta_sticla' });
+    run(world, 90);
+    expect(world.hasTech('moldova', 'tinta_sticla')).toBe(true);
+    expect(world.attackRangeFor(mArcas)).toBe(6 * SUB);
+    mArcas.cooldown = 0;
+    const d4Hp = dummy4.hp;
+    world.step();
+    expect(d4Hp - dummy4.hp).toBe(9); // 7 + 2 = 9
+
+    // Research potcoave_foc (+15% speed on existing + newly spawned calaras)
+    world.issue({ type: 'research', faction: 'moldova', buildingId: grajd.id, techId: 'potcoave_foc' });
+    run(world, 90);
+    expect(world.hasTech('moldova', 'potcoave_foc')).toBe(true);
+    expect(mCalaras.speed).toBe(Math.floor((calSpeedBefore * 115) / 100));
+    expect(world.spawnUnit('moldova', 10, 15, 'calaras').speed).toBe(mCalaras.speed);
+
+    // Research fara_autorizatie (+20% maxHp & hp on existing + new berbec/tun, and 455%/390% building dmg)
+    mBerbec.order = { type: 'idle' };
+    dummy5.hp = 0;
+    mBerbec.hp = 100;
+    world.issue({ type: 'research', faction: 'moldova', buildingId: asediu.id, techId: 'fara_autorizatie' });
+    run(world, 105);
+    expect(world.hasTech('moldova', 'fara_autorizatie')).toBe(true);
+    expect(mBerbec.maxHp).toBe(berbecHpBefore + Math.floor((berbecHpBefore * 20) / 100));
+    expect(mBerbec.hp).toBe(100 + Math.floor((berbecHpBefore * 20) / 100));
+    expect(mTun.maxHp).toBe(tunHpBefore + Math.floor((tunHpBefore * 20) / 100));
+    expect(world.spawnUnit('moldova', 10, 16, 'tun').maxHp).toBe(mTun.maxHp);
+  });
+
+  it('triggers all regional military quirks deterministically (Moldova, Tara, Oltenia, Dobrogea, Stegar)', () => {
+    const rows = [
+      '......f...~~~~............................',
+      '..........====............................',
+      '..........~~~~............................',
+      ...Array.from({ length: 21 }, () => '.'.repeat(42)),
+      '~'.repeat(42),
+    ];
+    const world = combatArena(rows);
+    for (let x = 10; x <= 13; x++) world.map.tiles[world.map.index(x, 1)] = Terrain.Ford;
+
+    // 1. Moldova forest archer (+1*SUB range near forest with wood > 0)
+    const mArcas = world.spawnUnit('moldova', 5, 1, 'arcas');
+    expect(world.attackRangeFor(mArcas)).toBe(6 * SUB);
+    const forestIdx = world.map.index(6, 0);
+    world.map.wood[forestIdx] = 0;
+    world.map.tiles[forestIdx] = Terrain.Grass;
+    expect(world.attackRangeFor(mArcas)).toBe(5 * SUB);
+
+    // 2. Moldova Era 4 calaras emits 'smoke' every 140 moving ticks
+    world.era.moldova = LAST_ERA;
+    const mCar = world.spawnUnit('moldova', 2, 20, 'calaras');
+    world.drainEvents();
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [mCar.id], tx: 40, ty: 20 });
+    run(world, 139);
+    expect(world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.tag === 'smoke')).toBe(false);
+    world.step();
+    expect(
+      world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.faction === 'moldova' && e.unitId === mCar.id && e.tag === 'smoke'),
+    ).toBe(true);
+    expect(mCar.quirkTick).toBe(0);
+
+    // 3. Tara arcas 1/8 misfire quirk deals 0 damage and emits 'misfire'
+    const tArcas = world.spawnUnit('tara', 10, 15, 'arcas');
+    const targetFoe = world.spawnUnit('dobrogea', 13, 15, 'calaras');
+    targetFoe.hp = 500;
+    targetFoe.drink = 500;
+    world.drainEvents();
+    world.issue({ type: 'attack', faction: 'tara', unitIds: [tArcas.id], targetId: targetFoe.id });
+    let misfires = 0;
+    for (let t = 0; t < 300; t++) {
+      world.step();
+      for (const e of world.drainEvents()) {
+        if (e.type === 'militaryQuirk' && e.unitId === tArcas.id && e.tag === 'misfire') misfires++;
+      }
+    }
+    expect(misfires).toBeGreaterThanOrEqual(1);
+
+    // 4. Tara Era 4 calaras: -25% base cost, +15% speed, avarii (bowPause=15, respects scandalImmune, NOT cleared by Priest aura, resumes after 15 ticks)
+    world.era.tara = LAST_ERA;
+    const tCarCost = world.unitCost('tara', 'calaras');
+    expect(tCarCost.prune).toBe(45);
+    expect(tCarCost.lemn).toBe(17); // ceil(floor(15*0.75) * 1.5) = ceil(11 * 1.5) = 17
+
+    const tCar = world.spawnUnit('tara', 5, 19, 'calaras');
+    expect(tCar.speed).toBe(69); // floor(floor(40 * 150/100) * 115/100) = 69
+    const tPreot = world.spawnUnit('tara', 12, 19, 'preot');
+    tCar.hp = 40; // damaged so Priest aura actively triggers nearby
+    tCar.scandalImmune = 2;
+    tCar.quirkTick = 179;
+    world.issue({ type: 'move', faction: 'tara', unitIds: [tCar.id], tx: 30, ty: 19 });
+    world.step();
+    // scandalImmune > 0 blocks avarii on tick 1
+    expect(tCar.bowPause).toBe(0);
+    expect(tCar.quirkTick).toBe(180);
+
+    // Next tick scandalImmune reaches 0 -> avarii sets bowPause = 15, emits event, and nearby Priest aura does NOT clear it
+    world.drainEvents();
+    world.step();
+    expect(tCar.scandalImmune).toBe(0);
+    expect(tCar.bowPause).toBe(15);
+    expect(tCar.quirkTick).toBe(0);
+    expect(
+      world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.faction === 'tara' && e.unitId === tCar.id && e.tag === 'avarii'),
+    ).toBe(true);
+
+    // Keep Priest right beside parked Bemveu across tick % 10 === 0 aura ticks
+    tPreot.x = tCar.x;
+    tPreot.y = tCar.y;
+    const parkedX = tCar.x;
+    run(world, 15);
+    expect(tCar.x).toBe(parkedX); // stayed paused full 15 ticks (Priest did NOT cleanse bowPause)
+    expect(tCar.bowPause).toBe(0);
+    world.step();
+    expect(tCar.x).toBeGreaterThan(parkedX); // resumed moving cleanly!
+
+    // 5. Oltenia calaras chargeCooldown=80 (+40% first strike)
+    const oCal = world.spawnUnit('oltenia', 20, 12, 'calaras');
+    const oVictim = world.spawnUnit('otomani', 21, 12, 'ostas'); // otomani avoids isRival 120%
+    oVictim.hp = 200;
+    oVictim.drink = 500;
+    world.drainEvents();
+    world.issue({ type: 'attack', faction: 'oltenia', unitIds: [oCal.id], targetId: oVictim.id });
+    world.step();
+    expect(200 - oVictim.hp).toBe(14); // 10 * 140% = 14
+    expect(oCal.chargeCooldown).toBe(80);
+    expect(
+      world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.faction === 'oltenia' && e.unitId === oCal.id && e.tag === 'charge'),
+    ).toBe(true);
+    run(world, 9);
+    expect(oCal.chargeCooldown).toBe(71);
+    expect(200 - 14 - oVictim.hp).toBe(10); // second strike without charge is base 10
+
+    // 6. Dobrogea coastal arcas (+20% near water/ford/bridge), Ford full speed calaras, and 8.0*SUB tun
+    const dArcCoast = world.spawnUnit('dobrogea', 11, 3, 'arcas'); // Chebyshev 1 from Ford/Water
+    const dArcInland = world.spawnUnit('dobrogea', 11, 10, 'arcas');
+    const fCoast = world.spawnUnit('otomani', 15, 3, 'calaras');
+    const fInland = world.spawnUnit('otomani', 15, 10, 'calaras');
+    fCoast.drink = 200;
+    fInland.drink = 200;
+    const fcHp0 = fCoast.hp;
+    const fiHp0 = fInland.hp;
+    world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dArcCoast.id], targetId: fCoast.id });
+    world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dArcInland.id], targetId: fInland.id });
+    world.step();
+    expect(fcHp0 - fCoast.hp).toBe(7); // floor(6 * 120 / 100) = 7
+    expect(fiHp0 - fInland.hp).toBe(6); // inland base 6
+
+    const dCalFord = world.spawnUnit('dobrogea', 10, 1, 'calaras');
+    const mCalFord = world.spawnUnit('moldova', 11, 1, 'calaras');
+    const dStartX = dCalFord.x;
+    const mStartX = mCalFord.x;
+    world.issue({ type: 'move', faction: 'dobrogea', unitIds: [dCalFord.id], tx: 13, ty: 1 });
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [mCalFord.id], tx: 13, ty: 1 });
+    world.step();
+    expect(dCalFord.x - dStartX).toBe(dCalFord.speed); // full speed across Ford!
+    expect(mCalFord.x - mStartX).toBe(Math.floor(mCalFord.speed / 3)); // Moldova slowed by Ford
+    expect(world.attackRangeFor(world.spawnUnit('dobrogea', 30, 18, 'tun'))).toBe(8 * SUB);
+
+    // 7. Stegar Auras 'metal' reaction within 8*SUB with 180-tick cooldown
+    const stegar = world.spawnUnit('moldova', 22, 20, 'stegar');
+    const ramHit = world.spawnUnit('ardeal', 25, 20, 'berbec');
+    const mTargetB = world.placeBuilding('casa', 'moldova', 26, 20, true);
+    world.drainEvents();
+    world.issue({ type: 'attack', faction: 'ardeal', unitIds: [ramHit.id], targetId: mTargetB.id });
+    world.step();
+    expect(stegar.quirkTick).toBe(180);
+    expect(
+      world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.unitId === stegar.id && e.tag === 'metal'),
+    ).toBe(true);
+    // Second hit during cooldown does NOT re-emit
+    run(world, 20);
+    expect(
+      world.drainEvents().some((e) => e.type === 'militaryQuirk' && e.unitId === stegar.id && e.tag === 'metal'),
+    ).toBe(false);
+    expect(stegar.quirkTick).toBe(160);
+  });
+
+  it('mixes Sipahiu cavalry into Era 1 / repeat haraci raids while preserving Era 2 independence', () => {
+    const world = new World({
+      seed: 1600,
+      map: mapFromRows(Array.from({ length: 24 }, () => '.'.repeat(42))),
+      haraci: true,
+    });
+    world.placeBuilding('curte', 'ardeal', 10, 4, true);
+    world.placeBuilding('curte', 'moldova', 25, 4, true);
+    world.placeBuilding('curte', 'tara', 10, 12, true);
+    world.era.tara = 2; // independent -> no haraci
+
+    // First Era 0 refusal on ardeal -> pure ostas (Ieniceri), 3 units; moldova pays first demand cleanly
+    run(world, HARACI_EVERY);
+    world.drainEvents();
+    world.issue({ type: 'haraci', faction: 'ardeal', pay: false });
+    world.issue({ type: 'haraci', faction: 'moldova', pay: true });
+    world.step();
+    const ardealRaiders0 = world.units.filter((u) => u.faction === RAIDERS);
+    expect(ardealRaiders0).toHaveLength(3);
+    expect(ardealRaiders0.every((u) => u.kind === 'ostas')).toBe(true);
+    expect(world.haraci.tara.due).toBe(0);
+
+    // Wait for first raid to depart
+    run(world, HARACI_DEADLINE + 20);
+    world.drainEvents();
+
+    // Era 1 first refusal on moldova -> mixes calaras (Sipahiu) at n % 3 === 2
+    world.era.moldova = 1;
+    run(world, HARACI_EVERY - HARACI_DEADLINE - 20);
+    world.issue({ type: 'haraci', faction: 'moldova', pay: false });
+    // Second refusal on ardeal (count = 5) -> also mixes calaras (Sipahiu)
+    world.issue({ type: 'haraci', faction: 'ardeal', pay: false });
+    world.step();
+
+    const mRaiders = world.units.filter((u) => u.faction === RAIDERS && u.order.type === 'attack' && u.order.target === world.courtOf('moldova')!.id);
+    const aRaiders = world.units.filter((u) => u.faction === RAIDERS && u.order.type === 'attack' && u.order.target === world.courtOf('ardeal')!.id);
+    expect(mRaiders).toHaveLength(3);
+    expect(mRaiders.filter((u) => u.kind === 'calaras')).toHaveLength(1);
+    expect(aRaiders).toHaveLength(5);
+    expect(aRaiders.filter((u) => u.kind === 'calaras')).toHaveLength(1);
+    expect(world.haraci.tara.due).toBe(0);
+  });
+
+  it('restores legacy UnitSnapshot omitting chargeCooldown/quirkTick with 0 defaults and identical checksum, and converts new units cleanly', () => {
+    const world = combatArena();
+    const oCal = world.spawnUnit('oltenia', 10, 6, 'calaras');
+    const tCar = world.spawnUnit('tara', 12, 6, 'calaras');
+    const aStegar = world.spawnUnit('ardeal', 14, 6, 'stegar');
+    oCal.chargeCooldown = 42;
+    tCar.quirkTick = 111;
+    aStegar.quirkTick = 99;
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot()));
+    const restored = World.fromSnapshot(snap);
+    expect(restored.checksum()).toBe(world.checksum());
+    expect(restored.getUnit(oCal.id)?.chargeCooldown).toBe(42);
+    expect(restored.getUnit(tCar.id)?.quirkTick).toBe(111);
+    expect(restored.getUnit(aStegar.id)?.quirkTick).toBe(99);
+
+    // Legacy snapshot omitting chargeCooldown/quirkTick on zero-initialized units restores 0 and identical checksum
+    const baseWorld = combatArena();
+    baseWorld.spawnUnit('ardeal', 8, 6, 'arcas');
+    baseWorld.spawnUnit('moldova', 9, 6, 'calaras');
+    const legacy = JSON.parse(JSON.stringify(baseWorld.toSnapshot()));
+    for (const u of legacy.units) {
+      delete u.chargeCooldown;
+      delete u.quirkTick;
+    }
+    const fromLegacy = World.fromSnapshot(legacy);
+    for (const u of fromLegacy.units) {
+      expect(u.chargeCooldown).toBe(0);
+      expect(u.quirkTick).toBe(0);
+    }
+    expect(fromLegacy.checksum()).toBe(baseWorld.checksum());
+
+    // Priest conversion of calaras / arcas / berbec / tun updates faction and applies new owner's Era, techs & quirks
+    const convWorld = combatArena();
+    convWorld.era.tara = LAST_ERA;
+    convWorld.researched.tara.push('potcoave_foc', 'tinta_sticla', 'fara_autorizatie');
+    const taraPriest = convWorld.spawnUnit('tara', 10, 14, 'preot');
+    const foeCal = convWorld.spawnUnit('moldova', 13, 14, 'calaras');
+    const foeArc = convWorld.spawnUnit('oltenia', 13, 15, 'arcas');
+    const foeRam = convWorld.spawnUnit('moldova', 13, 16, 'berbec');
+    const foeTun = convWorld.spawnUnit('moldova', 13, 17, 'tun');
+    foeCal.quirkTick = 135;
+    foeCal.bowPause = 500;
+    foeArc.bowPause = 500;
+    foeRam.bowPause = 500;
+    foeTun.bowPause = 500;
+
+    convWorld.issue({ type: 'convert', faction: 'tara', unitIds: [taraPriest.id], targetId: foeCal.id });
+    run(convWorld, 40);
+    expect(foeCal.faction).toBe('tara');
+    expect(foeCal.quirkTick).toBe(0);
+    expect(foeCal.speed).toBe(convWorld.effectiveSpeedFor('tara', 'calaras'));
+    // Move converted calaras away so it doesn't auto-attack remaining test targets during subsequent conversions
+    convWorld.issue({ type: 'move', faction: 'tara', unitIds: [foeCal.id], tx: 2, ty: 14 });
+
+    // Wait cooldown, convert Oltenia arcas -> gets Tara Era 4 'bullet' + tinta_sticla range (5 -> 6*SUB)
+    taraPriest.convertCooldown = 0;
+    convWorld.issue({ type: 'convert', faction: 'tara', unitIds: [taraPriest.id], targetId: foeArc.id });
+    run(convWorld, 40);
+    expect(foeArc.faction).toBe('tara');
+    expect(convWorld.attackRangeFor(foeArc)).toBe(6 * SUB);
+
+    // Convert berbec and tun -> apply Tara fara_autorizatie (455% / 390%) building multipliers
+    taraPriest.convertCooldown = 0;
+    convWorld.issue({ type: 'convert', faction: 'tara', unitIds: [taraPriest.id], targetId: foeRam.id });
+    run(convWorld, 40);
+    expect(foeRam.faction).toBe('tara');
+
+    taraPriest.convertCooldown = 0;
+    convWorld.issue({ type: 'convert', faction: 'tara', unitIds: [taraPriest.id], targetId: foeTun.id });
+    run(convWorld, 40);
+    expect(foeTun.faction).toBe('tara');
+
+    foeRam.bowPause = 0;
+
+    const enemyCasa = convWorld.placeBuilding('casa', 'dobrogea', 15, 16, true);
+    const enemyCasaHp0 = enemyCasa.hp;
+    convWorld.issue({ type: 'attack', faction: 'tara', unitIds: [foeRam.id], targetId: enemyCasa.id });
+    run(convWorld, 4);
+    expect(enemyCasaHp0 - enemyCasa.hp).toBe(Math.floor((15 * 455) / 100)); // 68 (fara_autorizatie applied to converted berbec)
+
+    foeTun.bowPause = 0;
+    const enemyCasaHp1 = enemyCasa.hp;
+    convWorld.issue({ type: 'attack', faction: 'tara', unitIds: [foeTun.id], targetId: enemyCasa.id });
+    run(convWorld, 2);
+    expect(enemyCasaHp1 - enemyCasa.hp).toBe(Math.floor((18 * 390) / 100)); // 70 (fara_autorizatie applied to converted tun)
+  });
+
+  it('SkirmishAi builds poligon, grajd, and Era 1+ asediu and trains combined-arms armies', () => {
+    const world = new World({ seed: 1600, haraci: false });
+    const ai = new SkirmishAi('moldova', { attacks: true });
+    world.stock.moldova.lemn = 500;
+    world.stock.moldova.prune = 500;
+    const trainedKinds = new Set<UnitKind>();
+
+    for (let i = 0; i < 3200; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+      for (const e of world.drainEvents()) {
+        if (e.type === 'trained') {
+          const u = world.getUnit(e.unitId);
+          if (u && u.faction === 'moldova') trainedKinds.add(u.kind);
+        }
+      }
+    }
+
+    const mBuildings = world.buildings.filter((b) => b.faction === 'moldova' && b.done);
+    expect(mBuildings.some((b) => b.kind === 'poligon')).toBe(true);
+    expect(mBuildings.some((b) => b.kind === 'grajd')).toBe(true);
+    expect(world.era.moldova).toBeGreaterThanOrEqual(1);
+    expect(mBuildings.some((b) => b.kind === 'asediu')).toBe(true);
+    expect(trainedKinds.has('ostas')).toBe(true);
+    expect(trainedKinds.has('arcas')).toBe(true);
+    expect(trainedKinds.has('calaras')).toBe(true);
   });
 });

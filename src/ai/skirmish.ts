@@ -1,6 +1,7 @@
-import { BUILDINGS, ORCHARD_CAPACITY, type BuildingKind } from '../data/buildings';
+import { BUILDINGS, ORCHARD_CAPACITY, type BuildingKind, type TechId } from '../data/buildings';
 import { ERAS, LAST_ERA } from '../data/eras';
-import { FACTIONS, isFighter, type FactionId } from '../data/factions';
+import { FACTIONS, isFighter, type FactionId, type UnitKind } from '../data/factions';
+import { isMonumentKind } from '../data/monuments';
 import { Terrain } from '../sim/map';
 import { nearestTile } from '../sim/pathfinding';
 import { SUB, type Building, type Unit, type World } from '../sim/world';
@@ -122,17 +123,22 @@ export class SkirmishAi {
     }
 
     // Commands only land next tick, so remember who was just given the hammer.
-    const builder = this.growEconomy(world, court, peasants, buildings);
-    this.putPeasantsToWork(world, court, peasants.filter((u) => u.id !== builder), buildings);
-    this.raiseArmy(world, peasants, soldiers, buildings);
+    const { builderId, reserveWood, siegeReserveWood, savingForMonument } = this.growEconomy(world, court, peasants, buildings);
+    this.putPeasantsToWork(world, court, peasants.filter((u) => u.id !== builderId), buildings);
+    this.raiseArmy(world, peasants, soldiers, buildings, reserveWood, siegeReserveWood, savingForMonument);
     this.command(world, court, soldiers);
     this.useAbility(world, court, soldiers, buildings);
   }
 
   // --- Economy ----------------------------------------------------------------
 
-  /** Trains peasants and runs the build order. Returns the id of a peasant sent to build, if any. */
-  private growEconomy(world: World, court: Building, peasants: Unit[], buildings: Building[]): number | null {
+  /** Trains peasants and runs the build order. Returns the builder id (if any) and wood reserved for pending goals. */
+  private growEconomy(
+    world: World,
+    court: Building,
+    peasants: Unit[],
+    buildings: Building[],
+  ): { builderId: number | null; reserveWood: number; siegeReserveWood: number; savingForMonument: boolean } {
     const faction = this.faction;
     const era = world.era[faction];
     const nursery = buildings.find((b) => b.done && world.trainable(b).includes('taran'));
@@ -156,6 +162,8 @@ export class SkirmishAi {
     ) {
       world.issue({ type: 'advance', faction });
     }
+    const savingForEra = Boolean(next && stock.prune >= eraCost.prune && stock.lemn < eraCost.lemn + ERA_RESERVE);
+    const eraWoodReserve = savingForEra ? eraCost.lemn + ERA_RESERVE : 0;
 
     const pickBuilder = () =>
       peasants.find((u) => u.order.type === 'idle') ??
@@ -167,9 +175,12 @@ export class SkirmishAi {
     if (site0) {
       const tended = peasants.some((u) => u.order.type === 'build' && u.order.buildingId === site0.id);
       const helper = tended ? undefined : pickBuilder();
-      if (!helper) return null;
+      if (!helper) {
+        this.maybeResearchMilitary(world, buildings, eraWoodReserve);
+        return { builderId: null, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+      }
       world.issue({ type: 'act', faction, unitIds: [helper.id], tx: site0.tx, ty: site0.ty });
-      return helper.id;
+      return { builderId: helper.id, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
     }
     const count = (kind: BuildingKind) => buildings.filter((b) => b.kind === kind).length;
     let kindNext: BuildingKind | null = null;
@@ -187,55 +198,82 @@ export class SkirmishAi {
       stock.prune >= world.buildingFoodCost(faction, 'biserica') + ERA_RESERVE
     ) {
       kindNext = 'biserica';
+    } else if (count('poligon') === 0) kindNext = 'poligon';
+    else if (count('grajd') === 0) kindNext = 'grajd';
+    else if (
+      world.canBuild(faction, 'asediu') &&
+      count('asediu') === 0 &&
+      stock.lemn >= world.buildingCost(faction, 'asediu') + ERA_RESERVE &&
+      stock.prune >= world.buildingFoodCost(faction, 'asediu') + ERA_RESERVE
+    ) {
+      kindNext = 'asediu';
+    }
+    const monumentKind = `monument_${era}` as BuildingKind;
+    const canMonument = world.canBuild(faction, monumentKind);
+    if (
+      canMonument &&
+      !kindNext &&
+      stock.lemn >= world.buildingCost(faction, monumentKind) + 60 &&
+      stock.prune >= world.buildingFoodCost(faction, monumentKind) + 40
+    ) {
+      kindNext = monumentKind;
     } else if (
+      !kindNext &&
       world.canBuild(faction, 'bloc') &&
       count('bloc') < 2 &&
       world.unitCount(faction) >= world.unitCap(faction) - 3
     ) {
       kindNext = 'bloc';
-    } else {
-      const monumentKind = `monument_${era}` as BuildingKind;
-      if (
-        world.canBuild(faction, monumentKind) &&
-        stock.lemn >= world.buildingCost(faction, monumentKind) + 60 &&
-        stock.prune >= world.buildingFoodCost(faction, monumentKind) + 40
-      ) {
-        kindNext = monumentKind;
-      }
     }
-    if (!kindNext || !world.canAfford(faction, kindNext)) return null;
+    const monumentLemnGoal = canMonument ? world.buildingCost(faction, monumentKind) + 60 : 0;
+    const nextCost = kindNext ? world.buildingCost(faction, kindNext) + (isMonumentKind(kindNext) ? 60 : 0) : 0;
+    const hasAnyMonument = buildings.some((b) => isMonumentKind(b.kind));
+    const savingForMonument = canMonument && !hasAnyMonument && world.tick >= 1350;
+    const goalWood = Math.max(eraWoodReserve, nextCost, savingForMonument ? monumentLemnGoal : 0);
+    const reserveWood =
+      !savingForEra && !savingForMonument && count('poligon') > 0 && count('grajd') > 0 ? 0 : goalWood;
+    if (!kindNext || !world.canAfford(faction, kindNext)) {
+      this.maybeResearchMilitary(world, buildings, Math.max(goalWood, monumentLemnGoal));
+      return { builderId: null, reserveWood, siegeReserveWood: goalWood, savingForMonument };
+    }
 
     // Leave a one-tile lane around everything so nothing gets walled in.
     const size = BUILDINGS[kindNext].size;
     const kind = kindNext;
-    const site = nearestTile(
-      world.map,
-      court.tx + 1,
-      court.ty + 1,
-      (_i, x, y) => {
-        for (let dy = -1; dy <= size; dy++) {
-          for (let dx = -1; dx <= size; dx++) {
-            if (world.buildingAt(x + dx, y + dy)) return false;
-          }
+    const acceptSite = (_i: number, x: number, y: number) => {
+      for (let dy = -1; dy <= size; dy++) {
+        for (let dx = -1; dx <= size; dx++) {
+          if (world.buildingAt(x + dx, y + dy)) return false;
         }
-        return world.canPlace(kind, x, y, faction);
-      },
-      14,
-    );
-    if (site === -1) return null;
+      }
+      return world.canPlace(kind, x, y, faction);
+    };
+    let site = nearestTile(world.map, court.tx + 1, court.ty + 1, acceptSite, 14);
+    if (site === -1 && size >= 3) {
+      site = nearestTile(world.map, court.tx + 1, court.ty + 1, acceptSite, 22);
+    }
+    if (site === -1) {
+      this.maybeResearchMilitary(world, buildings, eraWoodReserve);
+      return { builderId: null, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+    }
     const builder = pickBuilder();
-    if (!builder) return null;
+    if (!builder) return { builderId: null, reserveWood, siegeReserveWood: goalWood, savingForMonument };
     const tx = site % world.map.width;
     world.issue({ type: 'build', faction, unitIds: [builder.id], kind, tx, ty: (site - tx) / world.map.width });
-    return builder.id;
+    return { builderId: builder.id, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
   }
 
   private putPeasantsToWork(world: World, court: Building, peasants: Unit[], buildings: Building[]): void {
     const faction = this.faction;
     let onWood = peasants.filter((u) => u.order.type === 'gather' && u.order.resource === 'lemn').length;
     const hasFishery = buildings.some((b) => b.kind === 'cherhana' && b.done);
+    const pruneRich = world.stock[faction].prune >= 250 && world.stock[faction].lemn < 250;
     const wantedOnWood =
-      hasFishery && world.stock[faction].prune >= 150 ? 4 : world.stock[faction].lemn < WOOD_RESERVE ? 3 : 2;
+      (hasFishery && world.stock[faction].prune >= 150) || pruneRich
+        ? 4
+        : world.stock[faction].lemn < WOOD_RESERVE
+          ? 3
+          : 2;
 
     const idle = peasants.filter((u) => u.order.type === 'idle');
     if (idle.length > 0) {
@@ -262,8 +300,8 @@ export class SkirmishAi {
       }
     }
 
-    // With a fishery keeping food full, pull spare orchard pickers onto wood.
-    if (hasFishery && world.stock[faction].prune >= 200 && onWood < wantedOnWood) {
+    // With a fishery or overflowing orchard stock, pull spare orchard pickers onto wood.
+    if ((hasFishery || pruneRich) && world.stock[faction].prune >= 200 && onWood < wantedOnWood) {
       const pickers = peasants.filter(
         (u) => u.order.type === 'gather' && u.order.resource === 'prune' && u.order.phase !== 'returning',
       );
@@ -317,13 +355,42 @@ export class SkirmishAi {
 
   // --- War ----------------------------------------------------------------------
 
-  private raiseArmy(world: World, peasants: Unit[], soldiers: Unit[], buildings: Building[]): void {
+  private maybeResearchMilitary(world: World, buildings: Building[], reserveWood: number): void {
     const faction = this.faction;
-    const prune = world.stock[faction].prune;
+    const stock = world.stock[faction];
+    const pairs: readonly [BuildingKind, TechId][] = [
+      ['poligon', 'tinta_sticla'],
+      ['grajd', 'potcoave_foc'],
+      ['asediu', 'fara_autorizatie'],
+    ];
+    for (const [bKind, techId] of pairs) {
+      const b = buildings.find((bld) => bld.kind === bKind && bld.done && !bld.researching && bld.queue.length === 0);
+      if (!b || !world.canResearch(faction, b, techId)) continue;
+      const cost = world.researchCost(faction, techId);
+      if (stock.lemn >= cost.lemn + reserveWood + 60 && stock.prune >= cost.prune + 60) {
+        world.issue({ type: 'research', faction, buildingId: b.id, techId });
+        return;
+      }
+    }
+  }
+
+  private raiseArmy(
+    world: World,
+    peasants: Unit[],
+    soldiers: Unit[],
+    buildings: Building[],
+    reserveWood: number,
+    siegeReserveWood: number,
+    savingForMonument: boolean,
+  ): void {
+    const faction = this.faction;
+    const stock = world.stock[faction];
+    const prune = stock.prune;
     // Don't starve the economy: peasants come first until there are enough.
     const reserve = peasants.length < this.tuning.wantedPeasants ? world.unitCost(faction, 'taran').prune : 0;
 
     const fighters = soldiers.filter((u) => u.kind !== 'preot');
+    if (savingForMonument && fighters.length >= 6) return;
     const mall = buildings.find((b) => b.kind === 'mall' && b.done);
     const smecheri = fighters.filter((u) => u.kind === 'smecher').length;
     if (
@@ -350,11 +417,76 @@ export class SkirmishAi {
     }
 
     const camp = buildings.find((b) => b.kind === 'tabara' && b.done);
-    if (!camp || camp.queue.length >= 2) return;
+    const range = buildings.find((b) => b.kind === 'poligon' && b.done);
+    const stable = buildings.find((b) => b.kind === 'grajd' && b.done);
+    const siege = buildings.find((b) => b.kind === 'asediu' && b.done);
+
+    const totalQueued =
+      (camp?.queue.length ?? 0) +
+      (range?.queue.length ?? 0) +
+      (stable?.queue.length ?? 0) +
+      (siege?.queue.length ?? 0);
     // Keep only the next wave plus a small home guard; the army grows wave by wave.
-    if (fighters.length + camp.queue.length >= this.waveSize + HOME_GUARD) return;
-    if (prune < world.unitCost(faction, 'ostas').prune + reserve) return;
-    if (world.canTrain(faction, camp)) world.issue({ type: 'train', faction, buildingId: camp.id });
+    const cap = this.waveSize + HOME_GUARD;
+    if (fighters.length + totalQueued >= cap) return;
+
+    const countWithQueue = (kind: UnitKind) =>
+      fighters.filter((u) => u.kind === kind).length +
+      buildings.reduce((sum, b) => sum + b.queue.filter((k) => k === kind).length, 0);
+
+    const nO = countWithQueue('ostas');
+    const nA = countWithQueue('arcas');
+    const nC = countWithQueue('calaras');
+    const canAffordWithReserve = (kind: UnitKind) => {
+      const cost = world.unitCost(faction, kind);
+      const extraWood =
+        kind === 'ostas' || (kind === 'calaras' && nC === 0 && world.tick < 1350)
+          ? 0
+          : kind === 'berbec' || kind === 'tun'
+            ? siegeReserveWood
+            : reserveWood;
+      return prune >= cost.prune + reserve && stock.lemn >= cost.lemn + extraWood;
+    };
+
+    if (siege && siege.queue.length < 2) {
+      if (
+        world.era[faction] >= 2 &&
+        countWithQueue('tun') < 1 &&
+        canAffordWithReserve('tun') &&
+        world.canTrain(faction, siege, 'tun')
+      ) {
+        world.issue({ type: 'train', faction, buildingId: siege.id, kind: 'tun' });
+        return;
+      }
+      if (
+        world.era[faction] >= 1 &&
+        countWithQueue('berbec') < 1 &&
+        canAffordWithReserve('berbec') &&
+        world.canTrain(faction, siege, 'berbec')
+      ) {
+        world.issue({ type: 'train', faction, buildingId: siege.id, kind: 'berbec' });
+        return;
+      }
+    }
+
+    // Leave room in the first wave for archers & cavalry once poligon/grajd finish (unless past tick 1200 without them).
+    const reserveMixedSlots = (!range || !stable) && world.tick < 1200;
+    const maxOstasEarly = Math.max(2, Math.ceil((cap * 40) / 100));
+    const tot = Math.max(1, nO + nA + nC);
+    const candidates: { b: Building | undefined; kind: UnitKind; deficit: number }[] = [
+      { b: camp, kind: 'ostas', deficit: 35 * tot - 100 * nO },
+      { b: range, kind: 'arcas', deficit: 35 * tot - 100 * nA },
+      { b: stable, kind: 'calaras', deficit: 25 * tot - 100 * nC },
+    ];
+    candidates.sort((a, b) => b.deficit - a.deficit);
+    for (const c of candidates) {
+      if (!c.b || c.b.queue.length >= 2 || c.b.researching) continue;
+      if (c.kind === 'ostas' && (reserveMixedSlots || (stable && nC === 0 && nO >= 3)) && nO >= maxOstasEarly) continue;
+      if (c.kind === 'arcas' && !stable && world.tick < 1200 && nA >= 2) continue;
+      if (!canAffordWithReserve(c.kind) || !world.canTrain(faction, c.b, c.kind)) continue;
+      world.issue({ type: 'train', faction, buildingId: c.b.id, kind: c.kind });
+      return;
+    }
   }
 
   private command(world: World, court: Building, soldiers: Unit[]): void {

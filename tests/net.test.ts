@@ -304,4 +304,172 @@ describe('LockstepSink', () => {
     expect(worldA.stock).toEqual(worldB.stock);
     expect(worldA.checksum()).toBe(worldB.checksum());
   });
+
+  it('keeps 2 peers bit-identical across military roster training, ranged/splash combat, Era 4 quirks, and calaras/arcas conversion', () => {
+    const makeWorld = () => {
+      const world = new World({ seed: 1600, haraci: false });
+      world.era.tara = 4;
+      world.era.moldova = 2;
+      world.stock.tara.lemn = 1200;
+      world.stock.tara.prune = 1200;
+      world.stock.tara.credinta = 120;
+      const court = world.courtOf('tara')!;
+      const findSpot = (tx0: number, ty0: number) => {
+        const idx = nearestPassable(world.map, tx0, ty0);
+        const x = idx % world.map.width;
+        return { x, y: (idx - x) / world.map.width };
+      };
+      const foeCalPos = findSpot(court.tx + 5, court.ty + 1);
+      const foeArcPos = findSpot(court.tx + 6, court.ty + 2);
+      const foeCal = world.spawnUnit('moldova', foeCalPos.x, foeCalPos.y, 'calaras');
+      const foeArc = world.spawnUnit('moldova', foeArcPos.x, foeArcPos.y, 'arcas');
+      foeCal.drink = 3000;
+      foeArc.drink = 3000;
+
+      // Place enemy moldova casa near enough for tun siege + splash test
+      let enemyCasaSite: { tx: number; ty: number } | undefined;
+      for (let dy = -6; dy <= 8 && !enemyCasaSite; dy++) {
+        for (let dx = 7; dx <= 12 && !enemyCasaSite; dx++) {
+          const tx = court.tx + dx;
+          const ty = court.ty + dy;
+          if (world.canPlace('casa', tx, ty)) enemyCasaSite = { tx, ty };
+        }
+      }
+      const enemyCasa = world.placeBuilding('casa', 'moldova', enemyCasaSite!.tx, enemyCasaSite!.ty, true);
+      const priestPos = findSpot(court.tx + 3, court.ty + 1);
+      const priest = world.spawnUnit('tara', priestPos.x, priestPos.y, 'preot');
+      return { world, court, foeCalId: foeCal.id, foeArcId: foeArc.id, enemyCasaId: enemyCasa.id, priestId: priest.id };
+    };
+
+    const a = makeWorld();
+    const b = makeWorld();
+
+    const pending = new Map<number, Map<string, { cmds: readonly Command[]; hash?: number }>>();
+    const flush = (turn: number) => {
+      const bucket = pending.get(turn);
+      if (!bucket || bucket.size < 2) return;
+      const merged: Command[] = [];
+      let refHash: number | undefined;
+      let desync = false;
+      for (const peer of [...bucket.keys()].sort()) {
+        const sub = bucket.get(peer)!;
+        merged.push(...sub.cmds);
+        if (sub.hash !== undefined) {
+          if (refHash === undefined) refHash = sub.hash;
+          else if (refHash !== sub.hash) desync = true;
+        }
+      }
+      pending.delete(turn);
+      const packet = { type: 'turn' as const, turn, cmds: merged, desync };
+      sinkA.receive(packet);
+      sinkB.receive(packet);
+    };
+    const submit = (peer: string) => (msg: RelayClientMsg) => {
+      if (msg.type !== 'turn') return;
+      let bucket = pending.get(msg.turn);
+      if (!bucket) {
+        bucket = new Map();
+        pending.set(msg.turn, bucket);
+      }
+      bucket.set(peer, { cmds: msg.cmds, hash: msg.hash });
+      flush(msg.turn);
+    };
+
+    const sinkA = new LockstepSink(submit('HostA'));
+    const sinkB = new LockstepSink(submit('GuestB'));
+
+    const peasant = a.world.units.find((u) => u.faction === 'tara' && u.kind === 'taran')!;
+    const sites: { tx: number; ty: number }[] = [];
+    for (let dy = -6; dy <= 6 && sites.length < 3; dy++) {
+      for (let dx = -6; dx <= 4 && sites.length < 3; dx++) {
+        const tx = a.court.tx + dx;
+        const ty = a.court.ty + dy;
+        if (
+          a.world.canPlace('poligon', tx, ty) &&
+          sites.every((s) => Math.abs(s.tx - tx) >= 3 || Math.abs(s.ty - ty) >= 3)
+        ) {
+          sites.push({ tx, ty });
+        }
+      }
+    }
+    expect(sites).toHaveLength(3);
+
+    let trainedPoligon = false;
+    let trainedGrajd = false;
+    let trainedAsediu = false;
+    let orderedSiege = false;
+    let orderedCarWalk = false;
+    let convertSecond = false;
+
+    for (let turn = 0; turn < 280; turn++) {
+      if (turn === 1) {
+        sinkA.send({ type: 'build', faction: 'tara', unitIds: [peasant.id], kind: 'poligon', tx: sites[0]!.tx, ty: sites[0]!.ty });
+        sinkA.send({ type: 'convert', faction: 'tara', unitIds: [a.priestId], targetId: a.foeCalId });
+      }
+      const poligon = a.world.buildings.find((bld) => bld.faction === 'tara' && bld.kind === 'poligon' && bld.done);
+      if (poligon && !trainedPoligon) {
+        trainedPoligon = true;
+        sinkA.send({ type: 'train', faction: 'tara', buildingId: poligon.id, kind: 'arcas' });
+        sinkB.send({ type: 'build', faction: 'tara', unitIds: [peasant.id], kind: 'grajd', tx: sites[1]!.tx, ty: sites[1]!.ty });
+      }
+      const grajd = a.world.buildings.find((bld) => bld.faction === 'tara' && bld.kind === 'grajd' && bld.done);
+      if (grajd && !trainedGrajd) {
+        trainedGrajd = true;
+        sinkB.send({ type: 'train', faction: 'tara', buildingId: grajd.id, kind: 'calaras' });
+        sinkA.send({ type: 'build', faction: 'tara', unitIds: [peasant.id], kind: 'asediu', tx: sites[2]!.tx, ty: sites[2]!.ty });
+      }
+      const asediu = a.world.buildings.find((bld) => bld.faction === 'tara' && bld.kind === 'asediu' && bld.done);
+      if (asediu && !trainedAsediu) {
+        trainedAsediu = true;
+        sinkA.send({ type: 'train', faction: 'tara', buildingId: asediu.id, kind: 'tun' });
+      }
+      const taraTun = a.world.units.find((u) => u.faction === 'tara' && u.kind === 'tun');
+      const taraArc = a.world.units.find((u) => u.faction === 'tara' && u.kind === 'arcas');
+      if (taraTun && !orderedSiege) {
+        orderedSiege = true;
+        const units = taraArc ? [taraTun.id, taraArc.id] : [taraTun.id];
+        sinkB.send({ type: 'attack', faction: 'tara', unitIds: units, targetId: a.enemyCasaId });
+      }
+      const taraCars = a.world.units.filter((u) => u.faction === 'tara' && u.kind === 'calaras');
+      if (taraCars.length > 0 && !orderedCarWalk) {
+        orderedCarWalk = true;
+        sinkA.send({ type: 'move', faction: 'tara', unitIds: [taraCars[0]!.id], tx: a.court.tx - 10, ty: a.court.ty });
+      }
+      const priest = a.world.getUnit(a.priestId);
+      if (
+        priest &&
+        !convertSecond &&
+        a.world.getUnit(a.foeCalId)?.faction === 'tara' &&
+        priest.convertCooldown === 0
+      ) {
+        convertSecond = true;
+        sinkB.send({ type: 'convert', faction: 'tara', unitIds: [a.priestId], targetId: a.foeArcId });
+      }
+
+      for (let sub = 0; sub < TURN_TICKS; sub++) {
+        const rA = sinkA.beforeStep(a.world);
+        const rB = sinkB.beforeStep(b.world);
+        expect(rA || sinkA.beforeStep(a.world)).toBe(true);
+        expect(rB || sinkB.beforeStep(b.world)).toBe(true);
+        a.world.step();
+        b.world.step();
+        sinkA.afterStep();
+        sinkB.afterStep();
+      }
+      expect(a.world.checksum()).toBe(b.world.checksum());
+    }
+
+    expect(trainedPoligon).toBe(true);
+    expect(trainedGrajd).toBe(true);
+    expect(trainedAsediu).toBe(true);
+    expect(orderedSiege).toBe(true);
+    expect(a.world.getUnit(a.foeCalId)?.faction).toBe('tara');
+    expect(a.world.getUnit(a.foeArcId)?.faction).toBe('tara');
+    expect(a.world.getUnit(a.foeCalId)?.speed).toBe(a.world.effectiveSpeedFor('tara', 'calaras'));
+    expect(a.world.getBuilding(a.enemyCasaId)?.hp ?? 0).toBeLessThan(a.world.getBuilding(a.enemyCasaId)?.maxHp ?? 1);
+    expect(sinkA.desynced).toBe(false);
+    expect(sinkB.desynced).toBe(false);
+    expect(a.world.stock).toEqual(b.world.stock);
+    expect(a.world.checksum()).toBe(b.world.checksum());
+  });
 });
