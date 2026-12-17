@@ -25,6 +25,12 @@ export interface ActionButton {
   readonly primary?: boolean;
 }
 
+export interface HudObjectiveLine {
+  readonly text: string;
+  readonly done?: boolean;
+  readonly kind?: 'primary' | 'bonus' | 'meta';
+}
+
 export interface HaraciPrompt {
   readonly amount: number;
   readonly food: string;
@@ -101,6 +107,7 @@ export class Hud {
   private actionsKey = '';
   private actionsIdsKey = '';
   private actionNodes: ActionButtonNode[] = [];
+  private objectiveKey = '';
   private toastUntil = Infinity;
 
   constructor(callbacks: HudCallbacks) {
@@ -153,6 +160,8 @@ export class Hud {
     this.actionsIdsKey = '';
     this.actionNodes = [];
     this.actions.replaceChildren();
+    this.objectiveKey = '';
+    this.objective.textContent = '';
     this.pauseBanner.classList.add('hidden');
     this.setOnline(false);
     this.haraciBox.classList.add('hidden');
@@ -181,7 +190,35 @@ export class Hud {
   }
 
   setObjective(text: string): void {
-    Hud.set(this.objective, text);
+    const hadStructured = this.objectiveKey !== '' || this.objective.children.length > 0;
+    this.objectiveKey = '';
+    if (hadStructured) {
+      this.objective.textContent = text;
+    } else {
+      Hud.set(this.objective, text);
+    }
+  }
+
+  /** Render structured campaign checklist lines with dirty-key caching (zero DOM churn on identical frames). */
+  setObjectiveLines(lines: readonly HudObjectiveLine[]): void {
+    let key = 'L:';
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      key += `${i > 0 ? '\x1e' : ''}${line.kind ?? 'primary'}\x1f${line.done ? '1' : '0'}\x1f${line.text}`;
+    }
+    if (key === this.objectiveKey) return;
+    this.objectiveKey = key;
+
+    const rows = lines.map((line) => {
+      const kind = line.kind ?? 'primary';
+      const row = document.createElement('div');
+      row.className = `hud-obj-row ${kind}`;
+      if (line.done) row.classList.add('done');
+      row.dataset.kind = kind;
+      row.textContent = line.text;
+      return row;
+    });
+    this.objective.replaceChildren(...rows);
   }
 
   setSelection(text: string): void {

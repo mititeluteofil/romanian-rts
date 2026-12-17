@@ -1,5 +1,6 @@
 import type { Difficulty } from './ai/skirmish';
 import { SoundEngine } from './audio/sound';
+import { getCampaignMission, type CampaignMissionDef, type CampaignMissionId } from './data/campaign';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
 import type { CommandSink } from './net/lockstep';
 import { GameSession } from './render/GameSession';
@@ -13,6 +14,7 @@ import {
   saveNickname,
   type SaveGame,
 } from './save';
+import { initCampaign } from './ui/campaign';
 import { armTwoTap } from './ui/confirm';
 import { initMultiplayer } from './ui/multiplayer';
 import './ui/hud.css';
@@ -29,6 +31,7 @@ function launch(options: {
   difficulty?: Difficulty;
   mapScale?: number;
   includeOltenia?: boolean;
+  missionId?: CampaignMissionId;
   save?: SaveGame;
   commandSink?: CommandSink;
   online?: { seed: number; humanFactions: readonly FactionId[] };
@@ -36,6 +39,7 @@ function launch(options: {
   onExit?: () => void;
 }): GameSession {
   sound.unlock();
+  campaignUi.hideResult();
   document.getElementById('menu')?.classList.add('hidden');
   exitGame();
 
@@ -55,10 +59,27 @@ function launch(options: {
     showcase: urlParams.get('showcase') === '1',
     stressUnits,
     onReturnToMenu: returnToMenu,
+    onCampaignResult: (res) => campaignUi.showResult(res),
   });
   activeSession = session;
   session.start();
   return session;
+}
+
+function launchCampaignMission(
+  mission: CampaignMissionDef,
+  difficulty: Difficulty,
+  nickname: string,
+): GameSession {
+  return launch({
+    player: mission.player,
+    nickname,
+    peaceful: false,
+    difficulty,
+    mapScale: mission.mapScale,
+    includeOltenia: mission.activeFactions.includes('oltenia'),
+    missionId: mission.id,
+  });
 }
 
 /** Destroy the running game (if any) and run its exit hook. */
@@ -71,6 +92,7 @@ function exitGame(): void {
 }
 
 function returnToMenu(): void {
+  campaignUi.hideResult();
   exitGame();
   document.getElementById('menu')?.classList.remove('hidden');
   showMenu();
@@ -117,10 +139,16 @@ function wireNicknameInput(): HTMLInputElement | null {
   return input;
 }
 
+function readMenuNickname(): string {
+  const input = document.getElementById('menu-nickname') as HTMLInputElement | null;
+  return input?.dataset.wired ? saveNickname(input.value) : loadNickname();
+}
+
 /** Faction picker (plus Continue / Delete if a saved match exists). */
 function showMenu(): void {
   wireDifficultyButtons();
   const nickInput = wireNicknameInput();
+  campaignUi.refresh();
 
   const cont = document.getElementById('menu-continue');
   const saved = loadGame();
@@ -140,7 +168,16 @@ function showMenu(): void {
       resumeBtn.addEventListener('click', () => {
         const edited = nickInput !== null && nickInput.value !== nickInput.defaultValue;
         const nick = edited ? saveNickname(nickInput.value) : (saved.nickname ?? loadNickname());
-        launch({ player: saved.player, nickname: nick, peaceful: saved.peaceful, save: saved });
+        const resumedDiff = saved.campaign?.difficulty ?? saved.difficulty;
+        if (resumedDiff) selectedDifficulty = resumedDiff;
+        launch({
+          player: saved.player,
+          nickname: nick,
+          peaceful: saved.peaceful,
+          difficulty: resumedDiff,
+          missionId: saved.campaign?.missionId,
+          save: saved,
+        });
       });
 
       const deleteBtn = document.createElement('button');
@@ -207,7 +244,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 }
 
 const multiplayer = initMultiplayer({
-  nickname: () => saveNickname((document.getElementById('menu-nickname') as HTMLInputElement | null)?.value),
+  nickname: readMenuNickname,
   hostSettings: () => ({
     peaceful: (document.getElementById('menu-peace') as HTMLInputElement | null)?.checked ?? false,
     large: (document.getElementById('menu-map-large') as HTMLInputElement | null)?.checked ?? false,
@@ -217,13 +254,31 @@ const multiplayer = initMultiplayer({
   returnToMenu,
 });
 
+const campaignUi = initCampaign({
+  difficulty: () => selectedDifficulty,
+  nickname: readMenuNickname,
+  launchMission: (missionId, difficulty, nickname) => {
+    const m = getCampaignMission(missionId);
+    if (!m) return;
+    launchCampaignMission(m, difficulty, nickname);
+  },
+  returnToMenu,
+});
+
+wireNicknameInput();
+
+// "?mission=m1_dobrogea" launches a campaign mission directly;
 // "?faction=moldova" skips the menu and "&peace=1" keeps the neighbour quiet
 // (handy while developing).
 const params = new URLSearchParams(location.search);
-const preset = PLAYABLE_FACTION_IDS.find((id) => id === params.get('faction'));
 const diffParam = params.get('difficulty');
 const diff: Difficulty = diffParam === 'usor' || diffParam === 'greu' ? diffParam : 'normal';
-if (preset) {
+const missionPreset = getCampaignMission(params.get('mission') ?? '');
+const preset = PLAYABLE_FACTION_IDS.find((id) => id === params.get('faction'));
+if (missionPreset) {
+  selectedDifficulty = diff;
+  launchCampaignMission(missionPreset, diff, loadNickname());
+} else if (preset) {
   const isLarge = params.get('large') === '1';
   launch({
     player: preset,

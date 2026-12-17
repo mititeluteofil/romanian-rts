@@ -43,12 +43,14 @@ export interface AiOptions {
   /** false = a quiet neighbour: builds, defends its court, never marches. */
   readonly attacks?: boolean;
   readonly difficulty?: Difficulty;
+  readonly firstAttackTick?: number;
 }
 
 export interface AiSnapshot {
   readonly faction: FactionId;
   readonly attacks: boolean;
   readonly difficulty?: Difficulty;
+  readonly firstAttackTick?: number;
   readonly waveSize: number;
   readonly wavesSent: number;
 }
@@ -74,6 +76,7 @@ export class SkirmishAi {
   private readonly attacks: boolean;
   readonly difficulty: Difficulty;
   private readonly tuning: DifficultyTuning;
+  private readonly firstAttackTick: number;
 
   constructor(
     readonly faction: FactionId,
@@ -82,6 +85,7 @@ export class SkirmishAi {
     this.attacks = options.attacks ?? true;
     this.difficulty = options.difficulty ?? 'normal';
     this.tuning = DIFFICULTIES[this.difficulty];
+    this.firstAttackTick = options.firstAttackTick ?? this.tuning.firstAttackTick;
   }
 
   toSnapshot(): AiSnapshot {
@@ -89,6 +93,7 @@ export class SkirmishAi {
       faction: this.faction,
       attacks: this.attacks,
       difficulty: this.difficulty,
+      firstAttackTick: this.firstAttackTick,
       waveSize: this.waveSize,
       wavesSent: this.wavesSent,
     };
@@ -98,6 +103,7 @@ export class SkirmishAi {
     const ai = new SkirmishAi(snap.faction, {
       attacks: snap.attacks,
       difficulty: snap.difficulty ?? 'normal',
+      firstAttackTick: snap.firstAttackTick,
     });
     ai.waveSize = snap.waveSize;
     ai.wavesSent = snap.wavesSent;
@@ -501,7 +507,7 @@ export class SkirmishAi {
     let intruder: Unit | undefined;
     let intruderD = DEFEND_RADIUS * DEFEND_RADIUS;
     for (const u of world.units) {
-      if (u.faction === faction) continue;
+      if (!world.areHostile(faction, u.faction)) continue;
       const d = distSq(u.x, u.y, cx, cy);
       if (d <= intruderD) {
         intruder = u;
@@ -550,7 +556,7 @@ export class SkirmishAi {
 
     // Otherwise gather a wave at home, then march on the enemy court.
     const waiting = fighters.filter((u) => u.order.type === 'idle');
-    if (world.tick < this.tuning.firstAttackTick || waiting.length < this.waveSize) return;
+    if (world.tick < this.firstAttackTick || waiting.length < this.waveSize) return;
     const enemyCourt = this.pickTarget(world, cx, cy);
     if (enemyCourt) {
       world.issue({ type: 'attack', faction, unitIds: waiting.slice(0, this.waveSize).map((u) => u.id), targetId: enemyCourt.id });
@@ -574,7 +580,7 @@ export class SkirmishAi {
     let bestFaction: FactionId | undefined;
     let bestCountdown = Infinity;
     for (const f of world.alive()) {
-      if (f === this.faction) continue;
+      if (!world.areHostile(this.faction, f)) continue;
       const cd = world.faithCountdown[f];
       if (cd > 0 && cd < bestCountdown) {
         bestCountdown = cd;
@@ -599,7 +605,7 @@ export class SkirmishAi {
   private pickTarget(world: World, cx: number, cy: number): Building | undefined {
     const courts = world
       .alive()
-      .filter((f) => f !== this.faction)
+      .filter((f) => world.areHostile(this.faction, f))
       .map((f) => world.courtOf(f))
       .filter((b): b is Building => b !== undefined);
     const rival = FACTIONS[this.faction].rival;
@@ -630,7 +636,7 @@ export class SkirmishAi {
       return;
     }
 
-    const enemies = world.units.filter((u) => u.faction !== faction && isFighter(u.kind));
+    const enemies = world.units.filter((u) => world.areHostile(faction, u.faction) && isFighter(u.kind));
     if (enemies.length === 0) return;
 
     if (ability === 'plaja') {

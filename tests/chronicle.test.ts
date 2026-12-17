@@ -5,7 +5,9 @@ import {
   MAX_CHRONICLE_QUEUE,
   type ChronicleEntry,
 } from '../src/ui/chronicle';
-import { Hud, type HudCallbacks } from '../src/ui/hud';
+import { initCampaign } from '../src/ui/campaign';
+import { recordMissionResult } from '../src/save';
+import { Hud, type HudCallbacks, type HudObjectiveLine } from '../src/ui/hud';
 
 function makeEntry(overrides: Partial<ChronicleEntry> = {}): ChronicleEntry {
   return {
@@ -184,6 +186,7 @@ class FakeElement {
   readonly tagName: string;
   readonly classes = new Set<string>();
   readonly dataset: Record<string, string | undefined> = {};
+  readonly attributes = new Map<string, string>();
   readonly listeners = new Map<string, Array<(e: unknown) => void>>();
   readonly styleMap = new Map<string, string>();
   readonly style = {
@@ -240,7 +243,13 @@ class FakeElement {
     contains: (name) => this.classes.has(name),
   };
 
-  setAttribute(_name: string, _value: string): void {}
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
 
   append(...nodes: FakeElement[]): void {
     for (const n of nodes) {
@@ -585,6 +594,264 @@ describe('Hud #actions in-place patching across cooldown ticks', () => {
       expect(replaceSpy).toHaveBeenCalledTimes(3);
       expect(actionsEl.children).toHaveLength(1);
       expect(actionsEl.children[0]!.dataset.action).toBe('vedenie');
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
+
+describe('Task 3: Chronicle campaign tone & Hud.setObjectiveLines() checklist', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('supports tone="campaign" in ChronicleQueue and renders data-tone="campaign" on #chronicle', () => {
+    const queue = new ChronicleQueue();
+    const beat = makeEntry({
+      id: 'm1_intro',
+      faction: 'dobrogea',
+      factionName: 'Dobrogea',
+      color: '#2c8899',
+      title: 'Ovidiu pe șezlong',
+      joke: 'Până vine poșta de la Roma, ridică Cherhanaua!',
+      tone: 'campaign',
+    });
+    expect(queue.enqueue(beat, 100)).toBe(true);
+    expect(queue.active?.tone).toBe('campaign');
+
+    const stub = installHudDomStub(false);
+    try {
+      const hud = new Hud(noopCallbacks);
+      const el = stub.elementsById.get('chronicle')!;
+      expect(hud.pushChronicle(beat, 200)).toBe(true);
+      expect(el.classList.contains('hidden')).toBe(false);
+      expect(el.dataset.tone).toBe('campaign');
+      expect(el.querySelector('.chronicle-title')?.textContent).toBe('Ovidiu pe șezlong');
+      hud.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders structured .hud-obj-row checklist lines with dirty-key caching and clean reversion to setObjective()', () => {
+    const stub = installHudDomStub(false);
+    try {
+      const hud = new Hud(noopCallbacks);
+      const objEl = stub.elementsById.get('hud-objective')!;
+      const replaceSpy = vi.spyOn(objEl, 'replaceChildren');
+
+      const lines: readonly HudObjectiveLine[] = [
+        { text: '☑ Construiește o Cherhana (1/1)', done: true, kind: 'primary' },
+        { text: '☐ Construiește un Poligon (0/1)', done: false, kind: 'primary' },
+        { text: '☆ Bilet la șezlong (0/1)', done: false, kind: 'bonus' },
+        { text: 'Val următor: 45s', kind: 'meta' },
+      ];
+
+      hud.setObjectiveLines(lines);
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      expect(objEl.children).toHaveLength(4);
+
+      const firstRow = objEl.children[0]!;
+      const secondRow = objEl.children[1]!;
+      const bonusRow = objEl.children[2]!;
+      const metaRow = objEl.children[3]!;
+
+      expect(firstRow.classList.contains('hud-obj-row')).toBe(true);
+      expect(firstRow.classList.contains('done')).toBe(true);
+      expect(firstRow.dataset.kind).toBe('primary');
+      expect(firstRow.textContent).toBe('☑ Construiește o Cherhana (1/1)');
+
+      expect(secondRow.classList.contains('done')).toBe(false);
+      expect(secondRow.dataset.kind).toBe('primary');
+
+      expect(bonusRow.dataset.kind).toBe('bonus');
+      expect(bonusRow.classList.contains('bonus')).toBe(true);
+      expect(bonusRow.classList.contains('done')).toBe(false);
+
+      expect(metaRow.dataset.kind).toBe('meta');
+      expect(metaRow.classList.contains('meta')).toBe(true);
+
+      // Calling again with identical lines -> ZERO DOM mutation!
+      hud.setObjectiveLines([
+        { text: '☑ Construiește o Cherhana (1/1)', done: true, kind: 'primary' },
+        { text: '☐ Construiește un Poligon (0/1)', done: false, kind: 'primary' },
+        { text: '☆ Bilet la șezlong (0/1)', done: false, kind: 'bonus' },
+        { text: 'Val următor: 45s', kind: 'meta' },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      expect(objEl.children[0]).toBe(firstRow);
+
+      // Updating bonus to done -> re-renders cleanly
+      hud.setObjectiveLines([
+        { text: '☑ Construiește o Cherhana (1/1)', done: true, kind: 'primary' },
+        { text: '☐ Construiește un Poligon (0/1)', done: false, kind: 'primary' },
+        { text: '★ Bilet la șezlong (1/1)', done: true, kind: 'bonus' },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(2);
+      expect(objEl.children).toHaveLength(3);
+      expect(objEl.children[2]!.classList.contains('done')).toBe(true);
+
+      // Transition back to plain text via setObjective() clears structured children & resets objectiveKey
+      hud.setObjective('Țel: dărâmă curțile rivale');
+      expect(objEl.children).toHaveLength(0);
+      expect(objEl.textContent).toBe('Țel: dărâmă curțile rivale');
+
+      // Calling setObjectiveLines again with the same previous lines re-renders (proves objectiveKey was reset)
+      hud.setObjectiveLines([
+        { text: '☑ Construiește o Cherhana (1/1)', done: true, kind: 'primary' },
+        { text: '☐ Construiește un Poligon (0/1)', done: false, kind: 'primary' },
+        { text: '★ Bilet la șezlong (1/1)', done: true, kind: 'bonus' },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(3);
+      expect(objEl.children).toHaveLength(3);
+
+      // Calling setObjective('') after setObjectiveLines(...) clears .hud-obj-row children cleanly
+      hud.setObjective('');
+      expect(objEl.children).toHaveLength(0);
+      expect(objEl.querySelector('.hud-obj-row')).toBeNull();
+      expect(objEl.textContent).toBe('');
+
+      // Even empty-text structured rows are cleared cleanly by setObjective('')
+      hud.setObjectiveLines([{ text: '', kind: 'meta' }]);
+      expect(objEl.children).toHaveLength(1);
+      hud.setObjective('');
+      expect(objEl.children).toHaveLength(0);
+      expect(objEl.querySelector('.hud-obj-row')).toBeNull();
+
+      // destroy() resets objectiveKey and clears children
+      hud.destroy();
+      expect(objEl.children).toHaveLength(0);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('initCampaign wires #campaign-panel 7 unlocked cards, briefing, continue/start, and #campaign-result actions', () => {
+    const stub = installHudDomStub(false);
+    const store = new Map<string, string>();
+    Object.assign((globalThis as unknown as { window: Record<string, unknown> }).window, {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, String(v)),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      recordMissionResult('m1_dobrogea', 'normal', true, true);
+
+      const launchMission = vi.fn();
+      const returnToMenu = vi.fn();
+      const ui = initCampaign({
+        difficulty: () => 'greu',
+        nickname: () => 'Mihai',
+        launchMission,
+        returnToMenu,
+      });
+
+      const menuBox = stub.elementsById.get('menu-box')!;
+      const panel = stub.elementsById.get('campaign-panel')!;
+      const openBadge = stub.elementsById.get('campaign-open-badge')!;
+      const continueBtn = stub.elementsById.get('btn-campaign-continue')!;
+      const listEl = stub.elementsById.get('campaign-list')!;
+      const briefingTitle = stub.elementsById.get('campaign-briefing-title')!;
+      const startBtn = stub.elementsById.get('btn-campaign-start')!;
+      const backBtn = stub.elementsById.get('btn-campaign-back')!;
+      const resultOverlay = stub.elementsById.get('campaign-result')!;
+      const resultStatus = stub.elementsById.get('campaign-result-status')!;
+      const resultNextBtn = stub.elementsById.get('btn-result-next')!;
+      const resultRetryBtn = stub.elementsById.get('btn-result-retry')!;
+      const resultMenuBtn = stub.elementsById.get('btn-result-menu')!;
+
+      expect(openBadge.textContent).toBe('1/7 ✓ · 1/7 ★');
+      expect(continueBtn.textContent).toBe('Continuă campania (M2)');
+      expect(listEl.children).toHaveLength(7);
+
+      // Click #btn-campaign-open -> opens panel & enters campaign-mode
+      stub.elementsById.get('btn-campaign-open')!.dispatchClick();
+      expect(menuBox.classList.contains('campaign-mode')).toBe(true);
+      expect(panel.classList.contains('hidden')).toBe(false);
+      expect(briefingTitle.textContent).toContain('M2');
+
+      // Click M7 card -> updates .selected & aria-selected in-place without recreating card DOM nodes, updates briefing, launches M7
+      const m2Card = listEl.children[1]!;
+      const m7Card = listEl.children[6]!;
+      expect(m2Card.classList.contains('selected')).toBe(true);
+      expect(m2Card.getAttribute('aria-selected')).toBe('true');
+      expect(m7Card.classList.contains('selected')).toBe(false);
+      expect(m7Card.getAttribute('aria-selected')).toBe('false');
+
+      m7Card.dispatchClick();
+      expect(listEl.children[6]).toBe(m7Card);
+      expect(listEl.children[1]).toBe(m2Card);
+      expect(m2Card.classList.contains('selected')).toBe(false);
+      expect(m2Card.getAttribute('aria-selected')).toBe('false');
+      expect(m7Card.classList.contains('selected')).toBe(true);
+      expect(m7Card.getAttribute('aria-selected')).toBe('true');
+      expect(briefingTitle.textContent).toContain('M7');
+      startBtn.dispatchClick();
+      expect(launchMission).toHaveBeenLastCalledWith('m7_prezent', 'greu', 'Mihai');
+      expect(menuBox.classList.contains('campaign-mode')).toBe(false);
+      expect(panel.classList.contains('hidden')).toBe(true);
+
+      // Reopen & test continue button -> launches recommended M2
+      ui.open();
+      continueBtn.dispatchClick();
+      expect(launchMission).toHaveBeenLastCalledWith('m2_moldova', 'greu', 'Mihai');
+
+      // Open & close via back button
+      ui.open();
+      backBtn.dispatchClick();
+      expect(panel.classList.contains('hidden')).toBe(true);
+
+      // Show Victory result on M2 -> next button visible and launches M3
+      ui.showResult({
+        missionId: 'm2_moldova',
+        won: true,
+        bonusAchieved: true,
+        punchline: 'Bojdeuca e salvată!',
+      });
+      expect(resultOverlay.classList.contains('hidden')).toBe(false);
+      expect(resultStatus.textContent).toBe('Victorie! ✓');
+      expect(resultNextBtn.classList.contains('hidden')).toBe(false);
+      resultNextBtn.dispatchClick();
+      expect(launchMission).toHaveBeenLastCalledWith('m3_ardeal', 'greu', 'Mihai');
+      expect(resultOverlay.classList.contains('hidden')).toBe(true);
+
+      // Show Victory result on M7 -> next button hidden; retry relaunches M7
+      ui.showResult({
+        missionId: 'm7_prezent',
+        won: true,
+        bonusAchieved: false,
+        punchline: 'Podium!',
+      });
+      expect(resultNextBtn.classList.contains('hidden')).toBe(true);
+      resultRetryBtn.dispatchClick();
+      expect(launchMission).toHaveBeenLastCalledWith('m7_prezent', 'greu', 'Mihai');
+
+      // Show Defeat result on M1 -> next button hidden; menu calls returnToMenu
+      ui.showResult({
+        missionId: 'm1_dobrogea',
+        won: false,
+        bonusAchieved: false,
+        punchline: 'Au luat umbrelele!',
+      });
+      expect(resultStatus.textContent).toBe('Înfrângere!');
+      expect(resultNextBtn.classList.contains('hidden')).toBe(true);
+      resultMenuBtn.dispatchClick();
+      expect(resultOverlay.classList.contains('hidden')).toBe(true);
+      expect(returnToMenu).toHaveBeenCalledTimes(1);
+
+      // Calling open() while result overlay is visible defensively hides #campaign-result
+      ui.showResult({
+        missionId: 'm1_dobrogea',
+        won: true,
+        bonusAchieved: false,
+        punchline: 'Încă o dată!',
+      });
+      expect(resultOverlay.classList.contains('hidden')).toBe(false);
+      ui.open();
+      expect(resultOverlay.classList.contains('hidden')).toBe(true);
+      expect(panel.classList.contains('hidden')).toBe(false);
     } finally {
       stub.cleanup();
     }

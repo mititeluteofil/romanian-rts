@@ -87,6 +87,8 @@ export function initMultiplayer(deps: MultiplayerDeps): { open(code?: string): v
   }
 
   function open(code?: string): void {
+    box.classList.remove('campaign-mode');
+    document.getElementById('campaign-panel')?.classList.add('hidden');
     box.classList.add('mp-mode');
     panel.classList.remove('hidden');
     showStartView();

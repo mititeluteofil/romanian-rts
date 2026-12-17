@@ -83,13 +83,15 @@ const VOICE_CLIPS: Readonly<Partial<Record<FactionId, Readonly<Partial<Record<Vo
       'moldova/de-ce-aici.mp3',
     ],
     build: ['moldova/cocioaba.mp3', 'moldova/cocioaba-gatul.mp3', 'moldova/munca-hai.mp3'],
-    built: ['moldova/cocioaba.mp3', 'moldova/victorie.mp3'],
+    built: ['moldova/cocioaba.mp3', 'moldova/victorie.mp3', 'common/biserica.mp3'],
     move: [
       'moldova/veniti.mp3',
       'moldova/munca-hai.mp3',
       'moldova/italia.mp3',
       'moldova/ochielari.mp3',
       'moldova/vint.mp3',
+      'moldova/auras-steag.mp3',
+      'common/mai-aproape.mp3',
     ],
     wood: ['moldova/munca-hai.mp3', 'moldova/veniti.mp3'],
     plums: ['moldova/munca-hai.mp3', 'moldova/veniti.mp3'],
@@ -100,50 +102,115 @@ const VOICE_CLIPS: Readonly<Partial<Record<FactionId, Readonly<Partial<Record<Vo
       'moldova/pumni.mp3',
       'moldova/ne-batem.mp3',
       'moldova/sase-saci.mp3',
+      'moldova/eminescu.mp3',
+      'common/luptam-turcii.mp3',
+      'common/chef-ucid.mp3',
     ],
-    taunt: ['moldova/si-vrei-3.mp3', 'moldova/si-vrei-2.mp3', 'moldova/mai-tare.mp3', 'moldova/sase-saci.mp3'],
+    taunt: [
+      'moldova/si-vrei-3.mp3',
+      'moldova/si-vrei-2.mp3',
+      'moldova/mai-tare.mp3',
+      'moldova/sase-saci.mp3',
+      'common/pregatiti.mp3',
+      'common/vorbeste-frumos.mp3',
+    ],
     scandal: [
       'moldova/si-vrei-1.mp3',
       'moldova/mai-tare.mp3',
       'moldova/voltaj.mp3',
       'moldova/mortii-ei.mp3',
       'moldova/cocioaba-gatul.mp3',
+      'common/suntem-razna.mp3',
+      'common/umbla-random.mp3',
     ],
+    drink: ['common/umbla-random.mp3', 'common/suntem-razna.mp3'],
+    era: ['common/tara-unita.mp3', 'common/dam-drumul.mp3'],
     die: ['moldova/alergic.mp3', 'moldova/metal-stefan.mp3', 'moldova/mortii-ei.mp3'],
-    win: ['moldova/victorie.mp3'],
+    win: ['moldova/victorie.mp3', 'common/tara-unita.mp3'],
   },
   ardeal: {
     select: ['ardeal/nem-tudom.mp3', 'ardeal/ce-cauti.mp3', 'ardeal/inainte-munca.mp3'],
-    taunt: ['ardeal/ce-cauti.mp3'],
-    scandal: ['ardeal/nem-tudom.mp3', 'ardeal/nu-fac-nimic.mp3'],
-    drink: ['ardeal/palinca-hai.mp3'],
+    taunt: ['ardeal/ce-cauti.mp3', 'common/vorbeste-frumos.mp3', 'common/pregatiti.mp3'],
+    scandal: ['ardeal/nem-tudom.mp3', 'ardeal/nu-fac-nimic.mp3', 'common/suntem-razna.mp3'],
+    drink: ['ardeal/palinca-hai.mp3', 'common/umbla-random.mp3'],
     build: ['ardeal/palinca-hai.mp3', 'ardeal/maine-cafa.mp3', 'ardeal/inainte-munca.mp3'],
-    move: ['ardeal/maine-cafa.mp3', 'ardeal/inainte-munca.mp3'],
+    built: ['common/biserica.mp3', 'common/dam-drumul.mp3'],
+    move: ['ardeal/maine-cafa.mp3', 'ardeal/inainte-munca.mp3', 'ardeal/maine-ne-apucam.mp3', 'common/mai-aproape.mp3'],
     wood: ['ardeal/maine-cafa.mp3', 'ardeal/inainte-munca.mp3'],
     plums: ['ardeal/palinca-hai.mp3', 'ardeal/nu-fac-nimic.mp3'],
+    attack: ['common/pregatiti.mp3', 'common/luptam-turcii.mp3', 'common/chef-ucid.mp3'],
+    era: ['common/tara-unita.mp3', 'common/dam-drumul.mp3'],
+    win: ['common/tara-unita.mp3'],
   },
   tara: {
     select: ['tara/da-boss.mp3', 'tara/sa-stie.mp3', 'tara/hai-baiatule.mp3'],
-    move: ['tara/da-boss.mp3', 'tara/hai-baiatule.mp3', 'tara/nu-ne-batem.mp3'],
+    move: ['tara/da-boss.mp3', 'tara/hai-baiatule.mp3', 'tara/nu-ne-batem.mp3', 'common/mai-aproape.mp3'],
     wood: ['tara/da-boss.mp3', 'tara/hai-producem.mp3', 'tara/auras-munca.mp3'],
     plums: ['tara/auras-munca.mp3', 'tara/hai-producem.mp3', 'tara/da-boss.mp3'],
-    build: ['tara/facem-janica.mp3', 'tara/faliment.mp3', 'tara/hai-producem.mp3'],
-    built: ['tara/facem-janica.mp3', 'tara/sa-stie.mp3'],
+    build: ['tara/facem-janica.mp3', 'tara/faliment.mp3', 'tara/hai-producem.mp3', 'tara/mall-tarani.mp3'],
+    built: ['tara/facem-janica.mp3', 'tara/sa-stie.mp3', 'tara/mall-tarani.mp3', 'common/biserica.mp3'],
     bribe: ['tara/facem-janica.mp3', 'tara/faliment.mp3'],
-    attack: ['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/natia-matii.mp3', 'tara/sa-stie.mp3'],
-    taunt: ['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/ce-fata-are.mp3', 'tara/sa-stie.mp3'],
-    scandal: ['tara/ce-fata-are.mp3', 'tara/natia-matii.mp3', 'tara/faliment.mp3', 'tara/nu-ne-batem.mp3'],
+    attack: [
+      'tara/baga-sabia.mp3',
+      'tara/sabia-teaca-nsfw.mp3',
+      'tara/natia-matii.mp3',
+      'tara/sa-stie.mp3',
+      'common/puterea-intimidarii.mp3',
+      'common/pregatiti.mp3',
+      'common/luptam-turcii.mp3',
+    ],
+    taunt: [
+      'tara/baga-sabia.mp3',
+      'tara/sabia-teaca-nsfw.mp3',
+      'tara/ce-fata-are.mp3',
+      'tara/sa-stie.mp3',
+      'common/puterea-intimidarii.mp3',
+      'common/vorbeste-frumos.mp3',
+    ],
+    scandal: [
+      'tara/ce-fata-are.mp3',
+      'tara/natia-matii.mp3',
+      'tara/faliment.mp3',
+      'tara/nu-ne-batem.mp3',
+      'common/suntem-razna.mp3',
+      'common/umbla-random.mp3',
+    ],
+    drink: ['common/umbla-random.mp3', 'common/suntem-razna.mp3'],
+    era: ['common/tara-unita.mp3', 'common/dam-drumul.mp3'],
+    win: ['common/tara-unita.mp3'],
   },
   oltenia: {
-    select: ['tara/hai-baiatule.mp3', 'tara/sa-stie.mp3'],
-    move: ['tara/hai-baiatule.mp3', 'tara/auras-munca.mp3'],
+    select: ['oltenia/toata-lumea.mp3', 'tara/hai-baiatule.mp3', 'tara/sa-stie.mp3'],
+    move: ['oltenia/patru-ore.mp3', 'common/mai-aproape.mp3', 'tara/hai-baiatule.mp3', 'tara/auras-munca.mp3'],
     wood: ['tara/hai-producem.mp3', 'tara/auras-munca.mp3'],
     plums: ['tara/auras-munca.mp3', 'tara/hai-producem.mp3'],
     build: ['tara/facem-janica.mp3', 'tara/sa-stie.mp3'],
-    built: ['tara/sa-stie.mp3', 'tara/facem-janica.mp3'],
-    attack: ['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/natia-matii.mp3'],
-    taunt: ['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/ce-fata-are.mp3'],
-    scandal: ['tara/ce-fata-are.mp3', 'tara/natia-matii.mp3'],
+    built: ['tara/sa-stie.mp3', 'tara/facem-janica.mp3', 'common/biserica.mp3'],
+    attack: [
+      'oltenia/toata-lumea.mp3',
+      'tara/baga-sabia.mp3',
+      'tara/sabia-teaca-nsfw.mp3',
+      'tara/natia-matii.mp3',
+      'common/chef-ucid.mp3',
+      'common/luptam-turcii.mp3',
+    ],
+    taunt: ['oltenia/toata-lumea.mp3', 'tara/baga-sabia.mp3', 'tara/ce-fata-are.mp3', 'common/vorbeste-frumos.mp3'],
+    scandal: ['tara/ce-fata-are.mp3', 'tara/natia-matii.mp3', 'common/suntem-razna.mp3'],
+    drink: ['common/umbla-random.mp3'],
+    era: ['common/tara-unita.mp3', 'common/dam-drumul.mp3'],
+    win: ['oltenia/toata-lumea.mp3', 'common/tara-unita.mp3'],
+  },
+  dobrogea: {
+    select: ['dobrogea/modul-practice.mp3', 'dobrogea/prinzi-regulile.mp3', 'common/pregatiti.mp3'],
+    move: ['common/mai-aproape.mp3', 'dobrogea/prinzi-regulile.mp3'],
+    build: ['common/dam-drumul.mp3'],
+    built: ['common/biserica.mp3', 'common/dam-drumul.mp3'],
+    attack: ['common/pregatiti.mp3', 'common/luptam-turcii.mp3', 'common/chef-ucid.mp3'],
+    taunt: ['dobrogea/modul-practice.mp3', 'common/vorbeste-frumos.mp3'],
+    scandal: ['common/suntem-razna.mp3', 'common/umbla-random.mp3'],
+    drink: ['common/umbla-random.mp3'],
+    era: ['common/dam-drumul.mp3', 'common/tara-unita.mp3'],
+    win: ['common/tara-unita.mp3'],
   },
 };
 
@@ -172,6 +239,7 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
     if (lower.includes('cap de bour')) return 'moldova/cap-de-bour.mp3';
     if (lower.includes('vânt')) return 'moldova/vint.mp3';
     if (lower.includes('metal')) return 'moldova/metal-stefan.mp3';
+    if (lower.includes('auraș') || lower.includes('steag')) return 'moldova/auras-steag.mp3';
   }
   if (ctx.faction === 'moldova') {
     if (lower.includes('și vrei')) {
@@ -201,13 +269,20 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
     if (lower.includes('cauți')) return 'ardeal/ce-cauti.mp3';
     if (lower.includes('înainte de munc')) return 'ardeal/inainte-munca.mp3';
     if (lower.includes('pălinc') || lower.includes('cunoaștem')) return 'ardeal/palinca-hai.mp3';
-    if (lower.includes('cafă') || lower.includes('mâine')) return 'ardeal/maine-cafa.mp3';
+    if (lower.includes('cafă') || lower.includes('mâine ne apucăm')) {
+      return lower.includes('apucăm') ? 'ardeal/maine-ne-apucam.mp3' : 'ardeal/maine-cafa.mp3';
+    }
+    if (lower.includes('mâine')) return 'ardeal/maine-cafa.mp3';
     if (lower.includes('moldoven')) return 'ardeal/nu-fac-nimic.mp3';
   } else if (ctx.faction === 'tara' || ctx.faction === 'oltenia') {
+    if (ctx.faction === 'oltenia' && lower.includes('patru ore')) return 'oltenia/patru-ore.mp3';
+    if (ctx.faction === 'oltenia' && lower.includes('toată lumea')) return 'oltenia/toata-lumea.mp3';
+    if (ctx.faction === 'tara' && lower.includes('mall')) return 'tara/mall-tarani.mp3';
     if (lower.includes('boss')) return 'tara/da-boss.mp3';
     if (lower.includes('să știe')) return 'tara/sa-stie.mp3';
     if (lower.includes('faliment')) return 'tara/faliment.mp3';
     if (lower.includes('facem') && !lower.includes('producem')) return 'tara/facem-janica.mp3';
+    if (lower.includes('auraș') && !lower.includes('steag')) return 'tara/auras-munca.mp3';
     if (lower.includes('auraș')) return 'tara/auras-munca.mp3';
     if (lower.includes('producem')) return 'tara/hai-producem.mp3';
     if (lower.includes('băiatule')) return 'tara/hai-baiatule.mp3';
@@ -217,6 +292,11 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
       return pickDistinct(['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/natia-matii.mp3'], avoidClip, roll);
     }
   }
+  if (lower.includes('eminescu')) return 'moldova/eminescu.mp3';
+  if (lower.includes('intimidăr')) return 'common/puterea-intimidarii.mp3';
+  if (lower.includes('biseric') && ctx.kind !== 'die') return 'common/biserica.mp3';
+  if (lower.includes('turc') && ctx.kind === 'attack') return 'common/luptam-turcii.mp3';
+  if (lower.includes('random') || (ctx.kind === 'drink' && lower.includes('îmbat'))) return 'common/umbla-random.mp3';
   const pool = VOICE_CLIPS[ctx.faction]?.[ctx.kind];
   return pool ? pickDistinct(pool, avoidClip, roll) : undefined;
 }

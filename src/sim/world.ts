@@ -441,6 +441,8 @@ export type SimEvent =
       readonly ability: AbilityId;
       readonly unitId: number;
       readonly count: number;
+      /** Enemies newly touched by splash/crowd abilities (used by campaign objectives, e.g. palinca). */
+      readonly enemiesAffected?: number;
     }
   | { readonly type: 'haraci'; readonly faction: FactionId; readonly amount: number }
   | { readonly type: 'haraciPaid'; readonly faction: FactionId; readonly amount: number }
@@ -487,7 +489,8 @@ export type SimEvent =
       readonly toFaction: FactionId;
       readonly priestId: number;
     }
-  | { readonly type: 'won'; readonly faction: FactionId; readonly reason?: 'conquest' | 'faith' };
+  | { readonly type: 'faithCompleted'; readonly faction: FactionId }
+  | { readonly type: 'won'; readonly faction: FactionId; readonly reason?: 'conquest' | 'faith' | 'campaign' };
 
 export interface WorldOptions {
   readonly seed: number;
@@ -501,6 +504,16 @@ export interface WorldOptions {
   readonly mapScale?: number;
   /** Whether to spawn Principatul Oltenia at Craiova in 5-faction mode. */
   readonly includeOltenia?: boolean;
+  /** Campaign mode: disables automatic Conquest & Faith game-overs (delegated to CampaignRunner). */
+  readonly campaignMode?: boolean;
+  /** Optional subset of playable factions to spawn in setupRomania(); defaults to 4 or 5 factions. */
+  readonly activeFactions?: readonly FactionId[];
+  /** Optional per-faction starting place overrides (e.g. M7 Tara -> 'bucuresti' instead of 'targoviste'). */
+  readonly startPlaces?: Readonly<Partial<Record<FactionId, keyof typeof PLACES>>>;
+  /** Symmetric allied faction pairs initialized at match start. */
+  readonly allies?: readonly (readonly [FactionId, FactionId])[];
+  /** Whether Faith Victory (500 Credință + 60s countdown) is active. Default: true. */
+  readonly allowFaithVictory?: boolean;
 }
 
 export interface WorldSnapshot {
@@ -510,10 +523,16 @@ export interface WorldSnapshot {
   readonly peaceful?: boolean;
   readonly mapScale?: number;
   readonly includeOltenia?: boolean;
+  readonly campaignMode?: boolean;
+  readonly activeFactions?: readonly FactionId[];
+  readonly startPlaces?: Readonly<Partial<Record<FactionId, keyof typeof PLACES>>>;
+  readonly allyMask?: Record<FactionId, number>;
+  readonly allowFaithVictory?: boolean;
+  readonly faithCompletedFired?: Record<FactionId, boolean>;
   readonly tick: number;
   readonly nextId: number;
   readonly winner: FactionId | null;
-  readonly winReason?: 'conquest' | 'faith' | null;
+  readonly winReason?: 'conquest' | 'faith' | 'campaign' | null;
   readonly rngState: number;
   readonly stock: Record<FactionId, StockSnapshot>;
   readonly faithFrac?: Record<FactionId, number>;
@@ -554,6 +573,14 @@ export class World {
   readonly mapScale: number;
   readonly includeOltenia: boolean;
   readonly peaceful: boolean;
+  readonly campaignMode: boolean;
+  readonly activeFactions?: readonly FactionId[];
+  readonly startPlaces?: Readonly<Partial<Record<FactionId, keyof typeof PLACES>>>;
+  readonly allowFaithVictory: boolean;
+  /** Symmetric per-faction alliance bitmask using `fogFactionBit(faction)`. */
+  readonly allyMask: Record<FactionId, number> = perFaction(() => 0);
+  /** Guard ensuring campaign Faith completion fires once per eligible streak. */
+  readonly faithCompletedFired: Record<FactionId, boolean> = perFaction(() => false);
   readonly units: Unit[] = [];
   readonly buildings: Building[] = [];
   readonly stock: Record<FactionId, Stock> = perFaction(() => ({ lemn: 50, prune: 30, palinca: 0, credinta: 0 }));
@@ -584,7 +611,7 @@ export class World {
   /** The winning faction, if the match has concluded. */
   winner: FactionId | null = null;
   /** How the match was won. */
-  winReason: 'conquest' | 'faith' | null = null;
+  winReason: 'conquest' | 'faith' | 'campaign' | null = null;
   tick = 0;
 
   /** Building id occupying each tile, 0 if none. */
@@ -604,12 +631,19 @@ export class World {
     this.mapScale = options.mapScale ?? 1;
     this.includeOltenia = options.includeOltenia ?? false;
     this.peaceful = options.peaceful ?? false;
+    this.campaignMode = options.campaignMode ?? false;
+    this.activeFactions = options.activeFactions ? [...options.activeFactions] : undefined;
+    this.startPlaces = options.startPlaces ? { ...options.startPlaces } : undefined;
+    this.allowFaithVictory = options.allowFaithVictory ?? true;
     this.hasCustomMap = Boolean(options.map);
     this.map = options.map ?? generateRomania(options.seed, this.mapScale);
     this.occupant = new Int32Array(this.map.width * this.map.height);
     this.fog = new FogOfWar(this.map.width, this.map.height);
     this.rng = new Rng(options.seed);
     this.haraciOn = options.haraci ?? !options.map;
+    if (options.allies) {
+      for (const [a, b] of options.allies) this.setAllied(a, b, true);
+    }
     if (!options.map && !skipSetup) this.setupRomania();
     if (!skipSetup) this.ensureFog();
   }
@@ -623,6 +657,12 @@ export class World {
       peaceful: this.peaceful,
       mapScale: this.mapScale,
       includeOltenia: this.includeOltenia,
+      campaignMode: this.campaignMode,
+      activeFactions: this.activeFactions ? [...this.activeFactions] : undefined,
+      startPlaces: this.startPlaces ? { ...this.startPlaces } : undefined,
+      allyMask: perFaction((f) => this.allyMask[f]),
+      allowFaithVictory: this.allowFaithVictory,
+      faithCompletedFired: perFaction((f) => this.faithCompletedFired[f]),
       tick: this.tick,
       nextId: this.nextId,
       winner: this.winner,
@@ -700,6 +740,10 @@ export class World {
         peaceful: snap.peaceful ?? false,
         mapScale: snap.mapScale ?? 1,
         includeOltenia: snap.includeOltenia ?? false,
+        campaignMode: snap.campaignMode ?? false,
+        activeFactions: snap.activeFactions,
+        startPlaces: snap.startPlaces,
+        allowFaithVictory: snap.allowFaithVictory ?? true,
       },
       true,
     );
@@ -718,6 +762,10 @@ export class World {
     world.winReason = snap.winReason ?? (snap.winner !== null ? 'conquest' : null);
     world.rng.setState(snap.rngState);
     for (const f of ALL_FACTION_IDS) {
+      if (snap.allyMask?.[f] !== undefined) world.allyMask[f] = snap.allyMask[f];
+      if (snap.faithCompletedFired?.[f] !== undefined) {
+        world.faithCompletedFired[f] = Boolean(snap.faithCompletedFired[f]);
+      }
       if (snap.stock[f]) world.stock[f] = { ...snap.stock[f], credinta: snap.stock[f].credinta ?? 0 };
       world.faithFrac[f] = snap.faithFrac?.[f] ?? 0;
       world.blessingCooldown[f] = snap.blessingCooldown?.[f] ?? 0;
@@ -788,14 +836,19 @@ export class World {
   /** 1600: Alba Iulia, Iași, Târgoviște, Constanța (and Craiova when Oltenia joins). */
   private setupRomania(): void {
     const s = this.mapScale;
-    const starts: [FactionId, { x: number; y: number }][] = [
-      ['ardeal', placeTile(PLACES.albaIulia, s)],
-      ['moldova', placeTile(PLACES.iasi, s)],
-      ['tara', placeTile(PLACES.targoviste, s)],
-      ['dobrogea', placeTile(PLACES.constanta, s)],
+    const allStarts: readonly [Exclude<FactionId, 'otomani'>, keyof typeof PLACES][] = [
+      ['ardeal', 'albaIulia'],
+      ['moldova', 'iasi'],
+      ['tara', 'targoviste'],
+      ['dobrogea', 'constanta'],
+      ['oltenia', 'craiova'],
     ];
-    if (this.includeOltenia) starts.push(['oltenia', placeTile(PLACES.craiova, s)]);
-    for (const [faction, town] of starts) {
+    const starts = this.activeFactions
+      ? allStarts.filter(([f]) => this.activeFactions!.includes(f))
+      : allStarts.filter(([f]) => f !== 'oltenia' || this.includeOltenia);
+    for (const [faction, defaultPlace] of starts) {
+      const placeKey = this.startPlaces?.[faction] ?? defaultPlace;
+      const town = placeTile(PLACES[placeKey], s);
       const site = nearestTile(this.map, town.x - 1, town.y - 1, (_i, x, y) => this.canPlace('curte', x, y));
       const cx = site % this.map.width;
       const cy = (site - cx) / this.map.width;
@@ -1318,11 +1371,58 @@ export class World {
     );
   }
 
+  /** True when `a` and `b` are the same faction or share a symmetric alliance. */
+  areAllies(a: FactionId, b: FactionId): boolean {
+    return a === b || (this.allyMask[a] & fogFactionBit(b)) !== 0;
+  }
+
+  /** True when `a` and `b` are not allied. */
+  areHostile(a: FactionId, b: FactionId): boolean {
+    return !this.areAllies(a, b);
+  }
+
+  /** Set or clear a symmetric alliance between `a` and `b`, cancelling mutual attack/convert orders when allied. */
+  setAllied(a: FactionId, b: FactionId, allied: boolean): void {
+    if (a === b) return;
+    const bitA = fogFactionBit(a);
+    const bitB = fogFactionBit(b);
+    if (allied) {
+      this.allyMask[a] |= bitB;
+      this.allyMask[b] |= bitA;
+      for (const u of this.units) {
+        if (u.faction !== a && u.faction !== b) continue;
+        const otherFaction = u.faction === a ? b : a;
+        if (u.order.type === 'attack') {
+          const cur = this.getUnit(u.order.current) ?? this.getBuilding(u.order.current);
+          const tgt = this.getUnit(u.order.target) ?? this.getBuilding(u.order.target);
+          if (cur?.faction === otherFaction || tgt?.faction === otherFaction) {
+            u.order = { type: 'idle' };
+            u.path.length = 0;
+            u.chantLeft = 0;
+            u.chantTargetId = 0;
+          }
+        } else if (u.order.type === 'convert') {
+          const tgt = this.getUnit(u.order.targetId);
+          if (tgt?.faction === otherFaction) {
+            u.order = { type: 'idle' };
+            u.path.length = 0;
+            u.chantLeft = 0;
+            u.chantTargetId = 0;
+          }
+        }
+      }
+    } else {
+      this.allyMask[a] &= ~bitB;
+      this.allyMask[b] &= ~bitA;
+    }
+  }
+
   /** What an 'act' command from this faction would do at a tile. */
   describeTarget(faction: FactionId, tx: number, ty: number): ActKind {
     const building = this.buildingAt(tx, ty);
     if (building) {
-      if (building.faction !== faction) return 'attack';
+      if (this.areHostile(faction, building.faction)) return 'attack';
+      if (building.faction !== faction) return 'move';
       if (!building.done) return 'build';
       if (building.kind === 'livada' && building.hp >= building.maxHp) return 'plums';
       if (building.hp < building.maxHp) return 'build';
@@ -1470,6 +1570,133 @@ export class World {
     return building;
   }
 
+  /** Set a faction's era deterministically (clamped to `[0, LAST_ERA]`). */
+  setFactionEra(faction: FactionId, era: number): void {
+    const clamped = Math.max(0, Math.min(LAST_ERA, Math.floor(era)));
+    this.era[faction] = clamped;
+    if (faction === 'tara' && clamped >= LAST_ERA) {
+      for (const u of this.units) {
+        if (u.faction === 'tara' && u.kind === 'calaras' && u.hp > 0) {
+          u.speed = this.effectiveSpeedFor('tara', 'calaras');
+        }
+      }
+    }
+    this.markFogDirty(faction);
+  }
+
+  /** Merge integer resource amounts into `this.stock[faction]`. */
+  setFactionStock(faction: FactionId, stock: Partial<Stock>): void {
+    const target = this.stock[faction];
+    if (stock.lemn !== undefined) target.lemn = Math.max(0, Math.floor(stock.lemn));
+    if (stock.prune !== undefined) target.prune = Math.max(0, Math.floor(stock.prune));
+    if (stock.palinca !== undefined) target.palinca = Math.max(0, Math.floor(stock.palinca));
+    if (stock.credinta !== undefined) target.credinta = Math.max(0, Math.floor(stock.credinta));
+  }
+
+  /**
+   * Deterministically place a campaign building near `(nearTx, nearTy)` ignoring initial Fog of War,
+   * preferring a 1-tile clearance margin around the footprint.
+   */
+  placeCampaignBuilding(
+    kind: BuildingKind,
+    faction: FactionId,
+    nearTx: number,
+    nearTy: number,
+    done = true,
+    maxRadius = 24,
+  ): Building | null {
+    if (isMonumentKind(kind) && !this.canBuild(faction, kind)) return null;
+    const size = BUILDINGS[kind].size;
+    const cx = Math.max(0, Math.min(this.map.width - 1, Math.floor(nearTx)));
+    const cy = Math.max(0, Math.min(this.map.height - 1, Math.floor(nearTy)));
+    let site = nearestTile(
+      this.map,
+      cx,
+      cy,
+      (_i, x, y) => {
+        for (let dy = -1; dy <= size; dy++) {
+          for (let dx = -1; dx <= size; dx++) {
+            if (this.buildingAt(x + dx, y + dy)) return false;
+          }
+        }
+        return this.canPlace(kind, x, y);
+      },
+      maxRadius,
+    );
+    if (site === -1) {
+      site = nearestTile(this.map, cx, cy, (_i, x, y) => this.canPlace(kind, x, y), maxRadius);
+    }
+    if (site === -1) return null;
+    const tx = site % this.map.width;
+    const ty = (site - tx) / this.map.width;
+    const building = this.placeBuilding(kind, faction, tx, ty, done);
+    this.ensureFog();
+    return building;
+  }
+
+  /**
+   * Spawn a persistent campaign wave around `(originTx, originTy)` and order `attackMove`
+   * toward `attackCourtOf`'s living court or `(targetTx, targetTy)`.
+   */
+  spawnCampaignWave(
+    faction: FactionId,
+    composition: ReadonlyArray<{ readonly kind: UnitKind; readonly count: number }>,
+    originTx: number,
+    originTy: number,
+    targetTx: number,
+    targetTy: number,
+    attackCourtOf?: FactionId,
+  ): Unit[] {
+    const fCode = factionCode(faction);
+    const ox = Math.max(0, Math.min(this.map.width - 1, Math.floor(originTx)));
+    const oy = Math.max(0, Math.min(this.map.height - 1, Math.floor(originTy)));
+    const court = attackCourtOf ? this.courtOf(attackCourtOf) : undefined;
+    const destTx = court ? court.tx : Math.max(0, Math.min(this.map.width - 1, Math.floor(targetTx)));
+    const destTy = court ? court.ty : Math.max(0, Math.min(this.map.height - 1, Math.floor(targetTy)));
+
+    const taken = new Set<number>();
+    for (const u of this.units) taken.add(this.tileOf(u));
+    const spawned: Unit[] = [];
+
+    for (const { kind, count } of composition) {
+      for (let i = 0; i < count; i++) {
+        const spot = nearestPassable(this.map, ox, oy, taken, fCode);
+        if (spot === -1) break;
+        taken.add(spot);
+        const sx = spot % this.map.width;
+        const sy = (spot - sx) / this.map.width;
+        const unit = this.spawnUnit(faction, sx, sy, kind);
+        unit.expires = 0;
+        spawned.push(unit);
+      }
+    }
+    if (spawned.length > 0) {
+      this.orderAttackMove(spawned, destTx, destTy);
+    }
+    this.ensureFog();
+    return spawned;
+  }
+
+  /** Trigger an immediate Porte Haraci demand if `faction` pays tribute and has no active debt. */
+  demandHaraci(faction: FactionId, extraAmount = 0): boolean {
+    if (!FACTIONS[faction].paysHaraci) return false;
+    const owed = this.haraci[faction];
+    if (owed.due > 0 || !this.courtOf(faction)) return false;
+    owed.amount = Math.max(0, HARACI_BASE + HARACI_STEP * owed.asked + Math.floor(extraAmount));
+    owed.asked++;
+    owed.due = HARACI_DEADLINE + (this.hasTech(faction, 'clopot_alarma') ? 150 : 0);
+    this.events.push({ type: 'haraci', faction, amount: owed.amount });
+    return true;
+  }
+
+  /** Conclude a campaign match with an explicit winner and winReason. */
+  setCampaignOutcome(winner: FactionId, reason: 'conquest' | 'faith' | 'campaign' = 'campaign'): void {
+    if (this.winner !== null) return;
+    this.winner = winner;
+    this.winReason = reason;
+    this.events.push({ type: 'won', faction: winner, reason });
+  }
+
   // --- Stepping ---------------------------------------------------------------
 
   /** Queue a command; it takes effect at the start of the next step. */
@@ -1551,7 +1778,7 @@ export class World {
         break;
       case 'attack': {
         const target = this.resolve(command.targetId);
-        if (!target || (target.unit ?? target.building).faction === command.faction) break;
+        if (!target || !this.areHostile(command.faction, (target.unit ?? target.building).faction)) break;
         for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderAttack(unit, command.targetId);
         break;
       }
@@ -1635,7 +1862,7 @@ export class World {
         break;
       case 'convert': {
         const target = this.getUnit(command.targetId);
-        if (!target || target.hp <= 0 || target.faction === command.faction) break;
+        if (!target || target.hp <= 0 || !this.areHostile(command.faction, target.faction)) break;
         for (const unit of this.ownUnits(command.faction, command.unitIds)) {
           if (unit.kind === 'preot') this.orderConvert(unit, target.id);
         }
@@ -1856,11 +2083,13 @@ export class World {
       ticks = Math.max(1, Math.floor((ticks * (100 - timeDiscount)) / 100));
     }
     building.researchLeft = ticks;
-    building.researchTarget = targetFaction ?? this.pickRivalTarget(faction);
+    building.researchTarget =
+      (targetFaction && this.areHostile(faction, targetFaction) ? targetFaction : undefined) ??
+      this.pickRivalTarget(faction);
   }
 
   private pickRivalTarget(faction: FactionId): FactionId | undefined {
-    const rivals = this.alive().filter((f) => f !== faction);
+    const rivals = this.alive().filter((f) => this.areHostile(faction, f));
     if (rivals.length === 0) return undefined;
     return rivals.find((f) => isRival(faction, f)) ?? rivals[0];
   }
@@ -1869,7 +2098,9 @@ export class World {
     const techId = building.researching;
     if (!techId) return;
     const faction = building.faction;
-    const target = building.researchTarget ?? this.pickRivalTarget(faction);
+    const rawTarget =
+      building.researchTarget && this.areHostile(faction, building.researchTarget) ? building.researchTarget : undefined;
+    const target = rawTarget ?? this.pickRivalTarget(faction);
     building.researching = null;
     building.researchLeft = 0;
     building.researchTarget = undefined;
@@ -2130,17 +2361,26 @@ export class World {
       const enemyDrink = doubleRefined ? Math.floor(ENEMY_DRINK_TICKS * 1.5) : ENEMY_DRINK_TICKS;
       const buffDur = doubleRefined ? Math.floor(BUFF_TICKS * 1.5) : BUFF_TICKS;
       const own = this.units.filter((u) => u.faction === faction);
+      let enemiesAffected = 0;
       for (const enemy of this.units) {
-        if (enemy.faction === faction || enemy.scandalImmune > 0 || enemy.blessedTicks > 0) continue;
+        if (!this.areHostile(faction, enemy.faction) || enemy.scandalImmune > 0 || enemy.blessedTicks > 0) continue;
         if (own.some((u) => distSq(u.x, u.y, enemy.x, enemy.y) <= DRINK_RADIUS * DRINK_RADIUS)) {
           enemy.drink = enemyDrink;
+          enemiesAffected++;
         }
       }
       for (const unit of own) {
         if (unit.scandalImmune === 0 && unit.blessedTicks === 0) unit.drink = DRINK_TICKS;
       }
       this.buff[faction] = DRINK_TICKS + buffDur;
-      this.events.push({ type: 'ability', faction, ability: 'palinca', unitId: own[0]?.id ?? 0, count: own.length });
+      this.events.push({
+        type: 'ability',
+        faction,
+        ability: 'palinca',
+        unitId: own[0]?.id ?? 0,
+        count: own.length,
+        enemiesAffected,
+      });
     } else if (def.id === 'iures') {
       const own = this.units.filter((u) => u.faction === faction);
       for (const unit of own) {
@@ -2167,7 +2407,7 @@ export class World {
       const feeMult = Math.max(1, this.monumentMax(faction, (p) => p.plajaFeeMultiplier));
       let tourists = 0;
       for (const enemy of this.units) {
-        if (enemy.faction === faction || !isFighter(enemy.kind)) continue;
+        if (!this.areHostile(faction, enemy.faction) || !isFighter(enemy.kind)) continue;
         if (distSq(cx, cy, enemy.x, enemy.y) > radius * radius) continue;
         enemy.stun = BEACH_STUN;
         tourists++;
@@ -2179,7 +2419,7 @@ export class World {
       const taunter = unitId === undefined ? undefined : this.getUnit(unitId);
       if (!taunter || taunter.faction !== faction) return;
       for (const enemy of this.units) {
-        if (enemy.faction === faction || !isFighter(enemy.kind) || enemy.kind === 'preot') continue;
+        if (!this.areHostile(faction, enemy.faction) || !isFighter(enemy.kind) || enemy.kind === 'preot') continue;
         if (distSq(taunter.x, taunter.y, enemy.x, enemy.y) > TAUNT_RADIUS * TAUNT_RADIUS) continue;
         const target = enemy.order.type === 'attack' ? enemy.order.target : taunter.id;
         enemy.order = { type: 'attack', target, current: taunter.id, lock: TAUNT_TICKS, repath: 0 };
@@ -2262,7 +2502,7 @@ export class World {
   private orderAttack(unit: Unit, targetId: number): void {
     if (unit.kind === 'preot') {
       const target = this.resolve(targetId);
-      if (target?.unit && target.unit.faction !== unit.faction) {
+      if (target?.unit && this.areHostile(unit.faction, target.unit.faction)) {
         this.orderConvert(unit, target.unit.id);
       }
       return;
@@ -2681,7 +2921,7 @@ export class World {
       let bestB = 0;
       let bestBD = 0;
       for (const b of this.buildings) {
-        if (b.faction === unit.faction || b.hp <= 0) continue;
+        if (!this.areHostile(unit.faction, b.faction) || b.hp <= 0) continue;
         const d = this.reachSq(unit, { building: b });
         if (d > limit) continue;
         if (bestB === 0 || d < bestBD) {
@@ -2695,7 +2935,7 @@ export class World {
     let bestD = 0;
     let bestRank = 3;
     for (const other of this.units) {
-      if (other.faction === unit.faction || other.hp <= 0) continue;
+      if (!this.areHostile(unit.faction, other.faction) || other.hp <= 0) continue;
       if (fightersOnly && !isFighter(other.kind)) continue;
       const d = distSq(unit.x, unit.y, other.x, other.y);
       if (d > limit) continue;
@@ -2708,7 +2948,7 @@ export class World {
     }
     if (best !== 0 || unitsOnly || !preferUnits) return best;
     for (const b of this.buildings) {
-      if (b.faction === unit.faction || b.hp <= 0) continue;
+      if (!this.areHostile(unit.faction, b.faction) || b.hp <= 0) continue;
       const d = this.reachSq(unit, { building: b });
       if (d > limit) continue;
       if (best === 0 || d < bestD) {
@@ -2724,7 +2964,7 @@ export class World {
     let best = 0;
     let bestD = 0;
     for (const other of this.units) {
-      if (other.faction === unit.faction || other.hp <= 0) continue;
+      if (!this.areHostile(unit.faction, other.faction) || other.hp <= 0) continue;
       const d = distSq(unit.x, unit.y, other.x, other.y);
       if (d <= limit && (best === 0 || d < bestD)) {
         best = other.id;
@@ -2798,7 +3038,7 @@ export class World {
 
   private stepConvert(unit: Unit, order: Extract<Order, { type: 'convert' }>): void {
     const target = this.getUnit(order.targetId);
-    if (!target || target.hp <= 0 || target.faction === unit.faction) {
+    if (!target || target.hp <= 0 || !this.areHostile(unit.faction, target.faction)) {
       unit.chantLeft = 0;
       unit.chantTargetId = 0;
       unit.order = { type: 'idle' };
@@ -2855,7 +3095,7 @@ export class World {
         target.speedBoost = Math.max(target.speedBoost, 100);
       }
       for (const other of this.units) {
-        if (other.faction !== unit.faction) continue;
+        if (!this.areAllies(unit.faction, other.faction)) continue;
         if (other.order.type === 'attack') {
           if (other.order.target === target.id) {
             other.order = { type: 'idle' };
@@ -2891,7 +3131,7 @@ export class World {
   private stepAttack(unit: Unit, order: Extract<Order, { type: 'attack' }>): void {
     if (unit.kind === 'preot') {
       const target = this.resolve(order.current) ?? this.resolve(order.target);
-      if (target?.unit && target.unit.faction !== unit.faction) {
+      if (target?.unit && this.areHostile(unit.faction, target.unit.faction)) {
         this.orderConvert(unit, target.unit.id);
       } else {
         unit.order = { type: 'idle' };
@@ -2901,13 +3141,13 @@ export class World {
     }
     if (order.lock > 0) order.lock--;
     let current = this.resolve(order.current);
-    if (current && (current.unit ?? current.building).faction === unit.faction) current = undefined;
+    if (current && !this.areHostile(unit.faction, (current.unit ?? current.building).faction)) current = undefined;
     if (!current) {
       // What he was fighting is gone (or converted): back to the original target, if any.
       order.lock = 0;
       order.current = order.target;
       current = this.resolve(order.target);
-      if (current && (current.unit ?? current.building).faction === unit.faction) current = undefined;
+      if (current && !this.areHostile(unit.faction, (current.unit ?? current.building).faction)) current = undefined;
     }
     // On the way to a building, defenders come first — but an army on a siege
     // leaves the peasants alone. Siege units (preferUnits=false) stay locked on buildings.
@@ -2985,7 +3225,7 @@ export class World {
   private hasEnemySmecherNearby(unit: Unit): boolean {
     const r2 = INTIMIDATION_RADIUS * INTIMIDATION_RADIUS;
     for (const u of this.units) {
-      if (u.hp <= 0 || u.faction === unit.faction || u.kind !== 'smecher') continue;
+      if (u.hp <= 0 || !this.areHostile(unit.faction, u.faction) || u.kind !== 'smecher') continue;
       const dx = u.x - unit.x;
       const dy = u.y - unit.y;
       if (dx * dx + dy * dy <= r2) return true;
@@ -3080,7 +3320,7 @@ export class World {
       const splashR2 = profile.splashSub * profile.splashSub;
       const unitSplashDmg = Math.max(1, damage >> 1);
       for (const eu of this.units) {
-        if (eu.hp <= 0 || eu.faction === attacker.faction) continue;
+        if (eu.hp <= 0 || !this.areHostile(attacker.faction, eu.faction)) continue;
         if (target.unit && eu.id === target.unit.id) continue;
         if (distSq(impactX, impactY, eu.x, eu.y) <= splashR2) {
           this.applyUnitDamage(eu, unitSplashDmg, true);
@@ -3088,7 +3328,7 @@ export class World {
       }
       const bldgSplashDmg = Math.max(1, Math.floor(buildingDmg / 2));
       for (const eb of this.buildings) {
-        if (eb.hp <= 0 || eb.faction === attacker.faction) continue;
+        if (eb.hp <= 0 || !this.areHostile(attacker.faction, eb.faction)) continue;
         if (target.building && eb.id === target.building.id) continue;
         const eSize = BUILDINGS[eb.kind].size;
         const nx = Math.min(Math.max(impactX, eb.tx * SUB), (eb.tx + eSize) * SUB);
@@ -3232,12 +3472,12 @@ export class World {
         const lost = Math.min(this.stock[owner].credinta, FAITH_CHURCH_LOSS);
         this.stock[owner].credinta -= lost;
         this.events.push({ type: 'churchDestroyed', faction: owner, lostFaith: lost });
-        if (
-          this.faithCountdown[owner] > 0 &&
-          (this.stock[owner].credinta < FAITH_VICTORY_GOAL || !this.hasFinishedChurch(owner))
-        ) {
-          this.faithCountdown[owner] = 0;
-          this.events.push({ type: 'faithCountdown', faction: owner, started: false });
+        if (this.stock[owner].credinta < FAITH_VICTORY_GOAL || !this.hasFinishedChurch(owner)) {
+          this.faithCompletedFired[owner] = false;
+          if (this.faithCountdown[owner] > 0) {
+            this.faithCountdown[owner] = 0;
+            this.events.push({ type: 'faithCountdown', faction: owner, started: false });
+          }
         }
       }
       const courtLeft = this.buildings.some((b) => b.faction === owner && b.kind === 'curte');
@@ -3257,6 +3497,7 @@ export class World {
         this.markFogDirty(faction);
       }
       this.haraci[faction].due = 0;
+      this.faithCompletedFired[faction] = false;
       if (this.faithCountdown[faction] > 0) {
         this.faithCountdown[faction] = 0;
         this.events.push({ type: 'faithCountdown', faction, started: false });
@@ -3264,7 +3505,7 @@ export class World {
       this.events.push({ type: 'eliminated', faction });
     }
     if (bridgeRemoved) this.rescueStrandedUnits();
-    if (fallen.length > 0 && this.winner === null) {
+    if (!this.campaignMode && fallen.length > 0 && this.winner === null) {
       const alive = this.alive();
       if (alive.length === 1) {
         this.winner = alive[0]!;
@@ -3692,7 +3933,7 @@ export class World {
         let bestEnemy: Unit | undefined;
         let bestD2 = range * range;
         for (const u of this.units) {
-          if (u.hp <= 0 || u.faction === building.faction) continue;
+          if (u.hp <= 0 || !this.areHostile(building.faction, u.faction)) continue;
           const d2 = distSq(center.x, center.y, u.x, u.y);
           if (d2 <= bestD2) {
             bestD2 = d2;
@@ -3886,7 +4127,7 @@ export class World {
         let skimmed = 0;
         for (const u of this.units) {
           if (skimmed >= 3) break;
-          if (u.hp <= 0 || u.faction === faction) continue;
+          if (u.hp <= 0 || !this.areHostile(faction, u.faction)) continue;
           if (distSq(center.x, center.y, u.x, u.y) > r2) continue;
           if (this.stock[u.faction].credinta > 0) this.stock[u.faction].credinta -= 1;
           stock.credinta += 1;
@@ -3927,9 +4168,31 @@ export class World {
   }
 
   private stepFaithVictory(): void {
-    if (this.peaceful || this.winner !== null) return;
+    if (this.peaceful || !this.allowFaithVictory || this.winner !== null) return;
     for (const f of PLAYABLE_FACTION_IDS) {
       const eligible = this.stock[f].credinta >= FAITH_VICTORY_GOAL && this.hasFinishedChurch(f);
+      if (this.campaignMode) {
+        if (!eligible) {
+          this.faithCompletedFired[f] = false;
+          if (this.faithCountdown[f] > 0) {
+            this.faithCountdown[f] = 0;
+            this.events.push({ type: 'faithCountdown', faction: f, started: false });
+          }
+          continue;
+        }
+        if (this.faithCompletedFired[f]) continue;
+        if (this.faithCountdown[f] === 0) {
+          this.faithCountdown[f] = FAITH_VICTORY_TICKS;
+          this.events.push({ type: 'faithCountdown', faction: f, started: true });
+        } else {
+          this.faithCountdown[f]--;
+          if (this.faithCountdown[f] === 0) {
+            this.faithCompletedFired[f] = true;
+            this.events.push({ type: 'faithCompleted', faction: f });
+          }
+        }
+        continue;
+      }
       if (eligible) {
         if (this.faithCountdown[f] === 0) {
           this.faithCountdown[f] = FAITH_VICTORY_TICKS;
@@ -4034,7 +4297,14 @@ export class World {
   /** Checksum of the full state; two clients in sync always agree on it. */
   checksum(): number {
     this.ensureFog();
-    const winReasonCode = this.winReason === 'faith' ? 2 : this.winReason === 'conquest' ? 1 : 0;
+    const winReasonCode =
+      this.winReason === 'campaign'
+        ? 3
+        : this.winReason === 'faith'
+          ? 2
+          : this.winReason === 'conquest'
+            ? 1
+            : 0;
     const values: number[] = [
       this.tick,
       this.peaceful ? 1 : 0,
@@ -4061,6 +4331,8 @@ export class World {
         this.debuffs[faction].dosar,
         this.debuffs[faction].panaCurent,
         this.researched[faction].length,
+        this.allyMask[faction],
+        this.faithCompletedFired[faction] ? 1 : 0,
       );
     }
     values.push(this.fog.exploredChecksum());

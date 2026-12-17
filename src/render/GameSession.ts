@@ -10,6 +10,7 @@ import {
   type BuildingKind,
   type TechId,
 } from '../data/buildings';
+import type { CampaignMissionId } from '../data/campaign';
 import { BRIBE_ERA, COURT_NAMES, ERAS, LAST_ERA } from '../data/eras';
 import { BLESSING_COST, CHURCHES, churchNameForEra, FAITH_VICTORY_GOAL, VEDENIE_COST } from '../data/churches';
 import {
@@ -36,7 +37,8 @@ import {
 } from '../data/military';
 import { REGION_NAMES } from '../data/romania';
 import type { CommandSink } from '../net/lockstep';
-import { clearSave, loadNickname, sanitizeNickname, saveGame, type SaveGame } from '../save';
+import { clearSave, loadNickname, recordMissionResult, sanitizeNickname, saveGame, type SaveGame } from '../save';
+import { CampaignRunner, createCampaignMatch, type CampaignEvent } from '../sim/campaign';
 import { nearestPassable, nearestTile } from '../sim/pathfinding';
 import {
   CAPITAL_TAX,
@@ -50,8 +52,9 @@ import {
   type SimEvent,
   type Unit,
 } from '../sim/world';
+import type { CampaignResultView } from '../ui/campaign';
 import type { ChronicleEntry } from '../ui/chronicle';
-import { Hud, type ActionButton } from '../ui/hud';
+import { Hud, type ActionButton, type HudObjectiveLine } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
 import { OFF_SCREEN_MARGIN, type RadialBuildingItem, type RadialMenuState } from '../ui/radialMenu';
 import { IsoRenderer, type PlacementPreview } from './IsoRenderer';
@@ -73,6 +76,8 @@ export interface GameOptions {
   readonly online?: { readonly seed: number; readonly humanFactions: readonly FactionId[] };
   /** Optional saved game to resume instead of starting from 1600. */
   readonly save?: SaveGame;
+  readonly missionId?: CampaignMissionId;
+  readonly onCampaignResult?: (result: CampaignResultView) => void;
   readonly sound?: SoundEngine;
   readonly onReturnToMenu?: () => void;
   /** Optional debug/benchmark flags from URL (`?perf=1`, `?showcase=1`, `?stress=200`). */
@@ -134,6 +139,8 @@ export class GameSession {
   private readonly food: string;
   private readonly drinks: boolean;
   private readonly initialSave?: SaveGame;
+  private readonly missionId?: CampaignMissionId;
+  private readonly onCampaignResult?: GameOptions['onCampaignResult'];
   private readonly sfx: SoundEngine;
   private readonly onReturnToMenu?: () => void;
   private readonly showPerf: boolean;
@@ -142,6 +149,8 @@ export class GameSession {
 
   private world!: World;
   private ais: SkirmishAi[] = [];
+  private campaign: CampaignRunner | null = null;
+  private campaignEndedEmitted = false;
   private renderer!: IsoRenderer;
   private hud!: Hud;
   private minimap!: Minimap;
@@ -188,7 +197,7 @@ export class GameSession {
     this.player = options.player;
     this.nickname = sanitizeNickname(options.nickname ?? options.save?.nickname ?? loadNickname());
     this.peaceful = options.peaceful;
-    this.difficulty = options.save?.difficulty ?? options.difficulty ?? 'normal';
+    this.difficulty = options.save?.campaign?.difficulty ?? options.save?.difficulty ?? options.difficulty ?? 'normal';
     this.mapScale = options.mapScale ?? (options.save ? (options.save.world.mapScale ?? 1) : 1.5);
     this.includeOltenia =
       options.includeOltenia ??
@@ -196,6 +205,8 @@ export class GameSession {
     this.commandSink = options.commandSink;
     this.online = options.online;
     this.initialSave = options.save;
+    this.missionId = options.missionId ?? options.save?.campaign?.missionId;
+    this.onCampaignResult = options.onCampaignResult;
     this.sfx = options.sound ?? new SoundEngine();
     this.onReturnToMenu = options.onReturnToMenu;
     this.food = FACTIONS[options.player].foodName.toLowerCase();
@@ -213,10 +224,16 @@ export class GameSession {
         peaceful: save.world.peaceful ?? save.peaceful,
       });
       this.ais = save.ais.map((s) => SkirmishAi.fromSnapshot(s));
+      this.campaign = save.campaign ? CampaignRunner.fromSnapshot(save.campaign) : null;
       this.goalReached = save.goalReached;
       this.lost = save.lost;
       this.taxed = save.taxed;
       this.faithGoalReached = this.peaceful && this.world.stock[this.player].credinta >= FAITH_VICTORY_GOAL;
+    } else if (this.missionId) {
+      const match = createCampaignMatch(this.missionId, this.difficulty);
+      this.world = match.world;
+      this.ais = match.ais;
+      this.campaign = match.campaign;
     } else {
       this.world = new World({
         seed: this.online?.seed ?? 1600,
@@ -467,16 +484,23 @@ export class GameSession {
     this.hud.toast(
       save
         ? 'Partidă reluată.'
-        : this.online
-          ? `Partidă online: tu ești ${FACTIONS[this.player].name}. Atinge un țăran, apoi o pădure.`
-          : 'Atinge un țăran, apoi o pădure, ca să taie lemne.',
+        : this.campaign
+          ? `M${this.campaign.mission.number} · ${this.campaign.mission.title}`
+          : this.online
+            ? `Partidă online: tu ești ${FACTIONS[this.player].name}. Atinge un țăran, apoi o pădure.`
+            : 'Atinge un țăran, apoi o pădure, ca să taie lemne.',
       now,
-      save ? 3000 : undefined,
+      save ? 3000 : this.campaign ? 4000 : undefined,
     );
+    if (!save && this.campaign) {
+      const introEvents = this.campaign.afterStep(this.world, []);
+      this.handleCampaignEvents(introEvents, now);
+    }
 
     if (import.meta.env.DEV || this.showPerf) {
       (window as unknown as Record<string, unknown>).__unirea = {
         world: this.world,
+        campaign: this.campaign,
         renderer: this.renderer,
         controls: this.renderer.controls,
         session: this,
@@ -488,6 +512,9 @@ export class GameSession {
             tick: this.world.tick,
             checksum: this.world.checksum(),
             player: this.player,
+            nickname: this.nickname,
+            difficulty: this.difficulty,
+            missionId: this.campaign?.mission.id ?? null,
             units: this.world.units.length,
             buildings: this.world.buildings.length,
             stock: { ...this.world.stock[this.player] },
@@ -664,6 +691,13 @@ export class GameSession {
         this.commandSink?.afterStep(this.world);
         if (this.world.tick % AI_THINK_EVERY === 0) {
           for (const ai of this.ais) ai.think(this.world);
+        }
+        const tickEvents = this.world.drainEvents();
+        for (const event of tickEvents) this.handleEvent(event, now);
+        if (this.campaign) {
+          const campEvents = this.campaign.afterStep(this.world, tickEvents);
+          for (const event of this.world.drainEvents()) this.handleEvent(event, now);
+          this.handleCampaignEvents(campEvents, now);
         }
         if (this.world.tick % AUTOSAVE_TICKS === 0 && this.world.winner === null && !this.lost) {
           this.persistSave();
@@ -1370,6 +1404,47 @@ export class GameSession {
     }
   }
 
+  private handleCampaignEvents(events: readonly CampaignEvent[], time: number): void {
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'beat':
+          this.announceChronicle(ev.faction, 'campaign', ev.title, ev.joke, time, `camp-beat:${ev.beatId}`);
+          break;
+        case 'wave':
+          this.sfx.play('raid');
+          this.announceChronicle(ev.faction, 'campaign', ev.title, ev.joke, time, `camp-wave:${ev.waveId}`);
+          break;
+        case 'objectiveDone':
+          this.sfx.play('order');
+          this.hud.toast(`☑ ${ev.label}`, time, 4000);
+          break;
+        case 'bonusDone':
+          this.sfx.play('era');
+          this.hud.toast(`★ Stea bonus: ${ev.label}`, time, 5000);
+          break;
+        case 'missionEnded':
+          if (!this.campaignEndedEmitted) {
+            this.campaignEndedEmitted = true;
+            if (!ev.won) this.lost = true;
+            this.placing = null;
+            this.closeRadial();
+            this.selectedUnits.clear();
+            this.selectedBuilding = null;
+            clearSave();
+            recordMissionResult(ev.missionId, this.difficulty, ev.won, ev.bonusAchieved);
+            this.sfx.play(ev.won ? 'win' : 'lose');
+            this.onCampaignResult?.({
+              missionId: ev.missionId,
+              won: ev.won,
+              bonusAchieved: ev.bonusAchieved,
+              punchline: ev.punchline,
+            });
+          }
+          break;
+      }
+    }
+  }
+
   private nearbyFriendlyUnit(building: Building, faction: FactionId, onlyPaused = false): Unit | undefined {
     const size = BUILDINGS[building.kind].size;
     const cx = building.tx + size / 2;
@@ -1529,10 +1604,12 @@ export class GameSession {
       camera: this.renderer.controls.toSaveCamera(),
       world: this.world.toSnapshot(),
       ais: this.ais.map((ai) => ai.toSnapshot()),
+      ...(this.campaign ? { campaign: this.campaign.toSnapshot() } : {}),
     });
   }
 
   private manualSave(): void {
+    if (this.lost || this.world.winner !== null) return;
     const ok = this.persistSave();
     if (ok) this.sfx.play('save');
     this.hud.toast(ok ? 'Partidă salvată.' : 'Nu s-a putut salva.', performance.now(), 2500);
@@ -2041,7 +2118,11 @@ export class GameSession {
           }
         : null,
     );
-    this.hud.setObjective(this.objectiveText(time));
+    if (this.campaign) {
+      this.hud.setObjectiveLines(this.campaignObjectiveLines());
+    } else {
+      this.hud.setObjective(this.objectiveText(time));
+    }
     this.hud.setSelection(this.selectionText());
     this.hud.setActions(this.actionButtons());
     this.hud.setRadial(this.radialMenuState());
@@ -2152,6 +2233,57 @@ export class GameSession {
       }
     }
     return count > 0 ? { x: sumX / count, y: sumY / count } : null;
+  }
+
+  private campaignObjectiveLines(): HudObjectiveLine[] {
+    const campaign = this.campaign;
+    if (!campaign) return [];
+    const world = this.world;
+    const player = this.player;
+    const status = campaign.getStatus(world);
+    const lines: HudObjectiveLine[] = [];
+
+    const metaParts: string[] = [];
+    const vedenieTicks = world.vedenieTicks[player];
+    if (vedenieTicks > 0) {
+      metaParts.push(`👁️ Vedenie: ${Math.ceil(vedenieTicks / TICK_RATE)}s`);
+    }
+    const faithRunners = PLAYABLE_FACTION_IDS.filter((f) => world.faithCountdown[f] > 0).sort(
+      (a, b) => world.faithCountdown[a] - world.faithCountdown[b],
+    );
+    for (const f of faithRunners) {
+      const sec = Math.ceil(world.faithCountdown[f] / TICK_RATE);
+      metaParts.push(f === player ? `🙏 Slujba ta: ${sec}s` : `🙏 ${FACTIONS[f].name}: ${sec}s`);
+    }
+    const owed = world.haraci[player];
+    if (owed.due > 0 && status.outcome === 'playing') {
+      metaParts.push(`Haraci: ${owed.amount} ${this.food} (${Math.ceil(owed.due / TICK_RATE)}s)`);
+    }
+    if (status.nextWaveTicks !== null && status.outcome === 'playing') {
+      metaParts.push(`⚔️ Următorul val: ${Math.ceil(status.nextWaveTicks / TICK_RATE)}s`);
+    }
+    if (metaParts.length > 0) {
+      lines.push({ kind: 'meta', text: metaParts.join(' · ') });
+    }
+
+    for (const item of status.primary) {
+      const prog = item.progressText ? ` (${item.progressText})` : '';
+      lines.push({
+        kind: 'primary',
+        done: item.done,
+        text: `${item.done ? '☑' : '☐'} ${item.label}${prog}`,
+      });
+    }
+
+    const bonusIcon = status.bonus.done ? '★' : status.bonus.failed ? '✕' : '☆';
+    const bonusProg = status.bonus.progressText ? ` (${status.bonus.progressText})` : '';
+    lines.push({
+      kind: 'bonus',
+      done: status.bonus.done,
+      text: `${bonusIcon} ${status.bonus.label}${bonusProg}`,
+    });
+
+    return lines;
   }
 
   private objectiveText(time: number): string {
@@ -2312,6 +2444,7 @@ export class GameSession {
     const world = this.world;
     const player = this.player;
     if (world.winner !== null || this.lost) {
+      if (this.campaign) return [];
       return [{ id: 'restart', label: 'Joacă din nou', enabled: true, primary: true }];
     }
     if (this.placing) {
