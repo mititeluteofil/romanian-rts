@@ -1608,12 +1608,16 @@ describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', ()
           placement: null,
         });
 
-        // Exactly 1 batched fill per shroud state
-        expect(events.filter((e) => e === 'shroud:unexplored')).toHaveLength(1);
-        expect(events.filter((e) => e === 'shroud:explored')).toHaveLength(1);
+        // Bounded batched fills per shroud state (<= 8 batches in 64x64)
+        const unexpCount = events.filter((e) => e === 'shroud:unexplored').length;
+        const expCount = events.filter((e) => e === 'shroud:explored').length;
+        expect(unexpCount).toBeGreaterThanOrEqual(1);
+        expect(unexpCount).toBeLessThanOrEqual(8);
+        expect(expCount).toBeGreaterThanOrEqual(1);
+        expect(expCount).toBeLessThanOrEqual(8);
         // Shroud draws BEFORE visible units so edge units stay crisp
-        expect(events.indexOf('shroud:unexplored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
-        expect(events.indexOf('shroud:explored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
+        expect(events.lastIndexOf('shroud:unexplored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
+        expect(events.lastIndexOf('shroud:explored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
 
         expect(visibleEnemyDrawn).toBe(1);
         expect(exploredEnemyDrawn).toBe(0);
@@ -1622,7 +1626,7 @@ describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', ()
         // Explored tree draws before shroud (to dim), while Visible tree draws after shroud (crisp).
         expect(treeDrawn).toBe(2);
         expect(events.indexOf('draw:tree')).toBeLessThan(events.indexOf('shroud:explored'));
-        expect(events.lastIndexOf('draw:tree')).toBeGreaterThan(events.indexOf('shroud:unexplored'));
+        expect(events.lastIndexOf('draw:tree')).toBeGreaterThan(events.lastIndexOf('shroud:unexplored'));
 
         // Picking lists exclude hidden enemies and include visible enemy
         const lastUnits = (renderer as unknown as { lastUnits: Array<{ unit: { id: number } }> }).lastUnits;
@@ -1741,14 +1745,16 @@ describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', ()
         origArc(x, y, r, a, b);
       };
 
-      const fogStateSpy = vi.spyOn(world432, 'fogState');
+      const getFoggedBaseSpy = vi.spyOn(minimap as unknown as { getFoggedBase: (v: string) => ImageData }, 'getFoggedBase');
+      const fogVersionForSpy = vi.spyOn(world432, 'fogVersionFor');
       const quad = [{ tx: 100, ty: 80 }, { tx: 140, ty: 80 }, { tx: 140, ty: 110 }, { tx: 100, ty: 110 }];
 
       // 1st render for 'moldova': builds foggedBase once
       minimap.render({ quad }, 0, 'moldova');
       const firstImg = lastImg;
       expect(firstImg).not.toBeNull();
-      expect(fogStateSpy.mock.calls.length).toBeGreaterThan(33000);
+      expect(getFoggedBaseSpy).toHaveBeenCalledTimes(1);
+      expect(fogVersionForSpy).toHaveBeenCalledWith('moldova');
 
       // Unexplored pixel [20, 18, 16] at (dx=10, dy=10)
       const oiUnexp = (10 * 216 + 10) * 4;
@@ -1770,18 +1776,24 @@ describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', ()
       expect(rectColors).not.toContain(ardealColor);
       expect(arcColors).toContain('#fff176');
 
-      // 2nd render at identical fogVersion: reuses cached foggedBase without scanning 33,696 minimap tiles again
-      fogStateSpy.mockClear();
+      // 2nd render at identical fogVersion: reuses cached foggedBase without allocating or rebuilding
       lastImg = null;
       minimap.render({ quad }, 1, 'moldova');
       expect(lastImg).toBe(firstImg);
-      expect(fogStateSpy.mock.calls.length).toBeLessThan(200);
+
+      // Enemy movement does NOT invalidate 'moldova' minimap cache
+      const ardealUnit = world432.units.find((u) => u.faction === 'ardeal')!;
+      const ax = Math.floor(ardealUnit.x / 256);
+      const ay = Math.floor(ardealUnit.y / 256);
+      world432.issue({ type: 'move', faction: 'ardeal', unitIds: [ardealUnit.id], tx: ax + 4, ty: ay + 3 });
+      for (let i = 0; i < 10; i++) world432.step();
+      lastImg = null;
+      minimap.render({ quad }, 1, 'moldova');
+      expect(lastImg).toBe(firstImg);
 
       // Switching viewer invalidates cache and reveals Ardeal's church/units
-      fogStateSpy.mockClear();
       rectColors.length = 0;
       minimap.render({ quad }, 0, 'ardeal');
-      expect(fogStateSpy.mock.calls.length).toBeGreaterThan(33000);
       expect(rectColors).toContain(ardealColor);
 
       expect(enemyChurch.done).toBe(true);

@@ -29,6 +29,7 @@ import { SpriteRegistry, type UnitAnimState } from './spriteRegistry';
 
 const CHUNK_TILES = 16;
 const MAX_CACHED_CHUNKS = 140;
+const SHROUD_BATCH_LIMIT = 64;
 const MARKER_MS = 700;
 const SPARK_MS = 180;
 const ARROW_MS = 260;
@@ -118,6 +119,42 @@ interface TerrainChunk {
   readonly isoW: number;
   readonly isoH: number;
   dirty: boolean;
+  hasForest: boolean;
+  hasMountain: boolean;
+}
+
+interface DrawnChunk {
+  readonly cx: number;
+  readonly cy: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly flags: number;
+  readonly chunk: TerrainChunk;
+}
+
+interface RotatedStrides {
+  readonly tBase: number;
+  readonly tDRx: number;
+  readonly tDRy: number;
+  readonly cBase: number;
+  readonly cDRx: number;
+  readonly cDRy: number;
+}
+
+function rotationStrides(w: number, h: number, rot: CameraRotation): RotatedStrides {
+  const cw = w + 1;
+  switch (rot) {
+    case 0:
+      return { tBase: 0, tDRx: 1, tDRy: w, cBase: 0, cDRx: 1, cDRy: cw };
+    case 1:
+      return { tBase: w - 1, tDRx: w, tDRy: -1, cBase: w, cDRx: cw, cDRy: -1 };
+    case 2:
+      return { tBase: h * w - 1, tDRx: -1, tDRy: -w, cBase: h * cw + w, cDRx: -1, cDRy: -cw };
+    case 3:
+      return { tBase: (h - 1) * w, tDRx: -w, tDRy: 1, cBase: h * cw, cDRx: -cw, cDRy: 1 };
+  }
 }
 
 interface DrawableEntity {
@@ -166,9 +203,6 @@ export class IsoRenderer {
   private lastUnits: Array<{ unit: Unit; sx: number; sy: number }> = [];
   private lastBuildings: BuildingHitBox[] = [];
   private lastDrawOps = 0;
-  private fogPts = new Float32Array(0);
-  private fogExploredCoords = new Int32Array(0);
-  private fogUnexploredCoords = new Int32Array(0);
 
   constructor(container: HTMLElement, world: World, callbacks: IsoRendererCallbacks) {
     this.container = container;
@@ -390,7 +424,7 @@ export class IsoRenderer {
       const canvas = document.createElement('canvas');
       canvas.width = isoW;
       canvas.height = isoH;
-      chunk = { cx, cy, canvas, originIsoX, originIsoY, isoW, isoH, dirty: true };
+      chunk = { cx, cy, canvas, originIsoX, originIsoY, isoW, isoH, dirty: true, hasForest: false, hasMountain: false };
       this.chunks.set(key, chunk);
     }
 
@@ -419,6 +453,8 @@ export class IsoRenderer {
     const ctx = chunk.canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, chunk.isoW, chunk.isoH);
+    chunk.hasForest = false;
+    chunk.hasMountain = false;
 
     const cw = this.map.width + 1;
     const ch = this.elev.cornerHeight;
@@ -476,6 +512,7 @@ export class IsoRenderer {
           g = 160;
           b = 196;
         } else if (terrain === Terrain.Mountain) {
+          chunk.hasMountain = true;
           if (avgH > 2.2) {
             r = 236;
             g = 240;
@@ -490,6 +527,7 @@ export class IsoRenderer {
             b = 98;
           }
         } else if (terrain === Terrain.Forest) {
+          chunk.hasForest = true;
           const base = REGION_GRASS_RGB[region];
           r = base[0] * 0.78;
           g = base[1] * 0.84;
@@ -591,24 +629,30 @@ export class IsoRenderer {
 
   // --- Fog of War helpers ------------------------------------------------------
 
-  private chunkHasExplored(
-    world: World,
-    viewer: FactionId,
+  /** Bitmask over chunk tiles: bit 1 = Unexplored, bit 2 = Explored, bit 4 = Visible. */
+  private classifyChunkFog(
+    cells: Uint16Array,
+    expBit: number,
+    visBit: number,
+    strides: RotatedStrides,
     x0: number,
     y0: number,
     x1: number,
     y1: number,
-    rot: CameraRotation,
-  ): boolean {
-    const w = this.map.width;
-    const h = this.map.height;
+  ): number {
+    const { tBase, tDRx, tDRy } = strides;
+    let flags = 0;
     for (let ry = y0; ry < y1; ry++) {
-      for (let rx = x0; rx < x1; rx++) {
-        const { tx, ty } = unrotateTile(rx, ry, w, h, rot);
-        if (world.isTileExploredOrVisible(viewer, tx, ty)) return true;
+      let ti = tBase + x0 * tDRx + ry * tDRy;
+      for (let rx = x0; rx < x1; rx++, ti += tDRx) {
+        const cell = cells[ti]!;
+        if ((cell & visBit) !== 0) flags |= 4;
+        else if ((cell & expBit) !== 0) flags |= 2;
+        else flags |= 1;
       }
+      if (flags === 7) return 7;
     }
-    return false;
+    return flags;
   }
 
   private isTileVisible(world: World, viewer: FactionId, tx: number, ty: number): boolean {
@@ -645,168 +689,179 @@ export class IsoRenderer {
     return false;
   }
 
-  private visibleRotatedTileRange(
-    bounds: { readonly width: number; readonly height: number },
-    visMinIsoX: number,
-    visMaxIsoX: number,
-    visMinIsoY: number,
-    visMaxIsoY: number,
-  ): {
-    readonly minRx: number;
-    readonly maxRx: number;
-    readonly minRy: number;
-    readonly maxRy: number;
-    readonly minSum: number;
-    readonly maxSum: number;
-    readonly minDiff: number;
-    readonly maxDiff: number;
-  } {
-    const minDiff = Math.floor(visMinIsoX / ISO_HALF_W) - 1;
-    const maxDiff = Math.ceil(visMaxIsoX / ISO_HALF_W) + 1;
-    const minSum = Math.floor((visMinIsoY - 18) / ISO_HALF_H) - 2;
-    const maxSum = Math.ceil((visMaxIsoY + 108) / ISO_HALF_H);
-    const minRx = Math.max(0, Math.floor((minSum + minDiff) * 0.5) - 1);
-    const maxRx = Math.min(bounds.width - 1, Math.ceil((maxSum + maxDiff) * 0.5) + 1);
-    const minRy = Math.max(0, Math.floor((minSum - maxDiff) * 0.5) - 1);
-    const maxRy = Math.min(bounds.height - 1, Math.ceil((maxSum - minDiff) * 0.5) + 1);
-    return { minRx, maxRx, minRy, maxRy, minSum, maxSum, minDiff, maxDiff };
-  }
-
-  private traceDiamondBatch(
-    ctx: CanvasRenderingContext2D,
-    coords: Int32Array,
-    count: number,
-    minRx: number,
-    minRy: number,
-    stride: number,
-  ): void {
-    const pts = this.fogPts;
-    ctx.beginPath();
-    for (let i = 0; i < count; i++) {
-      const rx = coords[i * 2]!;
-      const ry = coords[i * 2 + 1]!;
-      const gx = rx - minRx;
-      const gy = ry - minRy;
-      const i00 = (gy * stride + gx) * 2;
-      const i10 = i00 + 2;
-      const i01 = i00 + stride * 2;
-      const i11 = i01 + 2;
-      ctx.moveTo(pts[i00]!, pts[i00 + 1]!);
-      ctx.lineTo(pts[i10]!, pts[i10 + 1]!);
-      ctx.lineTo(pts[i11]!, pts[i11 + 1]!);
-      ctx.lineTo(pts[i01]!, pts[i01 + 1]!);
-      ctx.closePath();
-    }
-  }
-
   private drawExploredTreesAndFogShroud(
     ctx: CanvasRenderingContext2D,
-    world: World,
-    viewer: FactionId,
+    drawnChunks: readonly DrawnChunk[],
     rot: CameraRotation,
-    bounds: { readonly width: number; readonly height: number },
+    strides: RotatedStrides,
+    fogCells: Uint16Array,
+    expBit: number,
+    visBit: number,
     visMinIsoX: number,
     visMaxIsoX: number,
     visMinIsoY: number,
     visMaxIsoY: number,
   ): number {
-    const { minRx, maxRx, minRy, maxRy, minSum, maxSum, minDiff, maxDiff } = this.visibleRotatedTileRange(
-      bounds,
-      visMinIsoX,
-      visMaxIsoX,
-      visMinIsoY,
-      visMaxIsoY,
-    );
-    if (minRx > maxRx || minRy > maxRy) return 0;
-
+    if (drawnChunks.length === 0) return 0;
     const w = this.map.width;
-    const h = this.map.height;
+    const tiles = this.map.tiles;
+    const ch = this.elev.cornerHeight;
+    const { tBase, tDRx, tDRy, cBase, cDRx, cDRy } = strides;
     let ops = 0;
 
-    const maxTiles = (maxRx - minRx + 1) * (maxRy - minRy + 1);
-    const neededCoords = maxTiles * 2;
-    if (this.fogExploredCoords.length < neededCoords) {
-      this.fogExploredCoords = new Int32Array(neededCoords);
-      this.fogUnexploredCoords = new Int32Array(neededCoords);
-    }
-    let exploredCount = 0;
-    let unexploredCount = 0;
-    const expBuf = this.fogExploredCoords;
-    const unexpBuf = this.fogUnexploredCoords;
-
-    // Single Painter-depth sweep (d = rx + ry): draws Explored (fogState === 1) forest clusters
-    // BEFORE the Explored shroud pass so memory trees dim evenly, while collecting shroud diamonds.
-    const minDiag = Math.max(minRx + minRy, minSum);
-    const maxDiag = Math.min(maxRx + maxRy, maxSum);
-    for (let d = minDiag; d <= maxDiag; d++) {
-      const rxStart = Math.max(minRx, d - maxRy);
-      const rxEnd = Math.min(maxRx, d - minRy);
-      for (let rx = rxStart; rx <= rxEnd; rx++) {
-        const ry = d - rx;
-        const diff = rx - ry;
-        if (diff < minDiff || diff > maxDiff) continue;
-        const { tx, ty } = unrotateTile(rx, ry, w, h, rot);
-        const fog = world.fogState(viewer, tx, ty);
-        if (fog === 1) {
-          const i = exploredCount * 2;
-          expBuf[i] = rx;
-          expBuf[i + 1] = ry;
-          exploredCount++;
-          if (this.map.tiles[ty * w + tx] === Terrain.Forest) {
-            const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
-            if (iso.x >= visMinIsoX && iso.x <= visMaxIsoX && iso.y >= visMinIsoY && iso.y <= visMaxIsoY) {
-              const sp = this.sprites.getTreeCluster(hash2(7, tx, ty));
-              ctx.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
-              ops++;
-            }
+    // Pass A: Explored-memory forest trees (drawn in Painter's order BEFORE shroud so they dim evenly)
+    for (let i = 0; i < drawnChunks.length; i++) {
+      const dc = drawnChunks[i]!;
+      if ((dc.flags & 2) === 0 || !dc.chunk.hasForest) continue;
+      for (let ry = dc.y0; ry < dc.y1; ry++) {
+        let ti = tBase + dc.x0 * tDRx + ry * tDRy;
+        for (let rx = dc.x0; rx < dc.x1; rx++, ti += tDRx) {
+          const cell = fogCells[ti]!;
+          if ((cell & visBit) !== 0 || (cell & expBit) === 0 || tiles[ti] !== Terrain.Forest) continue;
+          const tx = ti % w;
+          const ty = (ti - tx) / w;
+          const iso = tileToIso(tx + 0.5, ty + 0.5, this.elev, undefined, rot);
+          if (iso.x >= visMinIsoX && iso.x <= visMaxIsoX && iso.y >= visMinIsoY && iso.y <= visMaxIsoY) {
+            const sp = this.sprites.getTreeCluster(hash2(7, tx, ty));
+            ctx.drawImage(sp.image, iso.x - sp.anchorX, iso.y - sp.anchorY);
+            ops++;
           }
-        } else if (fog === 0) {
-          const i = unexploredCount * 2;
-          unexpBuf[i] = rx;
-          unexpBuf[i + 1] = ry;
-          unexploredCount++;
         }
       }
     }
 
-    if (exploredCount === 0 && unexploredCount === 0) return ops;
+    const ptX = (gx: number, gy: number): number => (gx - gy) * ISO_HALF_W;
+    const ptY = (gx: number, gy: number): number =>
+      (gx + gy) * ISO_HALF_H - ch[cBase + gx * cDRx + gy * cDRy]! * ISO_ELEV_PX;
 
-    // Project visible rotated grid corners once into reusable float buffer
-    const cols = maxRx - minRx + 2;
-    const rows = maxRy - minRy + 2;
-    const neededPts = cols * rows * 2;
-    if (this.fogPts.length < neededPts) {
-      this.fogPts = new Float32Array(neededPts);
-    }
-    const cw = w + 1;
-    const ch = this.elev.cornerHeight;
-    const pts = this.fogPts;
-    for (let rgy = minRy; rgy <= maxRy + 1; rgy++) {
-      const rowOff = (rgy - minRy) * cols;
-      for (let rgx = minRx; rgx <= maxRx + 1; rgx++) {
-        const u = rot === 0 ? { tx: rgx, ty: rgy } : unrotatePoint(rgx, rgy, w, h, rot);
-        const cornerH = ch[u.ty * cw + u.tx]!;
-        const iso = tileToIso(u.tx, u.ty, this.elev, cornerH, rot);
-        const idx = (rowOff + (rgx - minRx)) * 2;
-        pts[idx] = iso.x;
-        pts[idx + 1] = iso.y;
+    const traceStrip = (rx0: number, rx1: number, ry: number): void => {
+      ctx.moveTo(ptX(rx0, ry), ptY(rx0, ry));
+      for (let gx = rx0 + 1; gx <= rx1; gx++) ctx.lineTo(ptX(gx, ry), ptY(gx, ry));
+      for (let gx = rx1; gx >= rx0; gx--) ctx.lineTo(ptX(gx, ry + 1), ptY(gx, ry + 1));
+      ctx.closePath();
+    };
+
+    const traceChunkPerimeter = (x0: number, y0: number, x1: number, y1: number): void => {
+      ctx.moveTo(ptX(x0, y0), ptY(x0, y0));
+      for (let gx = x0 + 1; gx <= x1; gx++) ctx.lineTo(ptX(gx, y0), ptY(gx, y0));
+      for (let gy = y0 + 1; gy <= y1; gy++) ctx.lineTo(ptX(x1, gy), ptY(x1, gy));
+      for (let gx = x1 - 1; gx >= x0; gx--) ctx.lineTo(ptX(gx, y1), ptY(gx, y1));
+      for (let gy = y1 - 1; gy > y0; gy--) ctx.lineTo(ptX(x0, gy), ptY(x0, gy));
+      ctx.closePath();
+    };
+
+    // Pass B: Explored shroud via chunk perimeter or row-merged strips, capped at SHROUD_BATCH_LIMIT subpaths
+    ctx.fillStyle = 'rgba(14, 12, 10, 0.52)';
+    ctx.beginPath();
+    let subpaths = 0;
+    for (let i = 0; i < drawnChunks.length; i++) {
+      const dc = drawnChunks[i]!;
+      if ((dc.flags & 2) === 0) continue;
+      if (dc.flags === 2 && !dc.chunk.hasMountain) {
+        traceChunkPerimeter(dc.x0, dc.y0, dc.x1, dc.y1);
+        subpaths++;
+        if (subpaths >= SHROUD_BATCH_LIMIT) {
+          ctx.fill();
+          ops++;
+          ctx.beginPath();
+          subpaths = 0;
+        }
+        continue;
+      }
+      for (let ry = dc.y0; ry < dc.y1; ry++) {
+        const rowBase = tBase + ry * tDRy;
+        let rx = dc.x0;
+        while (rx < dc.x1) {
+          const cell = fogCells[rowBase + rx * tDRx]!;
+          if ((cell & visBit) !== 0 || (cell & expBit) === 0) {
+            rx++;
+            continue;
+          }
+          const runStart = rx++;
+          while (rx < dc.x1) {
+            const c2 = fogCells[rowBase + rx * tDRx]!;
+            if ((c2 & visBit) !== 0 || (c2 & expBit) === 0) break;
+            rx++;
+          }
+          traceStrip(runStart, rx, ry);
+          subpaths++;
+          if (subpaths >= SHROUD_BATCH_LIMIT) {
+            ctx.fill();
+            ops++;
+            ctx.beginPath();
+            subpaths = 0;
+          }
+        }
       }
     }
-
-    if (exploredCount > 0) {
-      ctx.fillStyle = 'rgba(14, 12, 10, 0.52)';
-      this.traceDiamondBatch(ctx, expBuf, exploredCount, minRx, minRy, cols);
+    if (subpaths > 0) {
       ctx.fill();
       ops++;
     }
-    if (unexploredCount > 0) {
-      ctx.fillStyle = '#141210';
-      this.traceDiamondBatch(ctx, unexpBuf, unexploredCount, minRx, minRy, cols);
+
+    // Pass C: Unexplored shroud ONLY on partially-explored drawn chunks (culled chunks sit on #141210 backdrop)
+    const expOrVisBit = expBit | visBit;
+    const mountainCaps: number[] = [];
+    ctx.fillStyle = '#141210';
+    ctx.strokeStyle = '#141210';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    subpaths = 0;
+    for (let i = 0; i < drawnChunks.length; i++) {
+      const dc = drawnChunks[i]!;
+      if ((dc.flags & 1) === 0) continue;
+      for (let ry = dc.y0; ry < dc.y1; ry++) {
+        const rowBase = tBase + ry * tDRy;
+        let rx = dc.x0;
+        while (rx < dc.x1) {
+          const ti = rowBase + rx * tDRx;
+          if ((fogCells[ti]! & expOrVisBit) !== 0) {
+            rx++;
+            continue;
+          }
+          const runStart = rx++;
+          while (rx < dc.x1 && (fogCells[rowBase + rx * tDRx]! & expOrVisBit) === 0) {
+            rx++;
+          }
+          traceStrip(runStart, rx, ry);
+          subpaths++;
+          if (subpaths >= SHROUD_BATCH_LIMIT) {
+            ctx.fill();
+            ctx.stroke();
+            ops++;
+            ctx.beginPath();
+            subpaths = 0;
+          }
+        }
+        if (dc.chunk.hasMountain) {
+          let ti = rowBase + dc.x0 * tDRx;
+          for (let rxM = dc.x0; rxM < dc.x1; rxM++, ti += tDRx) {
+            if ((fogCells[ti]! & expOrVisBit) !== 0 || tiles[ti] !== Terrain.Mountain) continue;
+            const c00 = ch[cBase + rxM * cDRx + ry * cDRy]!;
+            const c10 = ch[cBase + (rxM + 1) * cDRx + ry * cDRy]!;
+            const c11 = ch[cBase + (rxM + 1) * cDRx + (ry + 1) * cDRy]!;
+            const c01 = ch[cBase + rxM * cDRx + (ry + 1) * cDRy]!;
+            const avgH = (c00 + c10 + c11 + c01) * 0.25;
+            if (avgH > 1.2) {
+              const peakH = 8 + Math.min(18, avgH * 6);
+              const centerX = (rxM - ry) * ISO_HALF_W;
+              const centerY = (rxM + ry + 1) * ISO_HALF_H - avgH * ISO_ELEV_PX;
+              mountainCaps.push(centerX, centerY, peakH);
+            }
+          }
+        }
+      }
+    }
+    if (subpaths > 0) {
       ctx.fill();
-      ctx.strokeStyle = '#141210';
-      ctx.lineWidth = 0.7;
       ctx.stroke();
       ops++;
+    }
+    for (let k = 0; k < mountainCaps.length; k += 3) {
+      const cx = mountainCaps[k]!;
+      const cy = mountainCaps[k + 1]!;
+      const peakH = mountainCaps[k + 2]!;
+      ctx.fillRect(cx - 11, cy - peakH - 1, 22, peakH + 3);
     }
     return ops;
   }
@@ -842,7 +897,19 @@ export class IsoRenderer {
     ctx.translate(-camIsoX, -camIsoY);
 
     // 1. Visible terrain chunks in isometric Painter's order (cx + cy)
-    const visibleCoords: Array<readonly [number, number]> = [];
+    const fogCells = fogViewer ? world.fog.cells : null;
+    const expBit = fogViewer ? world.fog.exploredBit(fogViewer) : 0;
+    const visBit = fogViewer ? world.fog.visibleBit(fogViewer) : 0;
+    const strides = rotationStrides(this.map.width, this.map.height, rot);
+    const visibleSpecs: Array<{
+      readonly cx: number;
+      readonly cy: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly flags: number;
+    }> = [];
     for (let cy = 0; cy < this.chunksY; cy++) {
       for (let cx = 0; cx < this.chunksX; cx++) {
         const x0 = cx * CHUNK_TILES;
@@ -854,8 +921,12 @@ export class IsoRenderer {
         const minY = (x0 + y0) * ISO_HALF_H - 108;
         const maxY = (x1 + y1) * ISO_HALF_H + 28;
         if (maxX < visMinIsoX || minX > visMaxIsoX || maxY < visMinIsoY || minY > visMaxIsoY) continue;
-        if (fogViewer && !vedenieActive && !this.chunkHasExplored(world, fogViewer, x0, y0, x1, y1, rot)) continue;
-        visibleCoords.push([cx, cy]);
+        let flags = 4;
+        if (fogCells && !vedenieActive) {
+          flags = this.classifyChunkFog(fogCells, expBit, visBit, strides, x0, y0, x1, y1);
+          if ((flags & 6) === 0) continue;
+        }
+        visibleSpecs.push({ cx, cy, x0, y0, x1, y1, flags });
         // Refresh cached visible chunks to MRU before any eviction so a frame never evicts itself.
         const key = `${cx},${cy}`;
         const existing = this.chunks.get(key);
@@ -865,16 +936,18 @@ export class IsoRenderer {
         }
       }
     }
-    const chunkCacheCap = Math.max(MAX_CACHED_CHUNKS, visibleCoords.length);
+    const chunkCacheCap = Math.max(MAX_CACHED_CHUNKS, visibleSpecs.length);
     while (this.chunks.size > chunkCacheCap) {
       const oldestKey = this.chunks.keys().next().value;
       if (oldestKey === undefined) break;
       this.chunks.delete(oldestKey);
     }
-    visibleCoords.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
-    for (const [cx, cy] of visibleCoords) {
-      const chunk = this.getOrBuildChunk(cx, cy, chunkCacheCap);
+    visibleSpecs.sort((a, b) => a.cx + a.cy - (b.cx + b.cy) || a.cx - b.cx);
+    const drawnChunks: DrawnChunk[] = [];
+    for (const spec of visibleSpecs) {
+      const chunk = this.getOrBuildChunk(spec.cx, spec.cy, chunkCacheCap);
       ctx.drawImage(chunk.canvas, chunk.originIsoX, chunk.originIsoY);
+      drawnChunks.push({ ...spec, chunk });
       drawOps++;
     }
 
@@ -899,13 +972,15 @@ export class IsoRenderer {
 
     // 1b. Explored-memory trees & 2-pass batched Fog Shroud (drawn before ground/tall visible entities
     //     so Explored terrain & trees dim cleanly while Visible edge units/buildings remain crisp).
-    if (fogViewer && !vedenieActive) {
+    if (fogCells && !vedenieActive) {
       drawOps += this.drawExploredTreesAndFogShroud(
         ctx,
-        world,
-        fogViewer,
+        drawnChunks,
         rot,
-        bounds,
+        strides,
+        fogCells,
+        expBit,
+        visBit,
         visMinIsoX,
         visMaxIsoX,
         visMinIsoY,

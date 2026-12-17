@@ -134,7 +134,10 @@ export class Minimap {
   }
 
   private getFoggedBase(viewer: FactionId): ImageData {
-    const ver = this.world.fogVersion();
+    if (this.world.vedenieTicks[viewer] > 0) {
+      return this.base;
+    }
+    const ver = this.world.fogVersionFor(viewer);
     if (this.foggedBase && this.foggedVersion === ver && this.foggedViewer === viewer) {
       return this.foggedBase;
     }
@@ -147,25 +150,29 @@ export class Minimap {
     const dw = this.displayWidth;
     const dh = this.displayHeight;
     const inv = this.displayScale === 1 ? 1 : 1 / this.displayScale;
+    const cells = this.world.fog.cells;
+    const expBit = this.world.fog.exploredBit(viewer);
+    const visBit = this.world.fog.visibleBit(viewer);
     for (let dy = 0; dy < dh; dy++) {
       const ty = this.displayScale === 1 ? dy : Math.min(height - 1, Math.floor((dy + 0.5) * inv));
       const outRow = dy * dw;
+      const cellRow = ty * width;
       for (let dx = 0; dx < dw; dx++) {
         const tx = this.displayScale === 1 ? dx : Math.min(width - 1, Math.floor((dx + 0.5) * inv));
         const oi = (outRow + dx) * 4;
-        const state = this.world.fogState(viewer, tx, ty);
-        if (state === 0) {
-          dst[oi] = UNEXPLORED_RGB[0];
-          dst[oi + 1] = UNEXPLORED_RGB[1];
-          dst[oi + 2] = UNEXPLORED_RGB[2];
-        } else if (state === 1) {
+        const cell = cells[cellRow + tx]!;
+        if ((cell & visBit) !== 0) {
+          dst[oi] = src[oi]!;
+          dst[oi + 1] = src[oi + 1]!;
+          dst[oi + 2] = src[oi + 2]!;
+        } else if ((cell & expBit) !== 0) {
           dst[oi] = Math.floor(src[oi]! * EXPLORED_DIM);
           dst[oi + 1] = Math.floor(src[oi + 1]! * EXPLORED_DIM);
           dst[oi + 2] = Math.floor(src[oi + 2]! * EXPLORED_DIM);
         } else {
-          dst[oi] = src[oi]!;
-          dst[oi + 1] = src[oi + 1]!;
-          dst[oi + 2] = src[oi + 2]!;
+          dst[oi] = UNEXPLORED_RGB[0];
+          dst[oi + 1] = UNEXPLORED_RGB[1];
+          dst[oi + 2] = UNEXPLORED_RGB[2];
         }
         dst[oi + 3] = 255;
       }
