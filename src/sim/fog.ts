@@ -6,6 +6,7 @@ export type FogState = 0 | 1 | 2;
 
 const SUB = 256;
 const EXPLORED_MASK = 0x3f;
+export const ALL_FACTIONS_FOG_MASK = EXPLORED_MASK;
 
 const FACTION_INDEX: Readonly<Record<FactionId, number>> = {
   ardeal: ALL_FACTION_IDS.indexOf('ardeal'),
@@ -15,6 +16,12 @@ const FACTION_INDEX: Readonly<Record<FactionId, number>> = {
   dobrogea: ALL_FACTION_IDS.indexOf('dobrogea'),
   otomani: ALL_FACTION_IDS.indexOf('otomani'),
 };
+
+/** Single explored bitmask (`1 << fIdx`) for `faction`, or `0` if unknown. */
+export function fogFactionBit(faction: FactionId): number {
+  const fIdx = FACTION_INDEX[faction];
+  return fIdx !== undefined && fIdx >= 0 ? 1 << fIdx : 0;
+}
 
 export interface FogUnitSource {
   readonly faction: FactionId;
@@ -189,6 +196,7 @@ export class FogOfWar {
   readonly width: number;
   readonly height: number;
   readonly cells: Uint16Array;
+  private readonly factionVersions = new Uint32Array(ALL_FACTION_IDS.length);
   version = 0;
 
   constructor(width: number, height: number) {
@@ -197,21 +205,26 @@ export class FogOfWar {
     this.cells = new Uint16Array(width * height);
   }
 
-  /** Clear live Vision bits and stamp circular sight disks for all living units and buildings. */
+  /** Clear live Vision bits and stamp circular sight disks for living units and buildings of factions in `dirtyMask`. */
   recompute(
     units: readonly FogUnitSource[],
     buildings: readonly FogBuildingSource[],
     hasTintaSticla: (faction: FactionId) => boolean = () => false,
+    dirtyMask = EXPLORED_MASK,
   ): void {
+    const mask = dirtyMask & EXPLORED_MASK;
+    if (mask === 0) return;
+
     const cells = this.cells;
+    const keepMask = (~(mask << 8)) & 0xffff;
     for (let i = 0; i < cells.length; i++) {
-      cells[i] = cells[i]! & EXPLORED_MASK;
+      cells[i] = cells[i]! & keepMask;
     }
 
     const w = this.width;
     const h = this.height;
     if (w <= 0 || h <= 0) {
-      this.version++;
+      this.bumpVersionMask(mask);
       return;
     }
 
@@ -223,7 +236,7 @@ export class FogOfWar {
       const u = units[i]!;
       if (u.hp <= 0) continue;
       const fIdx = FACTION_INDEX[u.faction];
-      if (fIdx === undefined || fIdx < 0) continue;
+      if (fIdx === undefined || fIdx < 0 || (mask & (1 << fIdx)) === 0) continue;
       const tx = Math.max(0, Math.min(maxX, Math.floor(u.x / SUB)));
       const ty = Math.max(0, Math.min(maxY, Math.floor(u.y / SUB)));
       const r = unitSightRadius(u.kind, tintaByFaction[fIdx]!);
@@ -235,7 +248,7 @@ export class FogOfWar {
       const b = buildings[i]!;
       if (b.hp <= 0) continue;
       const fIdx = FACTION_INDEX[b.faction];
-      if (fIdx === undefined || fIdx < 0) continue;
+      if (fIdx === undefined || fIdx < 0 || (mask & (1 << fIdx)) === 0) continue;
       const half = BUILDINGS[b.kind].size >> 1;
       const cx = Math.max(0, Math.min(maxX, b.tx + half));
       const cy = Math.max(0, Math.min(maxY, b.ty + half));
@@ -244,7 +257,7 @@ export class FogOfWar {
       this.stampDisk(cx, cy, r, stamp);
     }
 
-    this.version++;
+    this.bumpVersionMask(mask);
   }
 
   private stampDisk(cx: number, cy: number, radius: number, stamp: number): void {
@@ -291,7 +304,42 @@ export class FogOfWar {
     return exploredChecksum(this.cells);
   }
 
-  bumpVersion(): void {
+  /** Monotonic fog version for a single faction (only advances when that faction's vision or reveal changes). */
+  versionFor(faction: FactionId): number {
+    const fIdx = FACTION_INDEX[faction];
+    return fIdx !== undefined && fIdx >= 0 ? this.factionVersions[fIdx]! : this.version;
+  }
+
+  /** Bitmask for `faction`'s Explored state bit in `cells`. */
+  exploredBit(faction: FactionId): number {
+    const fIdx = FACTION_INDEX[faction];
+    return fIdx !== undefined && fIdx >= 0 ? 1 << fIdx : 0;
+  }
+
+  /** Bitmask for `faction`'s live Visible state bit in `cells`. */
+  visibleBit(faction: FactionId): number {
+    const fIdx = FACTION_INDEX[faction];
+    return fIdx !== undefined && fIdx >= 0 ? 1 << (fIdx + 8) : 0;
+  }
+
+  bumpVersion(faction?: FactionId): void {
+    if (faction !== undefined) {
+      const fIdx = FACTION_INDEX[faction];
+      if (fIdx !== undefined && fIdx >= 0) {
+        this.version++;
+        this.factionVersions[fIdx] = (this.factionVersions[fIdx]! + 1) >>> 0;
+        return;
+      }
+    }
+    this.bumpVersionMask(EXPLORED_MASK);
+  }
+
+  private bumpVersionMask(mask: number): void {
     this.version++;
+    for (let fIdx = 0; fIdx < this.factionVersions.length; fIdx++) {
+      if ((mask & (1 << fIdx)) !== 0) {
+        this.factionVersions[fIdx] = (this.factionVersions[fIdx]! + 1) >>> 0;
+      }
+    }
   }
 }

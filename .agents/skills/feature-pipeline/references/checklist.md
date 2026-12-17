@@ -14,4 +14,5 @@ Update this checklist whenever a bug slips past verification (via the `bug-to-te
 - [ ] `npm run test:perf:sim` stays within tick/lockstep performance budgets.
 - [ ] `npm run build` succeeds without broken asset references.
 - [ ] If UI/render/network/worker changed: Playwright E2E passes with zero uncaught page or console errors.
+- [ ] If rendering/canvas loops changed: verify live Chromium frame time (including zoomed-out viewport) stays within budget via Playwright (`tests/e2e/regressions/fog-perf.spec.ts`) — headless mock-canvas unit tests do not catch Blink/Skia rasterization cliffs.
 - [ ] If Worker bindings changed in `wrangler.jsonc`: mirrored in `env.e2e` and validated with `npm run deploy:e2e:dry`.

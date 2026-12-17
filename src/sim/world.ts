@@ -50,7 +50,14 @@ import {
 } from '../data/military';
 import { PLACES } from '../data/romania';
 import { isMonumentKind, monumentProfile, type MonumentProfile } from '../data/monuments';
-import { decodeExploredRle, encodeExploredRle, FogOfWar, type FogState } from './fog';
+import {
+  ALL_FACTIONS_FOG_MASK,
+  decodeExploredRle,
+  encodeExploredRle,
+  fogFactionBit,
+  FogOfWar,
+  type FogState,
+} from './fog';
 import { GameMap, generateRomania, placeTile, Terrain, WOOD_PER_FOREST } from './map';
 import { findPath, nearestPassable, nearestTile } from './pathfinding';
 import { fnv1a, Rng } from './rng';
@@ -590,7 +597,7 @@ export class World {
   private pending: Command[] = [];
   private events: SimEvent[] = [];
   private readonly clearedForestTiles: number[] = [];
-  private fogDirty = true;
+  private fogDirtyMask = ALL_FACTIONS_FOG_MASK;
 
   constructor(options: WorldOptions, skipSetup = false) {
     this.seed = options.seed;
@@ -773,7 +780,7 @@ export class World {
     if (snap.exploredRle) {
       decodeExploredRle(snap.exploredRle, world.fog.cells);
     }
-    world.fogDirty = true;
+    world.fogDirtyMask = ALL_FACTIONS_FOG_MASK;
     world.ensureFog();
     return world;
   }
@@ -873,17 +880,28 @@ export class World {
     return n;
   }
 
+  private markFogDirty(faction: FactionId): void {
+    this.fogDirtyMask |= fogFactionBit(faction);
+  }
+
   /** Recompute bitpacked Fog of War vision if any unit, building, or vision tech changed since last pass. */
   ensureFog(): void {
-    if (!this.fogDirty) return;
-    this.fogDirty = false;
-    this.fog.recompute(this.units, this.buildings, (f) => this.hasTech(f, 'tinta_sticla'));
+    if (this.fogDirtyMask === 0) return;
+    const mask = this.fogDirtyMask;
+    this.fogDirtyMask = 0;
+    this.fog.recompute(this.units, this.buildings, (f) => this.hasTech(f, 'tinta_sticla'), mask);
   }
 
   /** Monotonic counter incremented when Fog of War visibility or Vedenie reveal changes. */
   fogVersion(): number {
     this.ensureFog();
     return this.fog.version;
+  }
+
+  /** Monotonic counter incremented only when `faction`'s Fog of War visibility or Vedenie reveal changes. */
+  fogVersionFor(faction: FactionId): number {
+    this.ensureFog();
+    return this.fog.versionFor(faction);
   }
 
   /** Fog state (`0 = Unexplored`, `1 = Explored`, `2 = Visible`) for `faction` at tile `(tx, ty)`. */
@@ -1399,7 +1417,7 @@ export class World {
       quirkTick: 0,
     };
     this.units.push(unit);
-    this.fogDirty = true;
+    this.markFogDirty(faction);
     return unit;
   }
 
@@ -1438,7 +1456,7 @@ export class World {
       garrison: [],
     };
     this.buildings.push(building);
-    this.fogDirty = true;
+    this.markFogDirty(faction);
     const fCode = factionCode(faction);
     for (let dy = 0; dy < def.size; dy++) {
       for (let dx = 0; dx < def.size; dx++) {
@@ -1474,7 +1492,7 @@ export class World {
       if (this.vedenieCooldown[faction] > 0) this.vedenieCooldown[faction]--;
       if (this.vedenieTicks[faction] > 0) {
         this.vedenieTicks[faction]--;
-        if (this.vedenieTicks[faction] === 0) this.fog.bumpVersion();
+        if (this.vedenieTicks[faction] === 0) this.fog.bumpVersion(faction);
       }
       if (this.debuffs[faction].dosar > 0) this.debuffs[faction].dosar--;
       if (this.debuffs[faction].panaCurent > 0) this.debuffs[faction].panaCurent--;
@@ -1856,7 +1874,7 @@ export class World {
     building.researchLeft = 0;
     building.researchTarget = undefined;
     if (!this.hasTech(faction, techId)) this.researched[faction].push(techId);
-    if (techId === 'tinta_sticla') this.fogDirty = true;
+    if (techId === 'tinta_sticla') this.markFogDirty(faction);
 
     if (techId === 'zidarie') {
       for (const b of this.buildings) {
@@ -1930,7 +1948,7 @@ export class World {
   private finishBuilding(building: Building): void {
     building.buildLeft = 0;
     building.done = true;
-    this.fogDirty = true;
+    this.markFogDirty(building.faction);
     if (building.kind === 'pod') {
       const def = BUILDINGS[building.kind];
       for (let dy = 0; dy < def.size; dy++) {
@@ -2029,7 +2047,7 @@ export class World {
     this.stock[faction].credinta -= VEDENIE_COST;
     this.vedenieTicks[faction] = VEDENIE_DURATION_TICKS;
     this.vedenieCooldown[faction] = VEDENIE_COOLDOWN_TICKS;
-    this.fog.bumpVersion();
+    this.fog.bumpVersion(faction);
     this.events.push({ type: 'vedenie', faction, buildingId: building.id });
   }
 
@@ -2820,7 +2838,8 @@ export class World {
     if (unit.chantLeft === 0) {
       const oldFaction = target.faction;
       target.faction = unit.faction;
-      this.fogDirty = true;
+      this.markFogDirty(oldFaction);
+      this.markFogDirty(unit.faction);
       target.order = { type: 'idle' };
       target.path.length = 0;
       target.chantLeft = 0;
@@ -3199,7 +3218,7 @@ export class World {
       if (unit.expires === -1) this.events.push({ type: 'left', unitId: unit.id });
       else this.events.push({ type: 'died', unitId: unit.id, faction: unit.faction, x: unit.x, y: unit.y, kind: unit.kind });
       this.units.splice(i, 1);
-      this.fogDirty = true;
+      this.markFogDirty(unit.faction);
     }
     const fallen: FactionId[] = [];
     let bridgeRemoved = false;
@@ -3235,7 +3254,7 @@ export class World {
         if (unit.faction !== faction) continue;
         this.events.push({ type: 'left', unitId: unit.id });
         this.units.splice(i, 1);
-        this.fogDirty = true;
+        this.markFogDirty(faction);
       }
       this.haraci[faction].due = 0;
       if (this.faithCountdown[faction] > 0) {
@@ -3271,7 +3290,7 @@ export class World {
       }
     }
     this.buildings.splice(index, 1);
-    this.fogDirty = true;
+    this.markFogDirty(building.faction);
     this.events.push({ type: 'destroyed', buildingId: building.id, faction: building.faction });
     return building.kind === 'pod';
   }
@@ -3292,7 +3311,7 @@ export class World {
         const ny = (spot - nx) / w;
         u.x = nx * SUB + HALF;
         u.y = ny * SUB + HALF;
-        this.fogDirty = true;
+        this.markFogDirty(u.faction);
         u.prevX = u.x;
         u.prevY = u.y;
         u.path.length = 0;
@@ -4008,7 +4027,7 @@ export class World {
       }
     }
     if (Math.floor(unit.x / SUB) !== startTx || Math.floor(unit.y / SUB) !== startTy) {
-      this.fogDirty = true;
+      this.markFogDirty(unit.faction);
     }
   }
 
