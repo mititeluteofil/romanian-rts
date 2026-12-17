@@ -43,7 +43,7 @@ export interface CampaignRivalDef {
   readonly attacksOnlyAboveEasy?: boolean;
   /** Optional override for `SkirmishAi.firstAttackTick` in this mission. */
   readonly firstAttackTick?: number;
-  readonly stock?: Partial<Stock>;
+  readonly stock?: Readonly<Partial<Stock>>;
   readonly prebuilt?: readonly PrebuiltBuildingDef[];
   readonly startUnits?: readonly StartUnitDef[];
 }
@@ -113,7 +113,7 @@ export interface CampaignMissionDef {
   readonly haraci: boolean;
   readonly allowFaithVictory: boolean;
   readonly earlyHaraciTick?: number;
-  readonly stock: Partial<Stock>;
+  readonly stock: Readonly<Partial<Stock>>;
   readonly prebuilt: readonly PrebuiltBuildingDef[];
   readonly startUnits: readonly StartUnitDef[];
   readonly extraPeasants?: number;
@@ -733,7 +733,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
     ],
     haraci: false,
     allowFaithVictory: false,
-    stock: { lemn: 240, prune: 200, credinta: 40 },
+    stock: { lemn: 240, prune: 200, credinta: 40, fier: 20, tabla: 6 },
     extraPeasants: 3,
     prebuilt: [
       { kind: 'livada', dx: -3, dy: 2, done: true },
@@ -742,6 +742,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       { kind: 'grajd', dx: 4, dy: 3, done: true },
       { kind: 'asediu', dx: -5, dy: 4, done: true },
       { kind: 'biserica', dx: 5, dy: -4, done: true },
+      { kind: 'mina', dx: -4, dy: 4, done: true },
     ],
     startUnits: [
       { kind: 'arcas', count: 3, dx: 2, dy: 4 },
@@ -754,7 +755,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 2,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 150, prune: 130 },
+        stock: { lemn: 150, prune: 130, fier: 12, tabla: 4 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'tabara', dx: 4, dy: -2, done: true },
@@ -766,7 +767,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 2,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 150, prune: 130 },
+        stock: { lemn: 150, prune: 130, fier: 12, tabla: 4 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'tabara', dx: 4, dy: -2, done: true },
@@ -778,7 +779,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 2,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 150, prune: 130 },
+        stock: { lemn: 150, prune: 130, fier: 12, tabla: 4 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'tabara', dx: 4, dy: -2, done: true },
@@ -877,13 +878,15 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
     ],
     haraci: false,
     allowFaithVictory: false,
-    stock: { lemn: 280, prune: 240, palinca: 2 },
+    stock: { lemn: 280, prune: 240, palinca: 2, fier: 25, tabla: 12 },
     extraPeasants: 3,
     prebuilt: [
       { kind: 'livada', dx: -3, dy: 2, done: true },
       { kind: 'grajd', dx: 4, dy: -2, done: true },
       { kind: 'asediu', dx: -4, dy: -3, done: true },
       { kind: 'bloc', dx: 4, dy: 3, done: true },
+      { kind: 'mina', dx: -5, dy: 3, done: true },
+      { kind: 'uzina', dx: 5, dy: -4, done: true },
     ],
     startUnits: [
       { kind: 'calaras', count: 2, dx: 2, dy: 4 },
@@ -895,10 +898,11 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 4,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 160, prune: 140 },
+        stock: { lemn: 160, prune: 140, fier: 15, tabla: 8 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
+          { kind: 'mina', dx: -5, dy: 3, done: true },
         ],
       },
       {
@@ -906,10 +910,11 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 4,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 160, prune: 140 },
+        stock: { lemn: 160, prune: 140, fier: 15, tabla: 8 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
+          { kind: 'mina', dx: -5, dy: 3, done: true },
         ],
       },
       {
@@ -917,10 +922,11 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         era: 4,
         attacks: true,
         firstAttackTick: 2200,
-        stock: { lemn: 160, prune: 140 },
+        stock: { lemn: 160, prune: 140, fier: 15, tabla: 8 },
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
+          { kind: 'mina', dx: -5, dy: 3, done: true },
         ],
       },
     ],

@@ -155,12 +155,23 @@ export class SkirmishAi {
       }
     }
 
-    // New times, when they can be paid for without emptying the pantry.
-    const next = ERAS[era + 1];
     const stock = world.stock[faction];
+    const monumentKind = `monument_${era}` as BuildingKind;
+    const canMonument = world.canBuild(faction, monumentKind);
+    const hasAnyMonument = buildings.some((b) => isMonumentKind(b.kind));
+    const savingForMonument = canMonument && !hasAnyMonument && world.tick >= 1350;
+    const next = ERAS[era + 1];
     const eraCost = world.eraCost(faction);
+    const holdAdvanceForMonument =
+      savingForMonument &&
+      buildings.some((b) => b.kind === 'asediu' && b.done) &&
+      stock.prune >= world.buildingFoodCost(faction, monumentKind) + 40 &&
+      stock.lemn < world.buildingCost(faction, monumentKind) + 60 + eraCost.lemn;
+
+    // New times, when they can be paid for without emptying the pantry.
     if (
       next &&
+      !holdAdvanceForMonument &&
       buildings.some((b) => b.kind === 'tabara' && b.done) &&
       stock.lemn >= eraCost.lemn + ERA_RESERVE &&
       stock.prune >= eraCost.prune + ERA_RESERVE &&
@@ -168,7 +179,9 @@ export class SkirmishAi {
     ) {
       world.issue({ type: 'advance', faction });
     }
-    const savingForEra = Boolean(next && stock.prune >= eraCost.prune && stock.lemn < eraCost.lemn + ERA_RESERVE);
+    const savingForEra = Boolean(
+      next && !holdAdvanceForMonument && stock.prune >= eraCost.prune && stock.lemn < eraCost.lemn + ERA_RESERVE,
+    );
     const eraWoodReserve = savingForEra ? eraCost.lemn + ERA_RESERVE : 0;
 
     const pickBuilder = () =>
@@ -194,7 +207,6 @@ export class SkirmishAi {
     else if (world.canBuild(faction, 'cherhana') && count('cherhana') === 0) kindNext = 'cherhana';
     else if (count('tabara') === 0) kindNext = 'tabara';
     else if (FACTIONS[faction].ability.id === 'palinca' && count('cazan') === 0) kindNext = 'cazan';
-    else if (era >= LAST_ERA && count('mall') === 0) kindNext = 'mall';
     else if (world.canBuild(faction, 'gater') && count('gater') === 0) kindNext = 'gater';
     else if (count('livada') < 2 && peasants.length >= 5) kindNext = 'livada';
     else if (
@@ -204,7 +216,18 @@ export class SkirmishAi {
       stock.prune >= world.buildingFoodCost(faction, 'biserica') + ERA_RESERVE
     ) {
       kindNext = 'biserica';
-    } else if (count('poligon') === 0) kindNext = 'poligon';
+    } else if (
+      world.canBuild(faction, 'mina') &&
+      count('mina') === 0 &&
+      (!world.canBuild(faction, 'biserica') ||
+        count('biserica') > 0 ||
+        stock.prune < world.buildingFoodCost(faction, 'biserica') + ERA_RESERVE)
+    ) {
+      kindNext = 'mina';
+    } else if (world.canBuild(faction, 'uzina') && count('uzina') === 0 && count('mina') > 0) {
+      kindNext = 'uzina';
+    } else if (era >= LAST_ERA && count('mall') === 0) kindNext = 'mall';
+    else if (count('poligon') === 0) kindNext = 'poligon';
     else if (count('grajd') === 0) kindNext = 'grajd';
     else if (
       world.canBuild(faction, 'asediu') &&
@@ -214,11 +237,10 @@ export class SkirmishAi {
     ) {
       kindNext = 'asediu';
     }
-    const monumentKind = `monument_${era}` as BuildingKind;
-    const canMonument = world.canBuild(faction, monumentKind);
     if (
       canMonument &&
       !kindNext &&
+      (!hasAnyMonument || era >= LAST_ERA) &&
       stock.lemn >= world.buildingCost(faction, monumentKind) + 60 &&
       stock.prune >= world.buildingFoodCost(faction, monumentKind) + 40
     ) {
@@ -233,8 +255,6 @@ export class SkirmishAi {
     }
     const monumentLemnGoal = canMonument ? world.buildingCost(faction, monumentKind) + 60 : 0;
     const nextCost = kindNext ? world.buildingCost(faction, kindNext) + (isMonumentKind(kindNext) ? 60 : 0) : 0;
-    const hasAnyMonument = buildings.some((b) => isMonumentKind(b.kind));
-    const savingForMonument = canMonument && !hasAnyMonument && world.tick >= 1350;
     const goalWood = Math.max(eraWoodReserve, nextCost, savingForMonument ? monumentLemnGoal : 0);
     const reserveWood =
       !savingForEra && !savingForMonument && count('poligon') > 0 && count('grajd') > 0 ? 0 : goalWood;
@@ -254,7 +274,19 @@ export class SkirmishAi {
       }
       return world.canPlace(kind, x, y, faction);
     };
-    let site = nearestTile(world.map, court.tx + 1, court.ty + 1, acceptSite, 14);
+    let site =
+      kind === 'mina'
+        ? nearestTile(
+            world.map,
+            court.tx + 1,
+            court.ty + 1,
+            (i, x, y) => acceptSite(i, x, y) && world.isFootprintNearMountain(x, y, size),
+            18,
+          )
+        : -1;
+    if (site === -1) {
+      site = nearestTile(world.map, court.tx + 1, court.ty + 1, acceptSite, 14);
+    }
     if (site === -1 && size >= 3) {
       site = nearestTile(world.map, court.tx + 1, court.ty + 1, acceptSite, 22);
     }
@@ -365,6 +397,7 @@ export class SkirmishAi {
     const faction = this.faction;
     const stock = world.stock[faction];
     const pairs: readonly [BuildingKind, TechId][] = [
+      ['uzina', 'cincinal'],
       ['poligon', 'tinta_sticla'],
       ['grajd', 'potcoave_foc'],
       ['asediu', 'fara_autorizatie'],
@@ -373,7 +406,13 @@ export class SkirmishAi {
       const b = buildings.find((bld) => bld.kind === bKind && bld.done && !bld.researching && bld.queue.length === 0);
       if (!b || !world.canResearch(faction, b, techId)) continue;
       const cost = world.researchCost(faction, techId);
-      if (stock.lemn >= cost.lemn + reserveWood + 60 && stock.prune >= cost.prune + 60) {
+      if (
+        stock.lemn >= cost.lemn + reserveWood + 60 &&
+        stock.prune >= cost.prune + 60 &&
+        stock.credinta >= cost.credinta &&
+        stock.fier >= cost.fier &&
+        stock.tabla >= cost.tabla
+      ) {
         world.issue({ type: 'research', faction, buildingId: b.id, techId });
         return;
       }
@@ -395,6 +434,17 @@ export class SkirmishAi {
     // Don't starve the economy: peasants come first until there are enough.
     const reserve = peasants.length < this.tuning.wantedPeasants ? world.unitCost(faction, 'taran').prune : 0;
 
+    const canAffordUnit = (kind: UnitKind, extraWood = 0) => {
+      const cost = world.unitCost(faction, kind);
+      return (
+        prune >= cost.prune + reserve &&
+        stock.lemn >= cost.lemn + extraWood &&
+        stock.credinta >= cost.credinta &&
+        stock.fier >= cost.fier &&
+        stock.tabla >= cost.tabla
+      );
+    };
+
     const fighters = soldiers.filter((u) => u.kind !== 'preot');
     if (savingForMonument && fighters.length >= 6) return;
     const mall = buildings.find((b) => b.kind === 'mall' && b.done);
@@ -402,7 +452,7 @@ export class SkirmishAi {
     if (
       mall &&
       smecheri + mall.queue.filter((k) => k === 'smecher').length < WANTED_SMECHERI &&
-      prune >= world.unitCost(faction, 'smecher').prune + reserve &&
+      canAffordUnit('smecher') &&
       world.canTrain(faction, mall, 'smecher')
     ) {
       world.issue({ type: 'train', faction, buildingId: mall.id, kind: 'smecher' });
@@ -415,7 +465,7 @@ export class SkirmishAi {
       church &&
       church.queue.length < 2 &&
       priests + church.queue.filter((k) => k === 'preot').length < 2 &&
-      prune >= world.unitCost(faction, 'preot').prune + reserve &&
+      canAffordUnit('preot') &&
       world.canTrain(faction, church, 'preot')
     ) {
       world.issue({ type: 'train', faction, buildingId: church.id, kind: 'preot' });
@@ -443,15 +493,18 @@ export class SkirmishAi {
     const nO = countWithQueue('ostas');
     const nA = countWithQueue('arcas');
     const nC = countWithQueue('calaras');
-    const canAffordWithReserve = (kind: UnitKind) => {
+    const hasMetalFor = (kind: UnitKind) => {
       const cost = world.unitCost(faction, kind);
+      return stock.fier >= cost.fier && stock.tabla >= cost.tabla;
+    };
+    const canAffordWithReserve = (kind: UnitKind) => {
       const extraWood =
         kind === 'ostas' || (kind === 'calaras' && nC === 0 && world.tick < 1350)
           ? 0
           : kind === 'berbec' || kind === 'tun'
             ? siegeReserveWood
             : reserveWood;
-      return prune >= cost.prune + reserve && stock.lemn >= cost.lemn + extraWood;
+      return canAffordUnit(kind, extraWood);
     };
 
     if (siege && siege.queue.length < 2) {
@@ -475,8 +528,9 @@ export class SkirmishAi {
       }
     }
 
-    // Leave room in the first wave for archers & cavalry once poligon/grajd finish (unless past tick 1200 without them).
-    const reserveMixedSlots = (!range || !stable) && world.tick < 1200;
+    // Leave room in the first wave for archers & cavalry once poligon/grajd finish (unless past tick 1200 or lacking metal).
+    const reserveMixedSlots =
+      ((!range && hasMetalFor('arcas')) || (!stable && hasMetalFor('calaras'))) && world.tick < 1200;
     const maxOstasEarly = Math.max(2, Math.ceil((cap * 40) / 100));
     const tot = Math.max(1, nO + nA + nC);
     const candidates: { b: Building | undefined; kind: UnitKind; deficit: number }[] = [
@@ -487,7 +541,13 @@ export class SkirmishAi {
     candidates.sort((a, b) => b.deficit - a.deficit);
     for (const c of candidates) {
       if (!c.b || c.b.queue.length >= 2 || c.b.researching) continue;
-      if (c.kind === 'ostas' && (reserveMixedSlots || (stable && nC === 0 && nO >= 3)) && nO >= maxOstasEarly) continue;
+      if (
+        c.kind === 'ostas' &&
+        (reserveMixedSlots || (stable && nC === 0 && nO >= 3 && hasMetalFor('calaras'))) &&
+        nO >= maxOstasEarly
+      ) {
+        continue;
+      }
       if (c.kind === 'arcas' && !stable && world.tick < 1200 && nA >= 2) continue;
       if (!canAffordWithReserve(c.kind) || !world.canTrain(faction, c.b, c.kind)) continue;
       world.issue({ type: 'train', faction, buildingId: c.b.id, kind: c.kind });

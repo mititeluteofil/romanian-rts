@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
 import {
   BUILD_MENU,
   BUILDINGS,
@@ -637,5 +638,117 @@ describe('#4c Metal Data, Resources & Deterministic World Engine', () => {
     expect(Number.isInteger(fromUndef.checksum())).toBe(true);
     run(fromUndef, 10);
     expect(Number.isInteger(fromUndef.checksum())).toBe(true);
+  });
+});
+
+describe('#4c Task 2: SkirmishAi Industrial Strategy', () => {
+  it('prefers a reachable mountain-adjacent tile within 18 tiles for mina and falls back to court vicinity on flat grass', () => {
+    const rows = Array.from({ length: 28 }, () => '.'.repeat(48));
+    // Place mountain at (24, 10): court is at (6, 10), so court center-ish (7, 11) is 15-17 tiles from (22..23, 9..10)
+    // which is outside standard radius-14 fallback yet inside radius-18 mountain search.
+    rows[10] = rows[10]!.slice(0, 24) + '#' + rows[10]!.slice(25);
+    const map = mapFromRows(rows);
+    const mtnWorld = new World({ seed: 1600, map, haraci: false });
+    mtnWorld.placeBuilding('curte', 'moldova', 6, 10, true);
+    mtnWorld.placeBuilding('curte', 'ardeal', 40, 20, true);
+    mtnWorld.placeBuilding('livada', 'moldova', 2, 10, true);
+    mtnWorld.placeBuilding('tabara', 'moldova', 2, 13, true);
+    mtnWorld.era.moldova = 1;
+    mtnWorld.stock.moldova = { lemn: 400, prune: 400, palinca: 0, credinta: 0, fier: 0, tabla: 0 };
+    mtnWorld.spawnUnit('moldova', 8, 13, 'taran');
+    mtnWorld.spawnUnit('moldova', 18, 10, 'iscoada'); // ensure mountain corridor up to x=29 is explored
+
+    const ai = new SkirmishAi('moldova', { attacks: false });
+    for (let i = 0; i < 400; i++) {
+      mtnWorld.step();
+      if (mtnWorld.tick % AI_THINK_EVERY === 0) ai.think(mtnWorld);
+    }
+
+    const mtnMine = mtnWorld.buildings.find((b) => b.faction === 'moldova' && b.kind === 'mina');
+    expect(mtnMine).toBeDefined();
+    expect(mtnWorld.isBuildingNearMountain(mtnMine!)).toBe(true);
+
+    // Fallback: on flat grass without mountains, Era 1 AI still builds mina near court
+    const flat = flatArena();
+    flat.placeBuilding('livada', 'moldova', 30, 2, true);
+    flat.placeBuilding('tabara', 'moldova', 30, 5, true);
+    flat.era.moldova = 1;
+    flat.stock.moldova = { lemn: 400, prune: 400, palinca: 0, credinta: 0, fier: 0, tabla: 0 };
+    flat.spawnUnit('moldova', 32, 5, 'taran');
+    const flatAi = new SkirmishAi('moldova', { attacks: false });
+    for (let i = 0; i < 300; i++) {
+      flat.step();
+      if (flat.tick % AI_THINK_EVERY === 0) flatAi.think(flat);
+    }
+    const flatMine = flat.buildings.find((b) => b.faction === 'moldova' && b.kind === 'mina');
+    expect(flatMine).toBeDefined();
+    expect(flat.isBuildingNearMountain(flatMine!)).toBe(false);
+  });
+
+  it('builds uzina in Era 2+ alongside gater and researches cincinal in Era 3+', () => {
+    const world = flatArena();
+    world.placeBuilding('livada', 'moldova', 30, 2, true);
+    world.placeBuilding('tabara', 'moldova', 30, 5, true);
+    world.placeBuilding('mina', 'moldova', 30, 8, true);
+    world.era.moldova = 2;
+    world.stock.moldova = { lemn: 700, prune: 700, palinca: 0, credinta: 0, fier: 25, tabla: 0 };
+    for (let i = 0; i < 4; i++) world.spawnUnit('moldova', 32, 5, 'taran');
+
+    const ai = new SkirmishAi('moldova', { attacks: false });
+    for (let i = 0; i < 600; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+    }
+
+    const uzina = world.buildings.find((b) => b.faction === 'moldova' && b.kind === 'uzina' && b.done);
+    expect(uzina).toBeDefined();
+
+    // Advance to Era 3 with core buildings present so maybeResearchMilitary picks up cincinal
+    world.era.moldova = 3;
+    world.stock.moldova = { lemn: 800, prune: 800, palinca: 0, credinta: 0, fier: 40, tabla: 10 };
+    for (let i = 0; i < 400; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+    }
+
+    expect(
+      world.hasTech('moldova', 'cincinal') ||
+        world.buildings.some((b) => b.faction === 'moldova' && b.researching === 'cincinal'),
+    ).toBe(true);
+  });
+
+  it('continues training metal-free ostas in Era 4 when fier === 0 and tabla === 0 even with poligon and grajd built', () => {
+    const world = flatArena();
+    world.era.moldova = 4;
+    world.placeBuilding('livada', 'moldova', 28, 2, true);
+    world.placeBuilding('livada', 'moldova', 28, 5, true);
+    world.placeBuilding('tabara', 'moldova', 28, 8, true);
+    world.placeBuilding('poligon', 'moldova', 28, 11, true);
+    world.placeBuilding('grajd', 'moldova', 24, 2, true);
+    world.placeBuilding('asediu', 'moldova', 24, 5, true);
+    world.placeBuilding('gater', 'moldova', 24, 8, true);
+    world.placeBuilding('mina', 'moldova', 24, 11, true);
+    world.placeBuilding('uzina', 'moldova', 20, 2, true);
+    world.placeBuilding('biserica', 'moldova', 20, 8, true);
+    world.placeBuilding('casa', 'moldova', 20, 11, true);
+    world.placeBuilding('casa', 'moldova', 16, 2, true);
+    for (let i = 0; i < 6; i++) world.spawnUnit('moldova', 33, 6, 'taran');
+
+    // Outage pauses mina & uzina so fier and tabla remain 0 throughout
+    world.debuffs.moldova.panaCurent = 2000;
+    world.stock.moldova = { lemn: 900, prune: 900, palinca: 0, credinta: 0, fier: 0, tabla: 0 };
+
+    const ai = new SkirmishAi('moldova', { attacks: false });
+    for (let i = 0; i < 500; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+    }
+
+    expect(world.stock.moldova.fier).toBe(0);
+    expect(world.stock.moldova.tabla).toBe(0);
+    // cap = FIRST_WAVE (4) + HOME_GUARD (2) = 6; must NOT stall at 3 waiting on calaras/arcas
+    expect(world.unitCount('moldova', 'ostas')).toBeGreaterThanOrEqual(5);
+    expect(world.unitCount('moldova', 'arcas')).toBe(0);
+    expect(world.unitCount('moldova', 'calaras')).toBe(0);
   });
 });
