@@ -1842,3 +1842,129 @@ describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', ()
     }
   });
 });
+
+describe('mina and uzina isometric sprites & active VFX (#4c)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('evolves mina look in Era 4 (Centru de Fier Vechi), keeps uzina single-tier, and draws procedural sprites', () => {
+    expect(buildingLookForEra('mina', 0)).toBe(0);
+    expect(buildingLookForEra('mina', 1)).toBe(0);
+    expect(buildingLookForEra('mina', 2)).toBe(0);
+    expect(buildingLookForEra('mina', 3)).toBe(0);
+    expect(buildingLookForEra('mina', 4)).toBe(1);
+
+    expect(buildingLookForEra('uzina', 2)).toBe(0);
+    expect(buildingLookForEra('uzina', 4)).toBe(0);
+
+    expect(thumbnailCacheKey('mina', 'moldova', 1)).not.toBe(thumbnailCacheKey('mina', 'moldova', 4));
+
+    const stub = installCanvasDocumentStub();
+    try {
+      const minaOld = buildProceduralBuildingSprite('mina', FACTIONS.moldova, 0);
+      const minaScrap = buildProceduralBuildingSprite('mina', FACTIONS.moldova, 1);
+      const uzina = buildProceduralBuildingSprite('uzina', FACTIONS.moldova, 0);
+
+      const oldOps = stub.opsByCanvas.get(minaOld.image as object) ?? [];
+      const scrapOps = stub.opsByCanvas.get(minaScrap.image as object) ?? [];
+      const uzinaOps = stub.opsByCanvas.get(uzina.image as object) ?? [];
+
+      expect(oldOps.length).toBeGreaterThan(8);
+      expect(scrapOps.length).toBeGreaterThan(8);
+      expect(uzinaOps.length).toBeGreaterThan(8);
+      expect(oldOps.join('|')).not.toBe(scrapOps.join('|'));
+
+      expect(getBuildingThumbnailUrl('mina', FACTIONS.moldova, 1)).toContain('data:image/png');
+      expect(getBuildingThumbnailUrl('mina', FACTIONS.moldova, 4)).toContain('data:image/png');
+      expect(getBuildingThumbnailUrl('uzina', FACTIONS.moldova, 2)).toContain('data:image/png');
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders uzina furnace glow + rising smoke puff when smelting and mina ore glint unless panaCurent is active', () => {
+    const stub = installDomStubs();
+    try {
+      const map = new GameMap(24, 24);
+      map.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map });
+      world.era.moldova = 2;
+      world.placeBuilding('curte', 'moldova', 2, 2, true);
+      const mina = world.placeBuilding('mina', 'moldova', 6, 4, true);
+      const uzina = world.placeBuilding('uzina', 'moldova', 9, 4, true);
+
+      const container = {
+        clientWidth: 1280,
+        clientHeight: 720,
+        appendChild: () => {},
+        replaceChildren: () => {},
+      } as unknown as HTMLElement;
+      const renderer = new IsoRenderer(container, world, {
+        onTap: () => {},
+        onBoxSelectUnits: () => {},
+        onBoxModeChange: () => {},
+        onCameraTouched: () => {},
+      });
+
+      const fillRectCalls: Array<{ style: string; w: number; h: number }> = [];
+      const arcCalls: Array<{ style: string; r: number }> = [];
+      const ctx = (renderer as unknown as {
+        ctx: {
+          fillStyle: string;
+          fillRect: (x: number, y: number, w: number, h: number) => void;
+          arc: (x: number, y: number, r: number, ...rest: unknown[]) => void;
+        };
+      }).ctx;
+      const origFillRect = ctx.fillRect;
+      const origArc = ctx.arc;
+      ctx.fillRect = (x: number, y: number, w: number, h: number) => {
+        fillRectCalls.push({ style: String(ctx.fillStyle), w, h });
+        origFillRect(x, y, w, h);
+      };
+      ctx.arc = (x: number, y: number, r: number, ...rest: unknown[]) => {
+        arcCalls.push({ style: String(ctx.fillStyle), r });
+        origArc(x, y, r, ...rest);
+      };
+
+      renderer.controls.centerOnTile(8, 5, 1.0);
+      const baseFrame = {
+        world,
+        player: 'moldova' as const,
+        alpha: 0,
+        now: 1000,
+        frame: 15,
+        selectedUnits: new Set<number>(),
+        selectedBuilding: null,
+        placement: null,
+      };
+
+      // Active smelting uzina + powered mina -> orange glow + smoke arc + white glint
+      uzina.distillLeft = 40;
+      world.debuffs.moldova.panaCurent = 0;
+      fillRectCalls.length = 0;
+      arcCalls.length = 0;
+      renderer.render(baseFrame);
+
+      expect(fillRectCalls.some((c) => c.style.startsWith('rgba(255, 148, 48'))).toBe(true);
+      expect(arcCalls.some((c) => c.style.startsWith('rgba(242, 242, 242') && c.r >= 3)).toBe(true);
+      expect(fillRectCalls.some((c) => c.style === 'rgba(255, 255, 255, 0.9)' && c.w === 3 && c.h === 2)).toBe(true);
+
+      // Idle uzina + mina during panaCurent -> neither uzina VFX nor mina glint
+      uzina.distillLeft = 0;
+      world.debuffs.moldova.panaCurent = 100;
+      fillRectCalls.length = 0;
+      arcCalls.length = 0;
+      renderer.render({ ...baseFrame, frame: 16 });
+
+      expect(fillRectCalls.some((c) => c.style.startsWith('rgba(255, 148, 48'))).toBe(false);
+      expect(arcCalls.some((c) => c.style.startsWith('rgba(242, 242, 242'))).toBe(false);
+      expect(fillRectCalls.some((c) => c.style === 'rgba(255, 255, 255, 0.9)' && c.w === 3 && c.h === 2)).toBe(false);
+      expect(mina.done).toBe(true);
+
+      renderer.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+});

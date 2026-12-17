@@ -6,14 +6,14 @@ import { hexToCss, ISO_ELEV_PX, ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W }
 /** How the court looks in each era (index = era). */
 export const COURT_LOOKS: readonly number[] = [0, 0, 1, 2, 3];
 
-/** Visual era tier for buildings & defenses (`zid` / `pod` wood -> stone -> concrete; `poligon` / `grajd` 3 tiers; `turn` / `asediu` 2 tiers). */
+/** Visual era tier for buildings & defenses (`zid` / `pod` wood -> stone -> concrete; `poligon` / `grajd` 3 tiers; `turn` / `asediu` / `mina` 2 tiers). */
 export function buildingLookForEra(kind: BuildingKind, era: number): number {
   if (kind === 'curte') return COURT_LOOKS[era] ?? 0;
   if (kind === 'zid' || kind === 'pod') return era >= 3 ? 2 : era >= 1 ? 1 : 0;
   if (kind === 'poligon' || kind === 'grajd') return era >= 4 ? 2 : era >= 2 ? 1 : 0;
   if (kind === 'turn') return era >= 2 ? 1 : 0;
   if (kind === 'asediu') return era >= 3 ? 1 : 0;
-  if (kind === 'biserica') return era >= 4 ? 1 : 0;
+  if (kind === 'biserica' || kind === 'mina') return era >= 4 ? 1 : 0;
   return 0;
 }
 
@@ -1540,6 +1540,16 @@ export function buildProceduralBuildingSprite(kind: BuildingKind, faction: Facti
       break;
     }
 
+    case 'mina': {
+      bannerAnchor = drawMinaSprite(d, faction, look);
+      break;
+    }
+
+    case 'uzina': {
+      bannerAnchor = drawUzinaSprite(d, faction);
+      break;
+    }
+
     case 'bloc': {
       d.groundPad(0.95, 'rgba(110, 110, 108, 0.55)', 'rgba(72, 72, 70, 0.4)');
       d.shadow(-0.82, -0.68, 0.82, 0.68, 0.26);
@@ -1894,6 +1904,148 @@ function drawAsediuSprite(
     ctx.stroke();
   }
   return d.banner(-0.34, -0.22, 1.58, 0.88, faction.color);
+}
+
+/** Procedural iron mine (`mina`) transitioning to Era 4 `Centru de Fier Vechi` (`look >= 1`). */
+function drawMinaSprite(
+  d: IsoDrawer,
+  faction: FactionDef,
+  look: number,
+): { x: number; y: number } | undefined {
+  const ctx = d.ctx;
+  const trimCss = hexToCss(faction.color);
+
+  if (look >= 1) {
+    // Era 4: Centru de Fier Vechi — corrugated fence, scrap iron beams/radiators pile & rusted drums
+    d.groundPad(0.96, 'rgba(92, 96, 100, 0.68)', '#3f4348');
+    d.shadow(-0.88, -0.8, 0.86, 0.78, 0.22);
+    // Corrugated back fence
+    d.box(-0.86, -0.82, 0.84, -0.72, 0, 0.86, 0x737d87);
+    d.box(-0.86, -0.82, -0.76, 0.78, 0, 0.86, 0x646e78);
+    for (let u = -0.68; u <= 0.74; u += 0.22) {
+      d.line3D(u, -0.715, 0.06, u, -0.715, 0.84, '#4c545c', 1);
+    }
+    for (let v = -0.6; v <= 0.66; v += 0.22) {
+      d.line3D(-0.755, v, 0.06, -0.755, v, 0.84, '#454d54', 1);
+    }
+    // Small corrugated weigh-scale booth
+    d.box(-0.72, -0.64, -0.14, -0.06, 0, 0.94, 0x8b959e);
+    d.box(-0.76, -0.68, -0.1, -0.02, 0.94, 1.06, 0x565e66);
+    d.frontLeftRect(-0.58, -0.26, -0.055, 0.34, 0.72, '#2d3740');
+    d.frontLeftRect(-0.68, -0.18, -0.055, 0.78, 0.88, trimCss);
+    // Scrap iron beams & cast-iron radiator pile on right yard
+    d.box(0.06, -0.44, 0.74, 0.16, 0, 0.32, 0x7a513c);
+    d.box(0.14, -0.26, 0.78, -0.04, 0.32, 0.52, 0x5d6770);
+    d.box(0.24, 0.2, 0.76, 0.52, 0, 0.36, 0x8d959c);
+    for (const u of [0.32, 0.44, 0.56, 0.68]) {
+      d.line3D(u, 0.525, 0.04, u, 0.525, 0.34, '#4a5056', 1.3);
+    }
+    // Rusted oil drums & scrap tire
+    d.box(-0.62, 0.38, -0.34, 0.66, 0, 0.44, 0xa84b2a);
+    d.box(-0.26, 0.48, 0.02, 0.74, 0, 0.42, 0x5c6670);
+    const [tx, ty] = d.pt(-0.14, 0.22, 0.08);
+    ctx.fillStyle = '#25282c';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty, 6.5, 3.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    return undefined;
+  }
+
+  // Era 1-3: Timber headframe over dark shaft + ore pile + rail cart
+  d.groundPad(0.95, 'rgba(116, 102, 74, 0.54)', 'rgba(72, 62, 44, 0.42)');
+  d.shadow(-0.84, -0.78, 0.84, 0.78, 0.22);
+  // Stone shaft collar & dark pit
+  d.box(-0.62, -0.62, 0.14, 0.12, 0, 0.24, 0x767268);
+  d.poly(
+    [d.pt(-0.48, -0.48, 0.245), d.pt(0.02, -0.48, 0.245), d.pt(0.02, 0.0, 0.245), d.pt(-0.48, 0.0, 0.245)],
+    '#171513',
+    '#3e382e',
+  );
+  // Timber headframe posts, crossbeam & pulley wheel
+  d.box(-0.56, -0.56, -0.44, -0.44, 0.24, 1.48, 0x6b4728);
+  d.box(0.0, -0.56, 0.12, -0.44, 0.24, 1.48, 0x6b4728);
+  d.box(-0.56, 0.0, -0.44, 0.12, 0.24, 1.48, 0x5c3c20);
+  d.box(0.0, 0.0, 0.12, 0.12, 0.24, 1.48, 0x5c3c20);
+  d.box(-0.6, -0.58, 0.16, 0.14, 1.42, 1.6, 0x7a522e);
+  d.frontLeftRect(-0.44, 0.04, 0.145, 1.44, 1.56, trimCss);
+  d.line3D(0.06, -0.5, 1.46, 0.42, -0.24, 0.24, '#5a3a1e', 2.2);
+  d.line3D(-0.22, -0.24, 1.52, -0.22, -0.24, 0.25, '#8c7a5c', 1.2);
+  const [px, py] = d.pt(-0.22, -0.24, 1.66);
+  ctx.fillStyle = '#4f555c';
+  ctx.beginPath();
+  ctx.arc(px, py, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#2b2e32';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Iron ore mound on right yard
+  d.box(0.28, -0.34, 0.78, 0.24, 0, 0.34, 0x5d6268);
+  d.box(0.38, -0.22, 0.7, 0.12, 0.34, 0.56, 0x875436);
+
+  // Rail track + wooden/iron ore cart
+  d.line3D(-0.48, 0.4, 0.02, 0.54, 0.4, 0.02, '#4f565e', 1.6);
+  d.line3D(-0.48, 0.68, 0.02, 0.54, 0.68, 0.02, '#4f565e', 1.6);
+  d.box(-0.32, 0.36, 0.18, 0.72, 0.12, 0.44, 0x6b4a2b);
+  d.box(-0.26, 0.42, 0.12, 0.66, 0.44, 0.54, 0x565c64);
+  for (const wu of [-0.22, 0.08]) {
+    const [wx, wy] = d.pt(wu, 0.73, 0.1);
+    ctx.fillStyle = '#383d42';
+    ctx.beginPath();
+    ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return undefined;
+}
+
+/** Procedural industrial smelter (`uzina`): red-brick sawtooth factory hall + tall smokestack. */
+function drawUzinaSprite(
+  d: IsoDrawer,
+  faction: FactionDef,
+): { x: number; y: number } | undefined {
+  const trimCss = hexToCss(faction.color);
+
+  d.groundPad(0.96, 'rgba(98, 92, 86, 0.66)', 'rgba(58, 52, 48, 0.52)');
+  d.shadow(-0.88, -0.8, 0.86, 0.78, 0.24);
+  // Stone plinth + red-brick factory hall
+  d.box(-0.84, -0.66, 0.52, 0.58, 0, 0.18, 0x6d6962);
+  d.box(-0.8, -0.62, 0.48, 0.54, 0.18, 1.12, 0x9b412c);
+
+  // Sawtooth industrial roof (2 bays along u)
+  for (const [u0, u1] of [
+    [-0.82, -0.16],
+    [-0.16, 0.5],
+  ] as const) {
+    d.poly(
+      [d.pt(u0, -0.64, 1.12), d.pt(u1, -0.64, 1.48), d.pt(u1, 0.56, 1.48), d.pt(u0, 0.56, 1.12)],
+      '#6b5a52',
+      'rgba(24, 16, 10, 0.4)',
+    );
+    d.poly(
+      [d.pt(u1, -0.64, 1.12), d.pt(u1, 0.56, 1.12), d.pt(u1, 0.56, 1.48), d.pt(u1, -0.64, 1.48)],
+      '#8fb4c4',
+      'rgba(24, 16, 10, 0.4)',
+    );
+    d.poly(
+      [d.pt(u0, 0.56, 1.12), d.pt(u1, 0.56, 1.12), d.pt(u1, 0.56, 1.48)],
+      '#8a3927',
+      'rgba(24, 16, 10, 0.35)',
+    );
+  }
+
+  // Front furnace arch + factory windows + faction accent stripe
+  d.frontLeftRect(-0.56, -0.12, 0.545, 0.18, 0.62, '#241712');
+  d.frontLeftRect(-0.48, -0.2, 0.548, 0.22, 0.48, '#d95a1e');
+  d.frontLeftRect(0.06, 0.34, 0.545, 0.42, 0.82, '#3d4c58');
+  d.frontLeftRect(-0.74, 0.42, 0.548, 0.96, 1.08, trimCss);
+  d.frontRightRect(0.485, -0.36, 0.02, 0.42, 0.82, '#2f3b45');
+  d.frontRightRect(0.485, 0.14, 0.42, 0.42, 0.82, '#2f3b45');
+
+  // Tall red-brick smokestack on rear corner
+  d.box(0.5, -0.7, 0.8, -0.4, 0, 1.68, 0x7d3424);
+  d.box(0.53, -0.67, 0.77, -0.43, 1.68, 2.24, 0x933e2b);
+  d.box(0.51, -0.69, 0.79, -0.41, 2.24, 2.38, 0x32302e);
+  return undefined;
 }
 
 /** Procedural 2.5D shaded isometric unit sprites (idle=0, walk=1, work=2). */

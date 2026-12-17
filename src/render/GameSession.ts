@@ -29,8 +29,8 @@ import {
 } from '../data/factions';
 import { isMonumentKind, monumentDisplayName, monumentProfile } from '../data/monuments';
 import {
+  eraBuildingName,
   MILITARY_QUIRK_LINES,
-  militaryBuildingName,
   militaryUnitSpeech,
   unitDisplayName,
   type MilitarySpeechEvent,
@@ -43,6 +43,7 @@ import { nearestPassable, nearestTile } from '../sim/pathfinding';
 import {
   CAPITAL_TAX,
   FUNDS_AMOUNT,
+  MAX_TABLA,
   SUB,
   TICK_MS,
   TICK_RATE,
@@ -63,6 +64,18 @@ import { getBuildingThumbnailUrl } from './isoSprites';
 const MAX_FRAME_MS = 250;
 const AUTOSAVE_TICKS = 150;
 const SPEEDS = [1, 2, 4] as const;
+
+/** Compact cost label for a radial build node, preserving legacy wood/food formats when metal is 0. */
+export function formatRadialCost(wood: number, food: number, fier: number, tabla: number): string {
+  if (food > 0 || fier > 0 || tabla > 0) {
+    const parts = [`${wood}L`];
+    if (food > 0) parts.push(`${food}P`);
+    if (fier > 0) parts.push(`${fier}F`);
+    if (tabla > 0) parts.push(`${tabla}T`);
+    return parts.join('·');
+  }
+  return `${wood} lemn`;
+}
 
 export interface GameOptions {
   readonly player: FactionId;
@@ -169,6 +182,7 @@ export class GameSession {
   private abandoned = false;
   private taxed = false;
   private chantingUnitIds = new Set<number>();
+  private readonly announcedUzina = new Set<FactionId>();
   private paused = false;
   private speedIndex = 0;
   private accumulator = 0;
@@ -229,6 +243,11 @@ export class GameSession {
       this.lost = save.lost;
       this.taxed = save.taxed;
       this.faithGoalReached = this.peaceful && this.world.stock[this.player].credinta >= FAITH_VICTORY_GOAL;
+      for (const b of this.world.buildings) {
+        if (b.done && b.kind === 'uzina' && (b.faction === this.player || this.world.isBuildingVisibleTo(this.player, b))) {
+          this.announcedUzina.add(b.faction);
+        }
+      }
     } else if (this.missionId) {
       const match = createCampaignMatch(this.missionId, this.difficulty);
       this.world = match.world;
@@ -845,6 +864,9 @@ export class GameSession {
           this.hud.say(`b${event.buildingId}`, line, time);
           this.sfx.play('built');
           this.sfx.voice({ faction: this.player, kind: 'built', text: line });
+          if (building.kind === 'mina' && this.world.era[this.player] >= 4) {
+            this.hud.toast('Centru de Fier Vechi deschis! Cineva tot lasă calorifere pe lângă poartă.', time, 5000);
+          }
         }
         if (building) {
           if (building.kind === 'biserica') {
@@ -876,6 +898,20 @@ export class GameSession {
               time,
               `built:${building.id}`,
             );
+          } else if (
+            building.kind === 'uzina' &&
+            !this.announcedUzina.has(building.faction) &&
+            (building.faction === this.player || this.world.isBuildingVisibleTo(this.player, building))
+          ) {
+            this.announcedUzina.add(building.faction);
+            this.announceChronicle(
+              building.faction,
+              'era',
+              `${FACTIONS[building.faction].name}: Prima Uzină!`,
+              'Fum pe coș, tablă la normă ca la Combinatul din Galați — de-acum nu mai batem turcii cu bâta, ci cu șaibe!',
+              time,
+              `uzina:${building.faction}`,
+            );
           }
         }
         break;
@@ -883,6 +919,12 @@ export class GameSession {
       case 'distilled':
         if (this.world.getBuilding(event.buildingId)?.faction === this.player) {
           this.hud.say(`b${event.buildingId}`, '+1 pălincă', time);
+          this.sfx.play('distill');
+        }
+        break;
+      case 'smelted':
+        if (this.world.getBuilding(event.buildingId)?.faction === this.player) {
+          this.hud.say(`b${event.buildingId}`, '+1 tablă', time);
           this.sfx.play('distill');
         }
         break;
@@ -955,9 +997,12 @@ export class GameSession {
         const rival = tech.isDebuff ? event.targetFaction : undefined;
         if (event.faction === this.player) {
           this.sfx.play('research');
-          const msg = rival
-            ? `${tech.name} trimisă către ${FACTIONS[rival].name}!`
-            : `Cercetare gata: ${tech.name} (${tech.description}).`;
+          const msg =
+            event.techId === 'cincinal'
+              ? 'Cincinalul în 4 ani! Uzina duduie cu +35% — ce șuruburi rămân pe banc sunt piese de schimb.'
+              : rival
+                ? `${tech.name} trimisă către ${FACTIONS[rival].name}!`
+                : `Cercetare gata: ${tech.name} (${tech.description}).`;
           this.hud.toast(msg, time, 5000);
         } else if (rival === this.player) {
           this.sfx.play('haraci');
@@ -1981,7 +2026,7 @@ export class GameSession {
     const era = this.world.era[this.player];
     if (kind === 'biserica') return churchNameForEra(this.player, era);
     if (isMonumentKind(kind)) return monumentDisplayName(this.player, kind, false);
-    return militaryBuildingName(kind, era) ?? BUILDINGS[kind].name;
+    return eraBuildingName(kind, era) ?? BUILDINGS[kind].name;
   }
 
   private startPlacing(kind: BuildingKind): void {
@@ -2101,10 +2146,14 @@ export class GameSession {
     );
     this.hud.setRegion(`Regiune: ${REGION_NAMES[region]}`);
     const showFaith = eraIndex >= 1 || stock.credinta > 0;
+    const showFier = eraIndex >= 1 || stock.fier > 0;
+    const showTabla = eraIndex >= 2 || stock.tabla > 0;
     this.hud.setStock(
       `🪵 ${stock.lemn} · 🫐 ${stock.prune} ${FACTIONS[player].foodName}` +
         (this.drinks ? ` · 🍺 ${stock.palinca}` : '') +
         (showFaith ? ` · 🙏 ${stock.credinta}` : '') +
+        (showFier ? ` · ⛏ ${stock.fier}` : '') +
+        (showTabla ? ` · 🔩 ${stock.tabla}` : '') +
         ` · 🧑‍🌾 ${world.unitCount(player, 'taran')} / ⚔️ ${world.fighterCount(player)} (${world.unitCap(player)})`,
     );
     const owed = world.haraci[player];
@@ -2169,18 +2218,19 @@ export class GameSession {
               ? churchNameForEra(player, entry.locked ? entry.unlockEra : eraIndex)
               : isMonument
                 ? monumentDisplayName(player, entry.kind, existing?.done ?? false) || def.name
-                : militaryBuildingName(entry.kind, entry.locked ? entry.unlockEra : eraIndex) ?? def.name;
-            const woodCost = this.world.buildingCost(player, entry.kind);
-            const foodCost = this.world.buildingFoodCost(player, entry.kind);
+                : eraBuildingName(entry.kind, entry.locked ? entry.unlockEra : eraIndex) ?? def.name;
             const costLabel = existing
               ? existing.done
                 ? 'Construit'
                 : 'Șantier'
               : entry.locked
                 ? `Ep.${entry.unlockEra}`
-                : foodCost > 0
-                  ? `${woodCost}L·${foodCost}P`
-                  : `${woodCost} lemn`;
+                : formatRadialCost(
+                    this.world.buildingCost(player, entry.kind),
+                    this.world.buildingFoodCost(player, entry.kind),
+                    this.world.buildingFierCost(player, entry.kind),
+                    this.world.buildingTablaCost(player, entry.kind),
+                  );
             const description = isChurch
               ? withJoke(CHURCHES[player].description, CHURCHES[player].joke)
               : mProfile
@@ -2377,7 +2427,7 @@ export class GameSession {
       return monumentDisplayName(building.faction, building.kind, building.done) || BUILDINGS[building.kind].name;
     }
     if (building.kind === 'curte') return COURT_NAMES[era] ?? BUILDINGS.curte.name;
-    return militaryBuildingName(building.kind, era) ?? BUILDINGS[building.kind].name;
+    return eraBuildingName(building.kind, era) ?? BUILDINGS[building.kind].name;
   }
 
   private selectionText(): string {
@@ -2385,7 +2435,15 @@ export class GameSession {
     if (this.placing) {
       const name = this.placingName(this.placing.kind);
       const { tiles, accepted } = this.validateLineTiles(this.placing);
-      if (accepted.length > 0) return `${name}: aici se poate.`;
+      if (accepted.length > 0) {
+        if (
+          this.placing.kind === 'mina' &&
+          world.isFootprintNearMountain(accepted[0]!.tx, accepted[0]!.ty, BUILDINGS.mina.size)
+        ) {
+          return `${name}: aici se poate (+50% lângă munte!).`;
+        }
+        return `${name}: aici se poate.`;
+      }
       if (tiles.some((t) => t.unexplored)) return `${name}: loc necercetat — trimite o iscoadă întâi.`;
       return `${name}: aici nu se poate, atinge alt loc.`;
     }
@@ -2435,6 +2493,18 @@ export class GameSession {
     }
     if (building.kind === 'cazan') {
       return building.distillLeft > 0 ? `${title} — fierbe` : `${title} — stă: îi trebuie 5 prune și un lemn`;
+    }
+    if (building.kind === 'mina') {
+      if (world.debuffs[this.player].panaCurent > 0) return `${title} — pană de curent!`;
+      if (world.isBuildingNearMountain(building)) return `${title} — lângă munte (+50% fier)`;
+      return `${title} — fier vechi din curte`;
+    }
+    if (building.kind === 'uzina') {
+      if (world.debuffs[this.player].panaCurent > 0) return `${title} — pană de curent!`;
+      const tabla = world.stock[this.player].tabla;
+      if (building.distillLeft > 0) return `${title} — topește tablă (${tabla}/${MAX_TABLA})`;
+      if (tabla >= MAX_TABLA) return `${title} — stoc plin (${MAX_TABLA}/${MAX_TABLA} tablă)`;
+      return `${title} — stă: îi trebuie 3 fier și 2 lemn (${tabla}/${MAX_TABLA} tablă)`;
     }
     if (building.kind === 'curte' && world.era[this.player] >= LAST_ERA) return `${title} — țăranii se fac la mall`;
     return title;
@@ -2521,6 +2591,8 @@ export class GameSession {
         const parts = [`${cost.prune} ${this.food}`];
         if (cost.lemn > 0) parts.push(`${cost.lemn} lemn`);
         if (cost.credinta > 0) parts.push(`${cost.credinta} 🙏`);
+        if (cost.fier > 0) parts.push(`${cost.fier} fier`);
+        if (cost.tabla > 0) parts.push(`${cost.tabla} tablă`);
         buttons.push({
           id: `train:${kind}`,
           label: `${unitDisplayName(player, kind, playerEra)} nou`,
@@ -2576,6 +2648,8 @@ export class GameSession {
         if (cost.lemn > 0) costParts.push(`${cost.lemn} lemn`);
         if (cost.prune > 0) costParts.push(`${cost.prune} ${this.food}`);
         if (cost.credinta > 0) costParts.push(`${cost.credinta} 🙏`);
+        if (cost.fier > 0) costParts.push(`${cost.fier} fier`);
+        if (cost.tabla > 0) costParts.push(`${cost.tabla} tablă`);
         buttons.push({
           id: `research:${tech.id}`,
           label: tech.name,
