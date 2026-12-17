@@ -87,6 +87,8 @@ export function buildingSightRadius(kind: BuildingKind, done: boolean): number {
     case 'casa':
     case 'cazan':
     case 'gater':
+    case 'mina':
+    case 'uzina':
     case 'cherhana':
     case 'livada':
       return 6;

@@ -739,7 +739,7 @@ describe('eras', () => {
     const world = battlefield();
     world.era.moldova = 3;
     expect(ERAS[3]!.name).toBe('Epoca de Aur');
-    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 8, lemn: 0, credinta: 0 });
+    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 8, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
     expect(world.buildingCost('moldova', 'livada')).toBe(15);
     expect(world.trainTime('moldova', 'taran')).toBe(160);
     world.stock.moldova.prune = 8;
@@ -1711,7 +1711,9 @@ describe('building categories', () => {
       { kind: 'casa', locked: false, unlockEra: 0 },
       { kind: 'han', locked: true, unlockEra: 1 },
       { kind: 'cazan', locked: false, unlockEra: 0 },
+      { kind: 'mina', locked: true, unlockEra: 1 },
       { kind: 'gater', locked: true, unlockEra: 2 },
+      { kind: 'uzina', locked: true, unlockEra: 2 },
       { kind: 'bloc', locked: true, unlockEra: 3 },
       { kind: 'mall', locked: true, unlockEra: 4 },
     ]);
@@ -2445,8 +2447,8 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     const world = priestArena();
     const church = world.placeBuilding('biserica', 'ardeal', 6, 2, true);
 
-    expect(world.unitCost('ardeal', 'taran')).toEqual({ prune: 15, lemn: 0, credinta: 0 });
-    expect(world.unitCost('ardeal', 'preot')).toEqual({ prune: 20, lemn: 0, credinta: 0 });
+    expect(world.unitCost('ardeal', 'taran')).toEqual({ prune: 15, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
+    expect(world.unitCost('ardeal', 'preot')).toEqual({ prune: 20, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
 
     world.stock.ardeal.prune = 100;
     world.stock.ardeal.credinta = 0;
@@ -3280,12 +3282,12 @@ describe('era monuments simulation mechanics, quirks, saves and AI', () => {
     // 4. Ateneul Român eraTechCostDiscountPercent (20%): eraCost & researchCost (not credinta)
     world.era.tara = 2;
     expect(world.eraCost('tara')).toEqual({ lemn: 150, prune: 150 });
-    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 40, prune: 30, credinta: 0 });
-    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40 });
+    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 40, prune: 30, credinta: 0, fier: 0, tabla: 0 });
+    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40, fier: 0, tabla: 0 });
     world.placeBuilding('monument_2', 'tara', 6, 17, true);
     expect(world.eraCost('tara')).toEqual({ lemn: 120, prune: 120 });
-    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 32, prune: 24, credinta: 0 });
-    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40 });
+    expect(world.researchCost('tara', 'zidarie')).toEqual({ lemn: 32, prune: 24, credinta: 0, fier: 0, tabla: 0 });
+    expect(world.researchCost('tara', 'clopot_alarma')).toEqual({ lemn: 0, prune: 0, credinta: 40, fier: 0, tabla: 0 });
     world.stock.tara.lemn = 120;
     world.stock.tara.prune = 120;
     expect(world.canAdvance('tara')).toBe(true);
@@ -4372,6 +4374,8 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     world.era.moldova = 1;
     world.stock.moldova.lemn = 500;
     world.stock.moldova.prune = 500;
+    world.stock.moldova.fier = 100;
+    world.stock.moldova.tabla = 100;
 
     const asediu = world.placeBuilding('asediu', 'moldova', 30, 4, true);
     expect(world.trainable(asediu)).toEqual(['berbec']);

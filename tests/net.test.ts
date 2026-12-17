@@ -313,6 +313,8 @@ describe('LockstepSink', () => {
       world.stock.tara.lemn = 1200;
       world.stock.tara.prune = 1200;
       world.stock.tara.credinta = 120;
+      world.stock.tara.fier = 120;
+      world.stock.tara.tabla = 120;
       const court = world.courtOf('tara')!;
       const findSpot = (tx0: number, ty0: number) => {
         const idx = nearestPassable(world.map, tx0, ty0);

@@ -45,6 +45,7 @@ import {
   TARA_ERA4_CAR_COST_PERCENT,
   TARA_ERA4_CAR_SPEED_PERCENT,
   TARA_MISFIRE_ONE_IN,
+  unitMetalBaseCost,
   type MilitaryQuirkTag,
   type ProjectileStyle,
 } from '../data/military';
@@ -159,6 +160,12 @@ export const DISTILL_TICKS = 80;
 const DISTILL_PRUNE = 5;
 const DISTILL_LEMN = 1;
 const MAX_PALINCA = 15;
+export const MINA_TICKS = 24;
+export const MINA_MOUNTAIN_TICKS = 16;
+export const UZINA_TICKS = 80;
+export const SMELT_FIER = 3;
+export const SMELT_LEMN = 2;
+export const MAX_TABLA = 40;
 /** Pălincă: own units pause this long, nearby enemies longer, then the buff runs. */
 const DRINK_TICKS = 30;
 const ENEMY_DRINK_TICKS = 50;
@@ -181,9 +188,13 @@ const PRIEST_CONVERT_COOLDOWN = 120;
 const PRIEST_CONVERT_COOLDOWN_FAST = 80;
 const PRIEST_CONVERT_BOW_PAUSE = 10;
 
-export type ResourceKind = 'lemn' | 'prune' | 'palinca' | 'credinta';
+export type ResourceKind = 'lemn' | 'prune' | 'palinca' | 'credinta' | 'fier' | 'tabla';
 export type Stock = Record<ResourceKind, number>;
-export type StockSnapshot = Omit<Stock, 'credinta'> & { readonly credinta?: number };
+export type StockSnapshot = Omit<Stock, 'credinta' | 'fier' | 'tabla'> & {
+  readonly credinta?: number;
+  readonly fier?: number;
+  readonly tabla?: number;
+};
 
 type Resume = { resource: 'lemn' | 'prune'; tile: number; buildingId: number };
 
@@ -333,7 +344,7 @@ export type UnitSnapshot = Omit<
 export interface FactionDebuffs {
   /** Bureaucratic delay ("Dosar cu șină"): ticks left of slower building/training. */
   dosar: number;
-  /** Blackout ("Pană de curent"): ticks left with gater and cazan paused. */
+  /** Blackout ("Pană de curent"): ticks left with gater, cazan, mina, and uzina paused. */
   panaCurent: number;
 }
 
@@ -362,10 +373,14 @@ export interface Building {
   queue: UnitKind[];
   /** Faith cost paid per queued unit (aligned with `queue`), for exact refund on cancel. */
   queueCredinta?: number[];
+  /** Iron cost paid per queued unit (aligned with `queue`), for exact refund on cancel. */
+  queueFier?: number[];
+  /** Sheet metal cost paid per queued unit (aligned with `queue`), for exact refund on cancel. */
+  queueTabla?: number[];
   trainLeft: number;
-  /** Cazan: ticks left on the current batch, 0 when idle. */
+  /** Cazan / Uzină: ticks left on the current batch, 0 when idle. */
   distillLeft: number;
-  /** Gater / Cherhana / Turn / garrisoned defense cooldown counter. */
+  /** Gater / Mină / Cherhana / Turn / garrisoned defense cooldown counter. */
   sawLeft: number;
   /** Court: ticks left until the next era begins, 0 when not advancing. */
   advanceLeft: number;
@@ -383,10 +398,15 @@ export interface Building {
   garrison?: GarrisonedUnit[];
 }
 
-export type BuildingSnapshot = Omit<Building, 'faithTick' | 'monumentTick' | 'queueCredinta'> & {
+export type BuildingSnapshot = Omit<
+  Building,
+  'faithTick' | 'monumentTick' | 'queueCredinta' | 'queueFier' | 'queueTabla'
+> & {
   readonly faithTick?: number;
   readonly monumentTick?: number;
   readonly queueCredinta?: readonly number[];
+  readonly queueFier?: readonly number[];
+  readonly queueTabla?: readonly number[];
 };
 
 type UnitIds = readonly number[];
@@ -430,6 +450,7 @@ export type SimEvent =
   | { readonly type: 'tile'; readonly index: number }
   | { readonly type: 'built'; readonly buildingId: number }
   | { readonly type: 'distilled'; readonly buildingId: number }
+  | { readonly type: 'smelted'; readonly buildingId: number }
   | { readonly type: 'trained'; readonly unitId: number }
   | { readonly type: 'full'; readonly unitId: number }
   | { readonly type: 'garrisoned'; readonly buildingId: number; readonly unitId: number }
@@ -583,7 +604,14 @@ export class World {
   readonly faithCompletedFired: Record<FactionId, boolean> = perFaction(() => false);
   readonly units: Unit[] = [];
   readonly buildings: Building[] = [];
-  readonly stock: Record<FactionId, Stock> = perFaction(() => ({ lemn: 50, prune: 30, palinca: 0, credinta: 0 }));
+  readonly stock: Record<FactionId, Stock> = perFaction(() => ({
+    lemn: 50,
+    prune: 30,
+    palinca: 0,
+    credinta: 0,
+    fier: 0,
+    tabla: 0,
+  }));
   /** Fractional Faith accumulator in integer hundredths (100 = 1 Credință). */
   readonly faithFrac: Record<FactionId, number> = perFaction(() => 0);
   /** Ticks until each faction's Church blessing is ready again. */
@@ -693,6 +721,8 @@ export class World {
         ...b,
         queue: [...b.queue],
         queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
+        queueFier: b.queueFier ? [...b.queueFier] : undefined,
+        queueTabla: b.queueTabla ? [...b.queueTabla] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -766,7 +796,14 @@ export class World {
       if (snap.faithCompletedFired?.[f] !== undefined) {
         world.faithCompletedFired[f] = Boolean(snap.faithCompletedFired[f]);
       }
-      if (snap.stock[f]) world.stock[f] = { ...snap.stock[f], credinta: snap.stock[f].credinta ?? 0 };
+      if (snap.stock[f]) {
+        world.stock[f] = {
+          ...snap.stock[f],
+          credinta: snap.stock[f].credinta ?? 0,
+          fier: snap.stock[f].fier ?? 0,
+          tabla: snap.stock[f].tabla ?? 0,
+        };
+      }
       world.faithFrac[f] = snap.faithFrac?.[f] ?? 0;
       world.blessingCooldown[f] = snap.blessingCooldown?.[f] ?? 0;
       world.vedenieTicks[f] = snap.vedenieTicks?.[f] ?? 0;
@@ -806,6 +843,8 @@ export class World {
         monumentTick: b.monumentTick ?? 0,
         queue: [...b.queue],
         queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
+        queueFier: b.queueFier ? [...b.queueFier] : undefined,
+        queueTabla: b.queueTabla ? [...b.queueTabla] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -1058,6 +1097,25 @@ export class World {
     return false;
   }
 
+  /** True if any tile on the 1-tile Chebyshev border around `[tx..tx+size-1, ty..ty+size-1]` is Mountain. */
+  isFootprintNearMountain(tx: number, ty: number, size: number): boolean {
+    for (let dy = -1; dy <= size; dy++) {
+      for (let dx = -1; dx <= size; dx++) {
+        if (dx >= 0 && dx < size && dy >= 0 && dy < size) continue;
+        const x = tx + dx;
+        const y = ty + dy;
+        if (!this.map.inBounds(x, y)) continue;
+        if (this.map.terrainAt(x, y) === Terrain.Mountain) return true;
+      }
+    }
+    return false;
+  }
+
+  /** True if any tile on the 1-tile Chebyshev border around `building`'s footprint is Mountain. */
+  isBuildingNearMountain(building: Building): boolean {
+    return this.isFootprintNearMountain(building.tx, building.ty, BUILDINGS[building.kind].size);
+  }
+
   /** Factions that still have a court. */
   alive(): FactionId[] {
     return PLAYABLE_FACTION_IDS.filter((f) => this.buildings.some((b) => b.faction === f && b.kind === 'curte'));
@@ -1125,15 +1183,20 @@ export class World {
   }
 
   /** Effective research cost for `techId` owned by `faction`. */
-  researchCost(faction: FactionId, techId: TechId): { lemn: number; prune: number; credinta: number } {
+  researchCost(
+    faction: FactionId,
+    techId: TechId,
+  ): { lemn: number; prune: number; credinta: number; fier: number; tabla: number } {
     const def = TECHS[techId];
-    if (!def) return { lemn: 0, prune: 0, credinta: 0 };
+    if (!def) return { lemn: 0, prune: 0, credinta: 0, fier: 0, tabla: 0 };
     const discount = Math.min(90, this.monumentSum(faction, (p) => p.eraTechCostDiscountPercent));
     const scale = (v: number) => (discount > 0 ? Math.floor((v * (100 - discount)) / 100) : v);
     return {
       lemn: scale(def.costLemn),
       prune: scale(def.costPrune),
       credinta: def.costCredinta ?? 0,
+      fier: scale(def.costFier ?? 0),
+      tabla: scale(def.costTabla ?? 0),
     };
   }
 
@@ -1169,6 +1232,18 @@ export class World {
     return this.price(faction, scaled) + onStartFee;
   }
 
+  /** Effective iron (`fier`) cost to place `kind` in `faction`'s current era. */
+  buildingFierCost(faction: FactionId, kind: BuildingKind): number {
+    const base = BUILDINGS[kind].costFier ?? 0;
+    return base > 0 ? this.price(faction, base) : 0;
+  }
+
+  /** Effective sheet metal (`tabla`) cost to place `kind` in `faction`'s current era. */
+  buildingTablaCost(faction: FactionId, kind: BuildingKind): number {
+    const base = BUILDINGS[kind].costTabla ?? 0;
+    return base > 0 ? this.price(faction, base) : 0;
+  }
+
   private priestPoolCount(faction: FactionId): number {
     let n = 0;
     for (const u of this.units) if (u.faction === faction && u.kind === 'preot' && u.hp > 0) n++;
@@ -1179,7 +1254,10 @@ export class World {
     return n;
   }
 
-  unitCost(faction: FactionId, kind: UnitKind): { prune: number; lemn: number; credinta: number } {
+  unitCost(
+    faction: FactionId,
+    kind: UnitKind,
+  ): { prune: number; lemn: number; credinta: number; fier: number; tabla: number } {
     const def = FACTIONS[faction].units[kind];
     let costPrune = def.costPrune;
     let costLemn = def.costLemn;
@@ -1191,7 +1269,14 @@ export class World {
     if (kind === 'preot' && credinta > 0 && this.priestPoolCount(faction) === 0) {
       credinta = 0;
     }
-    return { prune: this.price(faction, costPrune), lemn: this.price(faction, costLemn), credinta };
+    const metal = unitMetalBaseCost(faction, kind, this.era[faction]);
+    return {
+      prune: this.price(faction, costPrune),
+      lemn: this.price(faction, costLemn),
+      credinta,
+      fier: metal.fier > 0 ? this.price(faction, metal.fier) : 0,
+      tabla: metal.tabla > 0 ? this.price(faction, metal.tabla) : 0,
+    };
   }
 
   /** Effective walking speed in sub-units per tick including potcoave_foc and Tara Era 4 car bonus. */
@@ -1277,7 +1362,13 @@ export class World {
     if (this.buildings.some((b) => b.faction === faction && b.researching === techId)) return false;
     const stock = this.stock[faction];
     const cost = this.researchCost(faction, techId);
-    return stock.lemn >= cost.lemn && stock.prune >= cost.prune && stock.credinta >= cost.credinta;
+    return (
+      stock.lemn >= cost.lemn &&
+      stock.prune >= cost.prune &&
+      stock.credinta >= cost.credinta &&
+      stock.fier >= cost.fier &&
+      stock.tabla >= cost.tabla
+    );
   }
 
   /** Whether the faction's era knows how to build this at all (and Monument limit-1 holds). */
@@ -1293,7 +1384,12 @@ export class World {
 
   canAfford(faction: FactionId, kind: BuildingKind): boolean {
     const stock = this.stock[faction];
-    return stock.lemn >= this.buildingCost(faction, kind) && stock.prune >= this.buildingFoodCost(faction, kind);
+    return (
+      stock.lemn >= this.buildingCost(faction, kind) &&
+      stock.prune >= this.buildingFoodCost(faction, kind) &&
+      stock.fier >= this.buildingFierCost(faction, kind) &&
+      stock.tabla >= this.buildingTablaCost(faction, kind)
+    );
   }
 
   canBless(faction: FactionId, building: Building): boolean {
@@ -1337,6 +1433,8 @@ export class World {
       stock.prune >= cost.prune &&
       stock.lemn >= cost.lemn &&
       stock.credinta >= cost.credinta &&
+      stock.fier >= cost.fier &&
+      stock.tabla >= cost.tabla &&
       this.unitCount(faction) + this.queuedUnits(faction) < this.unitCap(faction)
     );
   }
@@ -1591,6 +1689,8 @@ export class World {
     if (stock.prune !== undefined) target.prune = Math.max(0, Math.floor(stock.prune));
     if (stock.palinca !== undefined) target.palinca = Math.max(0, Math.floor(stock.palinca));
     if (stock.credinta !== undefined) target.credinta = Math.max(0, Math.floor(stock.credinta));
+    if (stock.fier !== undefined) target.fier = Math.max(0, Math.floor(stock.fier));
+    if (stock.tabla !== undefined) target.tabla = Math.max(0, Math.floor(stock.tabla));
   }
 
   /**
@@ -1806,10 +1906,13 @@ export class World {
         this.stock[command.faction].prune -= cost.prune;
         this.stock[command.faction].lemn -= cost.lemn;
         this.stock[command.faction].credinta -= cost.credinta;
-        if (building.queue.length === 0) building.trainLeft = this.trainTime(command.faction, kind);
-        const paid = (building.queueCredinta ??= []);
-        while (paid.length < building.queue.length) paid.push(0);
-        paid.push(cost.credinta);
+        this.stock[command.faction].fier -= cost.fier;
+        this.stock[command.faction].tabla -= cost.tabla;
+        const queueLen = building.queue.length;
+        if (queueLen === 0) building.trainLeft = this.trainTime(command.faction, kind);
+        building.queueCredinta = pushQueuePaid(building.queueCredinta, queueLen, cost.credinta);
+        building.queueFier = pushQueuePaid(building.queueFier, queueLen, cost.fier);
+        building.queueTabla = pushQueuePaid(building.queueTabla, queueLen, cost.tabla);
         building.queue.push(kind);
         break;
       }
@@ -1978,6 +2081,8 @@ export class World {
     if (!this.canAfford(command.faction, command.kind)) return;
     this.stock[command.faction].lemn -= this.buildingCost(command.faction, command.kind);
     this.stock[command.faction].prune -= this.buildingFoodCost(command.faction, command.kind);
+    this.stock[command.faction].fier -= this.buildingFierCost(command.faction, command.kind);
+    this.stock[command.faction].tabla -= this.buildingTablaCost(command.faction, command.kind);
     const building = this.placeBuilding(command.kind, command.faction, command.tx, command.ty, false);
     if (isMonumentKind(command.kind)) {
       this.events.push({
@@ -2017,6 +2122,8 @@ export class World {
       if (!this.canPlace(command.kind, tx, ty, command.faction, placed) || !this.canAfford(command.faction, command.kind)) continue;
       this.stock[command.faction].lemn -= this.buildingCost(command.faction, command.kind);
       this.stock[command.faction].prune -= this.buildingFoodCost(command.faction, command.kind);
+      this.stock[command.faction].fier -= this.buildingFierCost(command.faction, command.kind);
+      this.stock[command.faction].tabla -= this.buildingTablaCost(command.faction, command.kind);
       placed.push(this.placeBuilding(command.kind, command.faction, tx, ty, false));
     }
     if (placed.length > 0) {
@@ -2045,21 +2152,25 @@ export class World {
       this.stock[faction].lemn += cost.lemn;
       this.stock[faction].prune += cost.prune;
       this.stock[faction].credinta += cost.credinta;
+      this.stock[faction].fier += cost.fier;
+      this.stock[faction].tabla += cost.tabla;
       building.researching = null;
       building.researchLeft = 0;
       building.researchTarget = undefined;
       return;
     }
-    const paidCredinta =
-      building.queueCredinta && building.queueCredinta.length === building.queue.length
-        ? building.queueCredinta.pop()
-        : undefined;
+    const queueLen = building.queue.length;
+    const paidCredinta = popQueuePaid(building.queueCredinta, queueLen);
+    const paidFier = popQueuePaid(building.queueFier, queueLen);
+    const paidTabla = popQueuePaid(building.queueTabla, queueLen);
     const kind = building.queue.pop();
     if (!kind) return;
     const cost = this.unitCost(faction, kind);
     this.stock[faction].prune += cost.prune;
     this.stock[faction].lemn += cost.lemn;
     this.stock[faction].credinta += paidCredinta ?? cost.credinta;
+    this.stock[faction].fier += paidFier ?? cost.fier;
+    this.stock[faction].tabla += paidTabla ?? cost.tabla;
     if (building.queue.length === 0) building.trainLeft = 0;
   }
 
@@ -2076,6 +2187,8 @@ export class World {
     this.stock[faction].lemn -= cost.lemn;
     this.stock[faction].prune -= cost.prune;
     this.stock[faction].credinta -= cost.credinta;
+    this.stock[faction].fier -= cost.fier;
+    this.stock[faction].tabla -= cost.tabla;
     building.researching = techId;
     let ticks = Math.floor((def.researchTicks * FACTIONS[faction].buildTimePercent) / 100);
     const timeDiscount = Math.min(90, this.monumentSum(faction, (p) => p.techTimeDiscountPercent));
@@ -2743,6 +2856,20 @@ export class World {
       }
     }
     if (unit.kind === 'smecher') this.stepScandal(unit);
+    if (unit.kind === 'stegar' && unit.quirkTick === 0) {
+      const r2 = STEGAR_METAL_RADIUS_SUB * STEGAR_METAL_RADIUS_SUB;
+      for (const b of this.buildings) {
+        if (!b.done || b.hp <= 0 || b.kind !== 'uzina' || !this.areHostile(unit.faction, b.faction)) continue;
+        const bSize = BUILDINGS[b.kind].size;
+        const nx = Math.min(Math.max(unit.x, b.tx * SUB), (b.tx + bSize) * SUB);
+        const ny = Math.min(Math.max(unit.y, b.ty * SUB), (b.ty + bSize) * SUB);
+        if (distSq(unit.x, unit.y, nx, ny) <= r2) {
+          unit.quirkTick = STEGAR_METAL_COOLDOWN;
+          this.events.push({ type: 'militaryQuirk', faction: unit.faction, unitId: unit.id, tag: 'metal' });
+          break;
+        }
+      }
+    }
     const order = unit.order;
     if (order.type !== 'convert' && (unit.chantLeft > 0 || unit.chantTargetId !== 0)) {
       unit.chantLeft = 0;
@@ -3860,9 +3987,10 @@ export class World {
     if (building.queue.length > 0 && !slowDosar) {
       building.trainLeft--;
       if (building.trainLeft <= 0) {
-        if (building.queueCredinta && building.queueCredinta.length === building.queue.length) {
-          building.queueCredinta.shift();
-        }
+        const queueLen = building.queue.length;
+        shiftQueuePaid(building.queueCredinta, queueLen);
+        shiftQueuePaid(building.queueFier, queueLen);
+        shiftQueuePaid(building.queueTabla, queueLen);
         const kind = building.queue.shift()!;
         // Step out onto a free tile, not onto somebody's head.
         const taken = new Set<number>();
@@ -4006,6 +4134,35 @@ export class World {
         if (building.distillLeft === 0) {
           stock.palinca++;
           this.events.push({ type: 'distilled', buildingId: building.id });
+        }
+      }
+    }
+
+    if (building.kind === 'mina' && !powerOut) {
+      building.sawLeft--;
+      if (building.sawLeft <= 0) {
+        const base = this.isBuildingNearMountain(building) ? MINA_MOUNTAIN_TICKS : MINA_TICKS;
+        const bonus = this.monumentSum(building.faction, (p) => p.gaterCazanSpeedBonusPercent);
+        building.sawLeft = bonus > 0 ? Math.max(1, Math.floor((base * 100) / (100 + bonus))) : base;
+        stock.fier++;
+      }
+    }
+
+    if (building.kind === 'uzina' && !powerOut) {
+      if (building.distillLeft === 0) {
+        if (stock.tabla < MAX_TABLA && stock.fier >= SMELT_FIER && stock.lemn >= SMELT_LEMN) {
+          stock.fier -= SMELT_FIER;
+          stock.lemn -= SMELT_LEMN;
+          const cincinalBonus = this.hasTech(building.faction, 'cincinal') ? 35 : 0;
+          const monumentBonus = this.monumentSum(building.faction, (p) => p.gaterCazanSpeedBonusPercent);
+          const bonus = cincinalBonus + monumentBonus;
+          building.distillLeft = bonus > 0 ? Math.max(1, Math.floor((UZINA_TICKS * 100) / (100 + bonus))) : UZINA_TICKS;
+        }
+      } else {
+        building.distillLeft--;
+        if (building.distillLeft === 0) {
+          stock.tabla++;
+          this.events.push({ type: 'smelted', buildingId: building.id });
         }
       }
     }
@@ -4318,6 +4475,8 @@ export class World {
         s.prune,
         s.palinca,
         s.credinta,
+        s.fier,
+        s.tabla,
         this.faithFrac[faction],
         this.blessingCooldown[faction],
         this.vedenieTicks[faction],
@@ -4381,6 +4540,12 @@ export class World {
       if (b.queueCredinta && b.queueCredinta.length > 0) {
         for (const c of b.queueCredinta) values.push(c);
       }
+      if (b.queueFier && b.queueFier.length > 0) {
+        for (const f of b.queueFier) values.push(f);
+      }
+      if (b.queueTabla && b.queueTabla.length > 0) {
+        for (const t of b.queueTabla) values.push(t);
+      }
       if (b.garrison && b.garrison.length > 0) {
         values.push(b.garrison.length);
         for (const g of b.garrison) values.push(g.hp);
@@ -4388,6 +4553,21 @@ export class World {
     }
     return fnv1a(values);
   }
+}
+
+function pushQueuePaid(arr: number[] | undefined, queueLen: number, amount: number): number[] {
+  const target = arr ?? [];
+  while (target.length < queueLen) target.push(0);
+  target.push(amount);
+  return target;
+}
+
+function shiftQueuePaid(arr: number[] | undefined, queueLen: number): void {
+  if (arr && arr.length === queueLen) arr.shift();
+}
+
+function popQueuePaid(arr: number[] | undefined, queueLen: number): number | undefined {
+  return arr && arr.length === queueLen ? arr.pop() : undefined;
 }
 
 function buildingCenter(b: Building): { x: number; y: number } {

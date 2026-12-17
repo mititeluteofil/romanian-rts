@@ -18,6 +18,8 @@ export type BuildingKind =
   | 'pod'
   | 'cherhana'
   | 'gater'
+  | 'mina'
+  | 'uzina'
   | 'bloc'
   | 'mall'
   | 'biserica'
@@ -52,6 +54,10 @@ export interface BuildingDef {
   readonly costLemn: number;
   /** Optional cost in food/plums, before faction/era modifiers. */
   readonly costPrune?: number;
+  /** Optional cost in raw iron, before era modifiers. */
+  readonly costFier?: number;
+  /** Optional cost in sheet metal, before era modifiers. */
+  readonly costTabla?: number;
   /** Builder-ticks of work at 100% build speed. */
   readonly buildTicks: number;
   /** Hit points at 100% (factions scale this). */
@@ -275,12 +281,39 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     era: 2,
     description: 'Industrie: scoate lemne singur, fără țărani și fără pădure. Nu întreba de unde.',
   },
+  mina: {
+    kind: 'mina',
+    name: 'Mină de fier',
+    category: 'economie',
+    size: 2,
+    costLemn: 65,
+    buildTicks: 100,
+    hp: 400,
+    blocks: true,
+    trains: [],
+    era: 1,
+    description: 'Scoate fier singură. Lângă munte merge cu +50% mai repede — altfel strângi fier vechi din curte!',
+  },
+  uzina: {
+    kind: 'uzina',
+    name: 'Uzină',
+    category: 'economie',
+    size: 2,
+    costLemn: 95,
+    buildTicks: 130,
+    hp: 520,
+    blocks: true,
+    trains: [],
+    era: 2,
+    description: 'Topitorie: preface 3 fier și 2 lemn în 1 tablă, până la 40 în stoc. Necesară pentru tunuri, buldozere și mașini.',
+  },
   bloc: {
     kind: 'bloc',
     name: 'Bloc',
     category: 'economie',
     size: 2,
     costLemn: 100,
+    costTabla: 2,
     buildTicks: 140,
     hp: 600,
     blocks: true,
@@ -294,6 +327,7 @@ export const BUILDINGS: Readonly<Record<BuildingKind, BuildingDef>> = {
     category: 'economie',
     size: 3,
     costLemn: 140,
+    costTabla: 4,
     buildTicks: 200,
     hp: 900,
     blocks: true,
@@ -394,6 +428,7 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'han',
   'cherhana',
   'cazan',
+  'mina',
   'tabara',
   'poligon',
   'grajd',
@@ -403,6 +438,7 @@ export const BUILD_MENU: readonly BuildingKind[] = [
   'poarta',
   'pod',
   'gater',
+  'uzina',
   'bloc',
   'mall',
   'biserica',
@@ -470,7 +506,8 @@ export type TechId =
   | 'pelerinaj_mare'
   | 'tinta_sticla'
   | 'potcoave_foc'
-  | 'fara_autorizatie';
+  | 'fara_autorizatie'
+  | 'cincinal';
 
 export interface TechDef {
   readonly id: TechId;
@@ -480,6 +517,8 @@ export interface TechDef {
   readonly costLemn: number;
   readonly costPrune: number;
   readonly costCredinta?: number;
+  readonly costFier?: number;
+  readonly costTabla?: number;
   readonly only?: FactionId;
   readonly researchTicks: number;
   /** True if this research applies a timed debuff / sabotage to a rival faction. */
@@ -569,7 +608,7 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     costPrune: 40,
     researchTicks: 90,
     isDebuff: true,
-    description: 'Oprește gaterul și cazanul rivalului timp de 30s.',
+    description: 'Oprește gaterul, cazanul, mina și uzina rivalului timp de 30s.',
   },
   clopot_alarma: {
     id: 'clopot_alarma',
@@ -681,6 +720,7 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     era: 1,
     costLemn: 30,
     costPrune: 45,
+    costFier: 6,
     researchTicks: 85,
     description: 'Cavaleria și mașinile merg cu +15% mai repede și dau 160% contra arcașilor și mașinilor de asediu.',
   },
@@ -691,8 +731,20 @@ export const TECHS: Readonly<Record<TechId, TechDef>> = {
     era: 2,
     costLemn: 50,
     costPrune: 40,
+    costFier: 10,
     researchTicks: 100,
     description: 'Mașinile de asediu au +20% trăinicie (HP) și fac cu +30% mai multe stricăciuni clădirilor.',
+  },
+  cincinal: {
+    id: 'cincinal',
+    name: 'Cincinalul în 4 ani',
+    building: 'uzina',
+    era: 3,
+    costLemn: 45,
+    costPrune: 30,
+    costFier: 10,
+    researchTicks: 90,
+    description: 'Uzinele produc tablă cu +35% mai repede — șuruburile rămase după montaj sunt de rezervă!',
   },
 };
 
