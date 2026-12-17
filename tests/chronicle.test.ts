@@ -186,6 +186,7 @@ class FakeElement {
   readonly tagName: string;
   readonly classes = new Set<string>();
   readonly dataset: Record<string, string | undefined> = {};
+  readonly attributes = new Map<string, string>();
   readonly listeners = new Map<string, Array<(e: unknown) => void>>();
   readonly styleMap = new Map<string, string>();
   readonly style = {
@@ -242,7 +243,13 @@ class FakeElement {
     contains: (name) => this.classes.has(name),
   };
 
-  setAttribute(_name: string, _value: string): void {}
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
 
   append(...nodes: FakeElement[]): void {
     for (const n of nodes) {
@@ -698,6 +705,19 @@ describe('Task 3: Chronicle campaign tone & Hud.setObjectiveLines() checklist', 
       expect(replaceSpy).toHaveBeenCalledTimes(3);
       expect(objEl.children).toHaveLength(3);
 
+      // Calling setObjective('') after setObjectiveLines(...) clears .hud-obj-row children cleanly
+      hud.setObjective('');
+      expect(objEl.children).toHaveLength(0);
+      expect(objEl.querySelector('.hud-obj-row')).toBeNull();
+      expect(objEl.textContent).toBe('');
+
+      // Even empty-text structured rows are cleared cleanly by setObjective('')
+      hud.setObjectiveLines([{ text: '', kind: 'meta' }]);
+      expect(objEl.children).toHaveLength(1);
+      hud.setObjective('');
+      expect(objEl.children).toHaveLength(0);
+      expect(objEl.querySelector('.hud-obj-row')).toBeNull();
+
       // destroy() resets objectiveKey and clears children
       hud.destroy();
       expect(objEl.children).toHaveLength(0);
@@ -752,8 +772,21 @@ describe('Task 3: Chronicle campaign tone & Hud.setObjectiveLines() checklist', 
       expect(panel.classList.contains('hidden')).toBe(false);
       expect(briefingTitle.textContent).toContain('M2');
 
-      // Click M7 card -> updates briefing & launches M7 on start
-      listEl.children[6]!.dispatchClick();
+      // Click M7 card -> updates .selected & aria-selected in-place without recreating card DOM nodes, updates briefing, launches M7
+      const m2Card = listEl.children[1]!;
+      const m7Card = listEl.children[6]!;
+      expect(m2Card.classList.contains('selected')).toBe(true);
+      expect(m2Card.getAttribute('aria-selected')).toBe('true');
+      expect(m7Card.classList.contains('selected')).toBe(false);
+      expect(m7Card.getAttribute('aria-selected')).toBe('false');
+
+      m7Card.dispatchClick();
+      expect(listEl.children[6]).toBe(m7Card);
+      expect(listEl.children[1]).toBe(m2Card);
+      expect(m2Card.classList.contains('selected')).toBe(false);
+      expect(m2Card.getAttribute('aria-selected')).toBe('false');
+      expect(m7Card.classList.contains('selected')).toBe(true);
+      expect(m7Card.getAttribute('aria-selected')).toBe('true');
       expect(briefingTitle.textContent).toContain('M7');
       startBtn.dispatchClick();
       expect(launchMission).toHaveBeenLastCalledWith('m7_prezent', 'greu', 'Mihai');
@@ -807,6 +840,18 @@ describe('Task 3: Chronicle campaign tone & Hud.setObjectiveLines() checklist', 
       resultMenuBtn.dispatchClick();
       expect(resultOverlay.classList.contains('hidden')).toBe(true);
       expect(returnToMenu).toHaveBeenCalledTimes(1);
+
+      // Calling open() while result overlay is visible defensively hides #campaign-result
+      ui.showResult({
+        missionId: 'm1_dobrogea',
+        won: true,
+        bonusAchieved: false,
+        punchline: 'Încă o dată!',
+      });
+      expect(resultOverlay.classList.contains('hidden')).toBe(false);
+      ui.open();
+      expect(resultOverlay.classList.contains('hidden')).toBe(true);
+      expect(panel.classList.contains('hidden')).toBe(false);
     } finally {
       stub.cleanup();
     }

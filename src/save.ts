@@ -209,8 +209,19 @@ export function loadGame(): SaveGame | null {
         c.version !== 1 ||
         typeof c.missionId !== 'string' ||
         !getCampaignMission(c.missionId) ||
+        !isDifficulty(c.difficulty) ||
         typeof c.outcome !== 'string' ||
-        (c.outcome !== 'playing' && c.outcome !== 'won' && c.outcome !== 'lost')
+        (c.outcome !== 'playing' && c.outcome !== 'won' && c.outcome !== 'lost') ||
+        !Array.isArray(c.spawnedWaves) ||
+        !c.waveUnitIds ||
+        typeof c.waveUnitIds !== 'object' ||
+        Array.isArray(c.waveUnitIds) ||
+        !Object.values(c.waveUnitIds).every(Array.isArray) ||
+        !Array.isArray(c.firedBeats) ||
+        !Array.isArray(c.announcedObjectives) ||
+        !c.trackedUnitIds ||
+        typeof c.trackedUnitIds !== 'object' ||
+        Array.isArray(c.trackedUnitIds)
       ) {
         return null;
       }

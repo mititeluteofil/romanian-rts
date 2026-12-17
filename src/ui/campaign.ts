@@ -85,6 +85,7 @@ export function initCampaign(deps: CampaignUiDeps): CampaignUiHandle {
   let progress: CampaignProgress = loadCampaignProgress();
   let selectedId: CampaignMissionId = nextRecommendedMissionId(progress);
   let activeResultMissionId: CampaignMissionId | null = null;
+  let cardNodes: HTMLButtonElement[] = [];
 
   function renderSummary(): void {
     const { completed, stars } = countProgress(progress);
@@ -145,14 +146,23 @@ export function initCampaign(deps: CampaignUiDeps): CampaignUiHandle {
     card.append(top, title, meta);
     card.addEventListener('click', () => {
       selectedId = mission.id;
-      renderList();
+      syncCardSelection();
       renderBriefing();
     });
     return card;
   }
 
+  function syncCardSelection(): void {
+    for (const card of cardNodes) {
+      const isSelected = card.dataset.mission === selectedId;
+      card.classList.toggle('selected', isSelected);
+      card.setAttribute('aria-selected', String(isSelected));
+    }
+  }
+
   function renderList(): void {
-    listEl.replaceChildren(...CAMPAIGN_MISSIONS.map((m) => buildMissionCard(m)));
+    cardNodes = CAMPAIGN_MISSIONS.map((m) => buildMissionCard(m));
+    listEl.replaceChildren(...cardNodes);
   }
 
   function renderBriefing(): void {
@@ -195,6 +205,7 @@ export function initCampaign(deps: CampaignUiDeps): CampaignUiHandle {
   }
 
   function open(): void {
+    hideResult();
     progress = loadCampaignProgress();
     selectedId = nextRecommendedMissionId(progress);
     box.classList.remove('mp-mode', 'mp-guest');

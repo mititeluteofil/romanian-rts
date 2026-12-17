@@ -1431,6 +1431,52 @@ describe('Task 3: Campaign Progress Store & SaveGame.campaign Persistence', () =
       );
       expect(loadGame()).toBeNull();
 
+      // Truncated / malformed campaign payloads (missing required arrays, bad difficulty, non-object maps) -> null
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({
+          ...campSave,
+          campaign: { version: 1, missionId: 'm2_moldova', difficulty: 'greu', outcome: 'playing' },
+        }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, difficulty: 'imposibil' } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, spawnedWaves: null } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, waveUnitIds: [] } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, firedBeats: 'bad' } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, announcedObjectives: {} } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, trackedUnitIds: [] } }),
+      );
+      expect(loadGame()).toBeNull();
+
       // Legacy skirmish SaveGame without `campaign` field loads cleanly and keeps existing summary format
       const legacySkirmish = new World({ seed: 1600 });
       const skirmishSave: SaveGame = {
