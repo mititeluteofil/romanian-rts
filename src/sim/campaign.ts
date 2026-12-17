@@ -11,7 +11,7 @@ import {
 } from '../data/campaign';
 import { ALL_FACTION_IDS, isFighter, type FactionId } from '../data/factions';
 import { PLACES } from '../data/romania';
-import { placeTile } from './map';
+import { GameMap, placeTile } from './map';
 import { findPath, nearestPassable } from './pathfinding';
 import { fnv1a } from './rng';
 import { SUB, World, type Building, type SimEvent } from './world';
@@ -423,33 +423,45 @@ export class CampaignRunner {
     const ox = Math.max(1, Math.min(map.width - 2, Math.round(rawX)));
     const oy = Math.max(1, Math.min(map.height - 2, Math.round(rawY)));
     const fCode = ALL_FACTION_IDS.indexOf(wave.faction) + 1;
-    const goalIdx = nearestPassable(map, playerCourt.tx, playerCourt.ty, undefined, fCode);
-    if (goalIdx === -1) return [ox, oy];
-    const gx = goalIdx % map.width;
-    const gy = (goalIdx - gx) / map.width;
+
+    // Check terrain-only reachability (ignoring player walls/gates) so walled perimeters >= 9 tiles
+    // never force waves to teleport inside the player's base.
+    const terrainMap = new GameMap(map.width, map.height);
+    terrainMap.tiles.set(map.tiles);
+    terrainMap.bridge.set(map.bridge);
 
     const canReachCourt = (cx: number, cy: number): boolean => {
-      const spot = nearestPassable(map, cx, cy, undefined, fCode);
+      const spot = nearestPassable(terrainMap, cx, cy);
       if (spot === -1) return false;
-      const sx = spot % map.width;
-      const sy = (spot - sx) / map.width;
-      const path = findPath(map, sx, sy, gx, gy, fCode);
+      const sx = spot % terrainMap.width;
+      const sy = (spot - sx) / terrainMap.width;
+      const path = findPath(terrainMap, sx, sy, playerCourt.tx, playerCourt.ty);
       const end = path.length > 0 ? path[path.length - 1]! : spot;
-      const ex = end % map.width;
-      const ey = (end - ex) / map.width;
-      return Math.hypot(ex - gx, ey - gy) <= 8;
+      const ex = end % terrainMap.width;
+      const ey = (end - ex) / terrainMap.width;
+      const dx = ex - playerCourt.tx;
+      const dy = ey - playerCourt.ty;
+      return dx * dx + dy * dy <= 64;
     };
 
-    if (canReachCourt(ox, oy)) return [ox, oy];
+    const freeTileOnWorld = (tx: number, ty: number): readonly [number, number] => {
+      const spot = nearestPassable(map, tx, ty, undefined, fCode);
+      if (spot === -1) return [tx, ty];
+      const fx = spot % map.width;
+      const fy = (spot - fx) / map.width;
+      return [fx, fy];
+    };
+
+    if (canReachCourt(ox, oy)) return freeTileOnWorld(ox, oy);
 
     // Step along the vector toward the player's court so raiders never strand on an island or across sea.
     for (let step = 1; step <= 8; step++) {
       const tx = Math.round(ox + ((playerCourt.tx - ox) * step) / 8);
       const ty = Math.round(oy + ((playerCourt.ty - oy) * step) / 8);
-      if (canReachCourt(tx, ty)) return [tx, ty];
+      if (canReachCourt(tx, ty)) return freeTileOnWorld(tx, ty);
     }
 
-    return [playerCourt.tx, playerCourt.ty];
+    return freeTileOnWorld(playerCourt.tx, playerCourt.ty);
   }
 
   private rallyIdleWaveUnits(world: World, playerCourt: Building): void {

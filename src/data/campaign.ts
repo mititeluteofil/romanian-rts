@@ -175,7 +175,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'arcas', count: 2 },
         ],
         alertTitle: 'Valul 2 la Pontul Euxin',
-        alertJoke: 'Sirenele din Eforie cântă fals, așa că vin și arcașii otomani să facă liniște!',
+        alertJoke: 'Valul al doilea otoman trece vadul! Arcașii Poartei vor să închidă cherhanaua înainte de cină!',
       },
     ],
     beats: [
@@ -196,16 +196,16 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       {
         id: 'm1_wave1_beat',
         trigger: { type: 'waveSpawned', waveId: 'm1_wave_1' },
-        speakerFaction: 'otomani',
-        title: 'Solul Poartei la vad',
-        joke: 'Pașa a auzit că aveți șezlonguri fără autorizație — trimite ienicerii după taxă de stațiune!',
+        speakerFaction: 'dobrogea',
+        title: 'Păcală la ghișeu',
+        joke: 'Spune-i Pașei că bonul fiscal e pe fundul Mării Negre, iar umbrelele nu se impozitează!',
       },
       {
         id: 'm1_wave2_beat',
         trigger: { type: 'waveSpawned', waveId: 'm1_wave_2' },
-        speakerFaction: 'otomani',
+        speakerFaction: 'dobrogea',
         title: 'Sirenele din Eforie',
-        joke: 'Sirenele din Eforie cântă fals, așa că vin și arcașii otomani să facă liniște!',
+        joke: 'Ovidiu își acoperă urechile: sirenele cântă fals, dar măcar îneacă zgomotul săgeților otomane!',
       },
     ],
     briefing:
@@ -283,8 +283,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'arcas', count: 2 },
         ],
         alertTitle: 'Straja Prutului',
-        alertJoke:
-          'Vin ienicerii! Muma lui Ștefan cel Mare încuie ușa: «Du-te la oaste, nu veni acasă după cireșe!»',
+        alertJoke: 'Ienicerii și arcașii Poartei trec Prutul spre Suceava! Pregătiți scuturile la hotar!',
       },
       {
         id: 'm2_wave_2',
@@ -297,7 +296,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'calaras', count: 2 },
         ],
         alertTitle: 'Spânul cu Sipahii',
-        alertJoke: 'Auzi tropot prin codru, wăi! Nici Harap-Alb n-o avut atâta cavalerie pe cap!',
+        alertJoke: 'Cavaleria otomană năvălește din codru! Aduceți sulițele pe flancuri!',
       },
       {
         id: 'm2_wave_3',
@@ -311,7 +310,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'tun', count: 1 },
         ],
         alertTitle: 'Bombarda Poartei',
-        alertJoke: 'Ștefan! Ăștia au METAL! Au adus tunul și nici măcar n-avem cască de protecție!',
+        alertJoke: 'Bateria grea a Poartei intră în bătaie cu tunul de asediu!',
       },
     ],
     beats: [
@@ -326,15 +325,15 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         id: 'm2_wave1_beat',
         trigger: { type: 'waveSpawned', waveId: 'm2_wave_1' },
         speakerFaction: 'moldova',
-        title: 'Straja Prutului',
-        joke: 'Vin ienicerii! Muma lui Ștefan cel Mare încuie ușa: «Du-te la oaste, nu veni acasă după cireșe!»',
+        title: 'Muma lui Ștefan cel Mare',
+        joke: 'Muma lui Ștefan încuie poarta cetății: «Du-te la oaste, nu veni acasă după cireșe!»',
       },
       {
         id: 'm2_wave2_beat',
         trigger: { type: 'waveSpawned', waveId: 'm2_wave_2' },
         speakerFaction: 'moldova',
-        title: 'Spânul cu Sipahii',
-        joke: 'Auzi tropot prin codru, wăi! Nici Harap-Alb n-o avut atâta cavalerie pe cap!',
+        title: 'Harap-Alb în codru',
+        joke: 'Auzi tropot prin codru, wăi! Nici Harap-Alb n-o văzut atâția sipahii la un loc fără să strige după Ochilă!',
       },
       {
         id: 'm2_wave3_beat',
@@ -400,7 +399,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         id: 'm3_wave_1',
         atTick: 800,
         faction: 'otomani',
-        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -10, dy: 2 },
+        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -12, dy: 2 },
         attackPlayerCourt: true,
         units: [
           { kind: 'ostas', count: 4 },
@@ -414,22 +413,21 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         id: 'm3_wave_2',
         atTick: 1550,
         faction: 'otomani',
-        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -11, dy: -3 },
+        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -12, dy: -3 },
         attackPlayerCourt: true,
         units: [
           { kind: 'ostas', count: 4 },
           { kind: 'calaras', count: 2 },
           { kind: 'berbec', count: 1 },
         ],
-        alertTitle: 'Corbul lui Corvin',
-        alertJoke:
-          'Vin berbecii! Pregătiți pălinca — legenda lui Dracula e pentru broșuri, pălinca de prune îi adoarme pe loc!',
+        alertTitle: 'Berbecii pe Târnava',
+        alertJoke: 'Valul al doilea aduce un berbec de asediu și sipahii spre porțile Albei!',
       },
       {
         id: 'm3_wave_3',
         atTick: 2250,
         faction: 'otomani',
-        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -9, dy: 5 },
+        origin: { kind: 'courtOffset', faction: 'ardeal', dx: -13, dy: 5 },
         attackPlayerCourt: true,
         units: [
           { kind: 'ostas', count: 5 },
@@ -458,15 +456,15 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       },
       {
         id: 'm3_wave2_beat',
-        trigger: { type: 'waveSpawned', waveId: 'm3_wave_2' },
+        trigger: { type: 'tick', tick: 1200 },
         speakerFaction: 'ardeal',
         title: 'Corbul lui Corvin',
-        joke: 'Vin berbecii! Pregătiți pălinca — legenda lui Dracula e pentru broșuri, pălinca de prune îi adoarme pe loc!',
+        joke: 'Legenda lui Dracula e pentru broșuri de turist — pe aici pălinca de prune adoarme oastea adversă pe loc!',
       },
       {
         id: 'm3_wave3_beat',
         trigger: { type: 'waveSpawned', waveId: 'm3_wave_3' },
-        speakerFaction: 'otomani',
+        speakerFaction: 'ardeal',
         title: 'Asediul Apusenilor',
         joke: 'Iancu de Hunedoara ar zice să nu lăsăm niciun berbec să treacă de metereze!',
       },
@@ -570,9 +568,8 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'calaras', count: 2 },
           { kind: 'arcas', count: 2 },
         ],
-        alertTitle: 'Mihai Viteazul la șa',
-        alertJoke:
-          'Când intră călărașii din Oltenia, și Dobrogea își strânge prosoapele de pe plajă!',
+        alertTitle: 'Raidul de la Constanța',
+        alertJoke: 'Dobrogea trimite călărași și arcași spre tabăra Olteniei înainte să treceți Oltul!',
       },
     ],
     beats: [
@@ -595,7 +592,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         trigger: { type: 'waveSpawned', waveId: 'm4_dobrogea_raid' },
         speakerFaction: 'oltenia',
         title: 'Mihai Viteazul la șa',
-        joke: 'Când intră călărașii din Oltenia, și Dobrogea își strânge prosoapele de pe plajă!',
+        joke: 'Când intră călărașii Olteniei în galop, până și marea își strânge prosoapele de pe plajă!',
       },
     ],
     briefing:
@@ -801,8 +798,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'ostas', count: 2 },
         ],
         alertTitle: 'Avangarda de peste Carpați',
-        alertJoke:
-          'Ecaterina Teodoroiu: «Înainte, băieți, sunteți cu mine! Tunurile noastre bat până dincolo de Carpați!»',
+        alertJoke: 'Oastea din Țara Românească trece Carpații cu arcași și ostași spre Alba Iulia!',
       },
       {
         id: 'm6_moldova_oltenia',
@@ -833,7 +829,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         trigger: { type: 'waveSpawned', waveId: 'm6_tara_vanguard' },
         speakerFaction: 'tara',
         title: 'Ecaterina Teodoroiu',
-        joke: 'Înainte, băieți, sunteți cu mine! Tunurile noastre bat până dincolo de Carpați!',
+        joke: 'Înainte, băieți, sunteți cu mine! Să arătăm că și peste creste ajunge glasul regimentului!',
       },
       {
         id: 'm6_monument_beat',
@@ -940,8 +936,8 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
           { kind: 'berbec', count: 1 },
           { kind: 'smecher', count: 1 },
         ],
-        alertTitle: 'Păcală & Tândală în Trafic',
-        alertJoke: 'Vin provincialele cu buldozerele pe banda de autobuz! Strigați Băieții de băieți!',
+        alertTitle: 'Convoiul Coaliției pe Centură',
+        alertJoke: 'Provincialii intră pe banda de autobuz cu buldozerul și șmecherii spre București!',
       },
     ],
     beats: [
@@ -962,9 +958,9 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       {
         id: 'm7_convoy_beat',
         trigger: { type: 'waveSpawned', waveId: 'm7_coalition_convoy' },
-        speakerFaction: 'dobrogea',
+        speakerFaction: 'tara',
         title: 'Păcală & Tândală în Trafic',
-        joke: 'Vin provincialele cu buldozerele pe banda de autobuz! Strigați Băieții de băieți!',
+        joke: 'Păcală le face semn din sensul giratoriu: «Vinietă aveți, sau vă trimitem Băieții de băieți la control?»',
       },
       {
         id: 'm7_pasaj_beat',

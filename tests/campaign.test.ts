@@ -584,6 +584,15 @@ describe('Task 2: 7-Mission Satirical Catalog (src/data/campaign.ts)', () => {
         beatIds.add(b.id);
         expect(b.title.trim().length).toBeGreaterThan(0);
         expect(b.joke.trim().length).toBeGreaterThan(0);
+        // No beat may duplicate a wave alert's title or joke in the same mission
+        for (const w of m.waves) {
+          expect(b.title).not.toBe(w.alertTitle);
+          expect(b.joke).not.toBe(w.alertJoke);
+        }
+      }
+      if (m.id === 'm3_ardeal') {
+        const w3Beat = m.beats.find((b) => b.id === 'm3_wave3_beat');
+        expect(w3Beat?.speakerFaction).toBe('ardeal');
       }
       for (const obj of [...m.primaryObjectives, m.bonusObjective]) {
         if (obj.check.type === 'buildCount') {
@@ -776,6 +785,145 @@ describe('Task 2: All-7 Boot, Determinism, Wave Pathability & Wall Breach', () =
     stepCampaign(world, campaign, [], 1900);
     const destroyedWalls = wallIds.filter((id) => !world.getBuilding(id) || world.getBuilding(id)!.hp <= 0);
     expect(destroyedWalls.length).toBeGreaterThan(0);
+  });
+
+  it('spawns all 3 M3 waves strictly outside a spacious radius-10 walled perimeter and breaches from outside', () => {
+    const { world, campaign } = createCampaignMatch('m3_ardeal', 'normal');
+    const court = world.courtOf('ardeal')!;
+    const cx = court.tx;
+    const cy = court.ty;
+    court.maxHp = 99999;
+    court.hp = 99999;
+
+    // Remove starter Ardeal units so hostile wave units focus on the wall from outside
+    for (const u of world.units) {
+      if (u.faction === 'ardeal') u.hp = 0;
+    }
+
+    // Build a complete Chebyshev radius-10 ring of finished zid & poarta around (cx, cy), leaving open grass inside
+    const wallIds: number[] = [];
+    const ringCoords: [number, number][] = [];
+    for (let x = cx - 10; x <= cx + 10; x++) {
+      ringCoords.push([x, cy - 10], [x, cy + 10]);
+    }
+    for (let y = cy - 9; y <= cy + 9; y++) {
+      ringCoords.push([cx - 10, y], [cx + 10, y]);
+    }
+    for (let idx = 0; idx < ringCoords.length; idx++) {
+      const [x, y] = ringCoords[idx]!;
+      const mi = world.map.index(x, y);
+      if (world.map.tiles[mi] !== Terrain.Grass) {
+        world.map.tiles[mi] = Terrain.Grass;
+        world.map.wood[mi] = 0;
+      }
+      const kind = idx % 15 === 0 ? 'poarta' : 'zid';
+      if (world.canPlace(kind, x, y)) {
+        wallIds.push(world.placeBuilding(kind, 'ardeal', x, y, true).id);
+      }
+    }
+    expect(wallIds.length).toBe(ringCoords.length);
+
+    // Advance through all 3 M3 waves (800, 1550, 2250), capturing exact spawn tiles on the tick each wave spawns
+    const waveSpawnTiles = new Map<string, Array<{ tx: number; ty: number }>>();
+    for (let t = 0; t < 2550; t++) {
+      const evs = stepCampaign(world, campaign, [], 1);
+      for (const ev of evs) {
+        if (ev.type === 'wave') {
+          const ids = campaign.toSnapshot().waveUnitIds[ev.waveId] ?? [];
+          const tiles = ids.map((uid) => {
+            const u = world.getUnit(uid)!;
+            return { tx: Math.floor(u.x / 256), ty: Math.floor(u.y / 256) };
+          });
+          waveSpawnTiles.set(ev.waveId, tiles);
+        }
+      }
+    }
+
+    for (const wId of ['m3_wave_1', 'm3_wave_2', 'm3_wave_3']) {
+      const tiles = waveSpawnTiles.get(wId) ?? [];
+      expect(tiles.length).toBeGreaterThan(0);
+      for (const { tx, ty } of tiles) {
+        expect(Math.max(Math.abs(tx - cx), Math.abs(ty - cy))).toBeGreaterThan(10);
+      }
+    }
+
+    const damagedOrBrokenWalls = wallIds.filter((id) => {
+      const b = world.getBuilding(id);
+      return !b || b.hp < b.maxHp;
+    });
+    expect(damagedOrBrokenWalls.length).toBeGreaterThan(0);
+  });
+
+  it('Preot converting an active M1 Wave 1 unit keeps it friendly across 30-tick rallies and completes repelWaves', () => {
+    const { world, campaign } = createCampaignMatch('m1_dobrogea', 'normal');
+    const court = world.courtOf('dobrogea')!;
+    court.maxHp = 99999;
+    court.hp = 99999;
+
+    // Fulfill the non-wave primary objectives up front so repelWaves is the gating check
+    world.placeCampaignBuilding('cherhana', 'dobrogea', court.tx + 2, court.ty, true);
+    world.placeCampaignBuilding('poligon', 'dobrogea', court.tx - 4, court.ty - 2, true);
+    world.placeCampaignBuilding('pod', 'dobrogea', court.tx - 7, court.ty - 3, true);
+    for (let i = 0; i < 6; i++) {
+      world.spawnUnit('dobrogea', court.tx + 1, court.ty + 4, 'arcas');
+    }
+
+    // Advance to Wave 1 spawn (t=900)
+    stepCampaign(world, campaign, [], 905);
+    const wave1Ids = campaign.toSnapshot().waveUnitIds.m1_wave_1 ?? [];
+    expect(wave1Ids.length).toBe(4);
+
+    // Isolate the first wave unit next to a player Preot and push other wave units away so conversion finishes cleanly
+    const target = world.getUnit(wave1Ids[0]!)!;
+    target.maxHp = 400;
+    target.hp = 400;
+    target.x = (court.tx + 4) * 256;
+    target.y = (court.ty + 1) * 256;
+    target.order = { type: 'idle' };
+    target.path.length = 0;
+
+    // Freeze other wave 1 units far away so they don't kill the preot or die prematurely
+    for (const id of wave1Ids.slice(1)) {
+      const u = world.getUnit(id);
+      if (u) {
+        u.x = (court.tx - 15) * 256;
+        u.y = (court.ty - 15) * 256;
+        u.order = { type: 'idle' };
+        u.path.length = 0;
+      }
+    }
+
+    const preot = world.spawnUnit('dobrogea', court.tx + 5, court.ty + 1, 'preot');
+    world.issue({ type: 'convert', faction: 'dobrogea', unitIds: [preot.id], targetId: target.id });
+    stepCampaign(world, campaign, [], 80);
+
+    expect(target.faction).toBe('dobrogea');
+    expect(target.hp).toBeGreaterThan(0);
+
+    // Clear remaining hostile wave 1 units, then step 40+ ticks across a 30-tick rally modulo
+    for (const id of wave1Ids.slice(1)) {
+      const u = world.getUnit(id);
+      if (u) u.hp = 0;
+    }
+    stepCampaign(world, campaign, [], 45);
+
+    // (a) Converted unit keeps faction 'dobrogea'
+    expect(target.faction).toBe('dobrogea');
+    // (b) Converted unit does NOT receive attackMove toward the player's court
+    expect(target.order.type).not.toBe('attackMove');
+    expect(target.order.type).toBe('idle');
+
+    // (c) Advance just past Wave 2 (t=1800) and kill all remaining hostile Wave 2 units; repelWaves completes with converted unit alive
+    stepCampaign(world, campaign, [], 775);
+    for (const id of campaign.toSnapshot().waveUnitIds.m1_wave_2 ?? []) {
+      const u = world.getUnit(id);
+      if (u) u.hp = 0;
+    }
+    const endEvents = stepCampaign(world, campaign, [], 2);
+    expect(target.hp).toBeGreaterThan(0);
+    expect(target.faction).toBe('dobrogea');
+    expect(campaign.getStatus(world).primary.find((o) => o.id === 'm1_repel')?.done).toBe(true);
+    expect(endEvents.some((e) => e.type === 'missionEnded' && e.won)).toBe(true);
   });
 });
 
@@ -1040,7 +1188,7 @@ describe('Task 2: All-7 Objectives, Bonus Stars & Mid-Mission Snapshot Parity', 
     expect(status0.outcome).toBe('playing');
     expect(status0.primary[0]?.progressText).toBe('0/2');
     expect(status0.nextWaveTicks).toBe(Math.round(900 * 1.15));
-    expect(status0.nextWaveTitle).toBe('Mihai Viteazul la șa');
+    expect(status0.nextWaveTitle).toBe('Raidul de la Constanța');
 
     // M2 bonus failed flag flips when Auraș dies; M5 bonus failed flag flips when Haraci is paid
     const m2 = createCampaignMatch('m2_moldova', 'normal');
