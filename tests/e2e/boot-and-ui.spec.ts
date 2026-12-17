@@ -2230,4 +2230,109 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Campaign drawer lists all 7 unlocked missions and launches M1 from menu', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.goto('/');
+    await expect(page.locator('#menu')).toBeVisible();
+
+    await page.locator('#btn-campaign-open').click();
+    await expect(page.locator('#campaign-panel')).toBeVisible();
+
+    const cards = page.locator('#campaign-list .campaign-card');
+    await expect(cards).toHaveCount(7);
+    for (let i = 0; i < 7; i++) {
+      await expect(cards.nth(i)).toBeVisible();
+    }
+
+    await page.locator('.campaign-card[data-mission="m2_moldova"]').click();
+    await expect(page.locator('#campaign-briefing')).toContainText('Bojdeuca lui Creangă');
+
+    await page.locator('.campaign-card[data-mission="m1_dobrogea"]').click();
+    await page.locator('#btn-campaign-start').click();
+
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Dobrogea');
+
+    const objRows = page.locator('#hud-objective .hud-obj-row');
+    await expect(objRows.first()).toBeVisible();
+    await expect(page.locator('#hud-objective')).toContainText('☐');
+
+    const chronicle = page.locator('#chronicle[data-tone="campaign"]');
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Ovidiu');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Campaign ?mission=m1_dobrogea boots directly, supports mid-mission save & shows Mission Result Card on completion', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.goto('/?mission=m1_dobrogea&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Dobrogea');
+
+    const objRows = page.locator('#hud-objective .hud-obj-row');
+    await expect(objRows.first()).toBeVisible();
+    await expect(page.locator('#hud-objective')).toContainText('☐');
+
+    const chronicle = page.locator('#chronicle[data-tone="campaign"]');
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Ovidiu');
+
+    await page.locator('#btn-save').click();
+    const savedMissionId = await page.evaluate(() => {
+      const raw = window.localStorage.getItem('unirea.save.v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { campaign?: { missionId?: string } };
+      return parsed.campaign?.missionId ?? null;
+    });
+    expect(savedMissionId).toBe('m1_dobrogea');
+
+    // Trigger deterministic defeat by destroying Dobrogea's court.
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea?: {
+          world?: { courtOf: (f: string) => { hp: number } | undefined };
+        };
+      }).__unirea;
+      const court = api?.world?.courtOf('dobrogea');
+      if (!court) throw new Error('Dobrogea court missing');
+      court.hp = 0;
+    });
+
+    const resultOverlay = page.locator('#campaign-result');
+    await expect(resultOverlay).toBeVisible();
+    await expect(resultOverlay).toContainText('Ne-au luat și umbrelele, și cherhanaua');
+    await expect(page.locator('#btn-result-retry')).toBeVisible();
+    await expect(page.locator('#btn-result-menu')).toBeVisible();
+    await expect(page.locator('#btn-result-next')).toHaveClass(/hidden/);
+
+    await page.locator('#btn-result-menu').click();
+    await expect(resultOverlay).toHaveClass(/hidden/);
+    await expect(page.locator('#menu')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
