@@ -716,6 +716,114 @@ describe('Task 2: All-7 Boot, Determinism, Wave Pathability & Wall Breach', () =
     expect(m7Match.world.areHostile('tara', 'ardeal')).toBe(true);
   });
 
+  it('places all 7 missions on generateRomania with zero overlapping/impassable footprints and initializes M6/M7 metal stocks & prebuilts (Review Focus #5)', () => {
+    for (const m of CAMPAIGN_MISSIONS) {
+      const { world } = createCampaignMatch(m.id, 'normal');
+
+      // Exact expected building counts (court + prebuilts) per faction
+      const playerExpected = 1 + m.prebuilt.length;
+      const playerActual = world.buildings.filter((b) => b.faction === m.player).length;
+      expect(playerActual, `${m.id} player prebuilts`).toBe(playerExpected);
+      for (const r of m.rivals) {
+        const rivalExpected = 1 + (r.prebuilt?.length ?? 0);
+        const rivalActual = world.buildings.filter((b) => b.faction === r.faction).length;
+        expect(rivalActual, `${m.id} rival ${r.faction} prebuilts`).toBe(rivalExpected);
+      }
+
+      // Every placed building footprint must be in-bounds, valid terrain, and non-overlapping
+      const occupiedTiles = new Set<number>();
+      for (const b of world.buildings) {
+        const def = BUILDINGS[b.kind];
+        for (let dy = 0; dy < def.size; dy++) {
+          for (let dx = 0; dx < def.size; dx++) {
+            const x = b.tx + dx;
+            const y = b.ty + dy;
+            expect(world.map.inBounds(x, y), `${m.id}:${b.kind} inBounds`).toBe(true);
+            const t = world.map.terrainAt(x, y);
+            if (def.needsWaterOrFord) {
+              expect(t === Terrain.Water || t === Terrain.Ford, `${m.id}:${b.kind} water/ford`).toBe(true);
+            } else {
+              expect(t, `${m.id}:${b.kind} grass at (${x},${y})`).toBe(Terrain.Grass);
+            }
+            const idx = world.map.index(x, y);
+            expect(occupiedTiles.has(idx), `${m.id}:${b.kind} overlap at (${x},${y})`).toBe(false);
+            occupiedTiles.add(idx);
+            expect(world.buildingAt(x, y)?.id, `${m.id}:${b.kind} buildingAt(${x},${y})`).toBe(b.id);
+          }
+        }
+      }
+    }
+
+    const assertExactMetalPrebuilts = (missionId: CampaignMissionId) => {
+      const match = createCampaignMatch(missionId, 'normal');
+      const m = match.mission;
+      const groups = [
+        { faction: m.player, defs: m.prebuilt },
+        ...m.rivals.map((r) => ({ faction: r.faction, defs: r.prebuilt ?? [] })),
+      ];
+      for (const { faction, defs } of groups) {
+        const court = match.world.courtOf(faction)!;
+        const metalDefs = defs.filter((d) => d.kind === 'mina' || d.kind === 'uzina');
+        for (const p of metalDefs) {
+          const size = BUILDINGS[p.kind].size;
+          // 1-tile clearance against raw curte (0..2, 0..2) and every other raw prebuilt offset of this faction
+          const others = [
+            { kind: 'curte' as const, dx: 0, dy: 0 },
+            ...defs.filter((d) => d !== p),
+          ];
+          for (const o of others) {
+            const oSize = BUILDINGS[o.kind].size;
+            const touches =
+              p.dx <= o.dx + oSize &&
+              p.dx + size >= o.dx &&
+              p.dy <= o.dy + oSize &&
+              p.dy + size >= o.dy;
+            expect(
+              touches,
+              `${missionId}:${faction}:${p.kind}(${p.dx},${p.dy}) raw clearance vs ${o.kind}(${o.dx},${o.dy})`,
+            ).toBe(false);
+          }
+          // Placed at exact target offset without silent relocation by placeCampaignBuilding
+          const placed = match.world.buildings.find((b) => b.faction === faction && b.kind === p.kind && b.done);
+          expect(placed, `${missionId}:${faction}:${p.kind} placed`).toBeDefined();
+          expect(
+            { tx: placed!.tx, ty: placed!.ty },
+            `${missionId}:${faction}:${p.kind} exact offset (${p.dx},${p.dy})`,
+          ).toEqual({ tx: court.tx + p.dx, ty: court.ty + p.dy });
+        }
+      }
+    };
+
+    assertExactMetalPrebuilts('m6_unirea');
+    assertExactMetalPrebuilts('m7_prezent');
+
+    // M6 starting metal stocks & prebuilt mina
+    const m6 = createCampaignMatch('m6_unirea', 'normal');
+    expect(m6.world.stock.ardeal).toMatchObject({ fier: 20, tabla: 6 });
+    const m6Mine = m6.world.buildings.find((b) => b.faction === 'ardeal' && b.kind === 'mina' && b.done);
+    expect(m6Mine).toBeDefined();
+    expect(Math.hypot(m6Mine!.tx - m6.world.courtOf('ardeal')!.tx, m6Mine!.ty - m6.world.courtOf('ardeal')!.ty)).toBeLessThanOrEqual(10);
+    for (const rival of ['moldova', 'tara', 'oltenia'] as const) {
+      expect(m6.world.stock[rival]).toMatchObject({ fier: 12, tabla: 4 });
+    }
+
+    // M7 starting metal stocks & prebuilt mina + uzina
+    const m7Match2 = createCampaignMatch('m7_prezent', 'normal');
+    expect(m7Match2.world.stock.tara).toMatchObject({ fier: 25, tabla: 12 });
+    const m7Mine = m7Match2.world.buildings.find((b) => b.faction === 'tara' && b.kind === 'mina' && b.done);
+    const m7Uzina = m7Match2.world.buildings.find((b) => b.faction === 'tara' && b.kind === 'uzina' && b.done);
+    expect(m7Mine).toBeDefined();
+    expect(m7Uzina).toBeDefined();
+    expect(Math.hypot(m7Mine!.tx - m7Match2.world.courtOf('tara')!.tx, m7Mine!.ty - m7Match2.world.courtOf('tara')!.ty)).toBeLessThanOrEqual(10);
+    expect(Math.hypot(m7Uzina!.tx - m7Match2.world.courtOf('tara')!.tx, m7Uzina!.ty - m7Match2.world.courtOf('tara')!.ty)).toBeLessThanOrEqual(10);
+    for (const rival of ['ardeal', 'moldova', 'dobrogea'] as const) {
+      expect(m7Match2.world.stock[rival]).toMatchObject({ fier: 15, tabla: 8 });
+      const rMine = m7Match2.world.buildings.find((b) => b.faction === rival && b.kind === 'mina' && b.done);
+      expect(rMine).toBeDefined();
+      expect(Math.hypot(rMine!.tx - m7Match2.world.courtOf(rival)!.tx, rMine!.ty - m7Match2.world.courtOf(rival)!.ty)).toBeLessThanOrEqual(10);
+    }
+  });
+
   it('spawns every wave of every mission on passable tiles with a valid path to the player court', () => {
     for (const m of CAMPAIGN_MISSIONS) {
       if (m.waves.length === 0) continue;

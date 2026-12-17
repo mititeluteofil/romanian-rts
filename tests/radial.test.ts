@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BUILDING_CATEGORIES } from '../src/data/buildings';
+import { BUILDING_CATEGORIES, buildingsInCategory } from '../src/data/buildings';
+import { eraBuildingName } from '../src/data/military';
+import { formatRadialCost, GameSession } from '../src/render/GameSession';
+import { MAX_TABLA, World, type SimEvent } from '../src/sim/world';
 import { Hud } from '../src/ui/hud';
 import {
   computeRadialLayout,
@@ -185,7 +188,62 @@ class FakeElement extends FakeNode {
   alt = '';
   offsetWidth = 220;
   offsetHeight = 40;
+  clientWidth = 1280;
+  clientHeight = 720;
+  width = 0;
+  height = 0;
   private _textContent = '';
+
+  getContext(): Record<string, unknown> {
+    const noop = () => {};
+    return {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+      imageSmoothingEnabled: true,
+      setTransform: noop,
+      clearRect: noop,
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      fill: noop,
+      stroke: noop,
+      rect: noop,
+      clip: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      arc: noop,
+      ellipse: noop,
+      drawImage: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: noop,
+    };
+  }
+
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+    return { left: 0, top: 0, width: this.width || 216, height: this.height || 156 };
+  }
+
+  setPointerCapture(): void {}
+  hasPointerCapture(): boolean {
+    return false;
+  }
+  removeEventListener(): void {}
+  toDataURL(type = 'image/png'): string {
+    return `data:${type};base64,AAA`;
+  }
 
   constructor(tagName: string) {
     super();
@@ -353,15 +411,27 @@ function installDomStub(): {
   const origDocument = (globalThis as { document?: unknown }).document;
   const origWindow = (globalThis as { window?: unknown }).window;
   const origNode = (globalThis as { Node?: unknown }).Node;
+  const origLocation = (globalThis as { location?: unknown }).location;
+  const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+  const origCaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+  const origHtmlEl = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  const docListeners = new Map<string, Array<(e: unknown) => void>>();
 
   const fakeDocument = {
     activeElement: null as FakeElement | null,
+    hidden: false,
     createElement: (tag: string) => new FakeElement(tag),
     createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+    addEventListener: (type: string, listener: (e: unknown) => void) => {
+      const arr = docListeners.get(type) ?? [];
+      arr.push(listener);
+      docListeners.set(type, arr);
+    },
+    removeEventListener: () => {},
     getElementById: (id: string) => {
       let el = elementsById.get(id);
       if (!el) {
-        el = new FakeElement(id.startsWith('btn-') ? 'button' : 'div');
+        el = new FakeElement(id.startsWith('btn-') ? 'button' : id === 'minimap' ? 'canvas' : 'div');
         elementsById.set(id, el);
       }
       return el;
@@ -373,6 +443,14 @@ function installDomStub(): {
     value: {
       innerWidth: 1280,
       innerHeight: 720,
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
     },
@@ -380,6 +458,14 @@ function installDomStub(): {
     writable: true,
   });
   Object.defineProperty(globalThis, 'Node', { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'location', {
+    value: { search: '', reload: () => {} },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'requestAnimationFrame', { value: () => 1, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', { value: () => {}, configurable: true, writable: true });
 
   return {
     elementsById,
@@ -390,6 +476,14 @@ function installDomStub(): {
       else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
       if (origNode === undefined) delete (globalThis as { Node?: unknown }).Node;
       else Object.defineProperty(globalThis, 'Node', { value: origNode, configurable: true, writable: true });
+      if (origHtmlEl === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+      else Object.defineProperty(globalThis, 'HTMLElement', { value: origHtmlEl, configurable: true, writable: true });
+      if (origLocation === undefined) delete (globalThis as { location?: unknown }).location;
+      else Object.defineProperty(globalThis, 'location', { value: origLocation, configurable: true, writable: true });
+      if (origRaf === undefined) delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+      else Object.defineProperty(globalThis, 'requestAnimationFrame', { value: origRaf, configurable: true, writable: true });
+      if (origCaf === undefined) delete (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+      else Object.defineProperty(globalThis, 'cancelAnimationFrame', { value: origCaf, configurable: true, writable: true });
     },
   };
 }
@@ -566,6 +660,213 @@ describe('RadialBuildMenu monument built badge, serialization & camera jump', ()
       btn.dispatchEvent({ type: 'click', target: btn });
       expect(onRadialJumpBuilding).toHaveBeenCalledWith(77);
       hud.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
+
+describe('Metal industry UI: progressive HUD, radial metal costs, selection hints & Fog-aware Cronica', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('includes mina and uzina unlocked in Era 2 economie radial category and renames mina in Era 4', () => {
+    const econ = buildingsInCategory('economie', 'moldova', 2, true);
+    expect(econ).toContainEqual({ kind: 'mina', locked: false, unlockEra: 1 });
+    expect(econ).toContainEqual({ kind: 'uzina', locked: false, unlockEra: 2 });
+    expect(eraBuildingName('mina', 4)).toBe('Centru de Fier Vechi');
+  });
+
+  it('renders progressive #hud-stock, radial metal cost suffixes, action costs, mina/uzina hints, and Fog-aware Cronica', () => {
+    const stub = installDomStub();
+    try {
+      const container = document.createElement('div') as unknown as HTMLElement;
+      const session = new GameSession(container, {
+        player: 'moldova',
+        peaceful: true,
+        difficulty: 'normal',
+        mapScale: 0.5,
+      });
+      session.start();
+
+      const internal = session as unknown as {
+        world: World;
+        hud: Hud;
+        radialOpen: boolean;
+        radialCategory: string | null;
+        placing: { kind: string; tx: number; ty: number } | null;
+        selectedBuilding: number | null;
+        refreshHud: (time: number) => void;
+        handleEvent: (event: SimEvent, time: number) => void;
+        radialMenuState: () => RadialMenuState;
+        selectionText: () => string;
+        actionButtons: () => Array<{ id: string; label: string; detail?: string; enabled: boolean }>;
+      };
+
+      const world = internal.world;
+      const stockEl = stub.elementsById.get('hud-stock')!;
+      const toastEl = stub.elementsById.get('toast')!;
+
+      // 1. Progressive #hud-stock: Era 0 hides both ⛏ and 🔩; stock/era progressively reveals them
+      world.era.moldova = 0;
+      world.stock.moldova.fier = 0;
+      world.stock.moldova.tabla = 0;
+      internal.refreshHud(1000);
+      expect(stockEl.textContent).not.toContain('⛏');
+      expect(stockEl.textContent).not.toContain('🔩');
+
+      world.era.moldova = 1;
+      internal.refreshHud(1010);
+      expect(stockEl.textContent).toContain('· ⛏ 0');
+      expect(stockEl.textContent).not.toContain('🔩');
+
+      world.era.moldova = 2;
+      world.stock.moldova.fier = 12;
+      world.stock.moldova.tabla = 3;
+      internal.refreshHud(1020);
+      expect(stockEl.textContent).toContain('· ⛏ 12');
+      expect(stockEl.textContent).toContain('· 🔩 3');
+
+      // 2. Radial metal cost suffixes preserve non-metal formats and append F/T when non-zero
+      internal.radialOpen = true;
+      internal.radialCategory = 'economie';
+      world.era.moldova = 1;
+      expect(internal.radialMenuState().items.find((i) => i.kind === 'mina')?.costLabel).toBe('65 lemn');
+
+      world.era.moldova = 3;
+      const era3Items = internal.radialMenuState().items;
+      expect(era3Items.find((i) => i.kind === 'bloc')?.costLabel).toBe('50L·1T');
+      expect(era3Items.find((i) => i.kind === 'mina')?.costLabel).toBe('33 lemn');
+      expect(era3Items.find((i) => i.kind === 'mina')?.name).toBe('Mină de fier');
+
+      world.era.moldova = 4;
+      const era4Items = internal.radialMenuState().items;
+      expect(era4Items.find((i) => i.kind === 'mall')?.costLabel).toBe('210L·6T');
+      expect(era4Items.find((i) => i.kind === 'mina')?.name).toBe('Centru de Fier Vechi');
+
+      internal.radialCategory = 'religie';
+      const relItems = internal.radialMenuState().items;
+      expect(relItems.find((i) => i.kind === 'biserica')?.costLabel).toBe('113L·38P');
+
+      internal.radialOpen = false;
+      internal.radialCategory = null;
+
+      // 3. Unit training & research buttons append fier/tablă when > 0
+      world.era.moldova = 2;
+      const asediu = world.placeBuilding('asediu', 'moldova', 6, 4, true);
+      internal.selectedBuilding = asediu.id;
+      const tunBtn = internal.actionButtons().find((b) => b.id === 'train:tun');
+      expect(tunBtn?.detail).toBe('45 perje, 80 lemn, 3 tablă');
+      const poligon = world.placeBuilding('poligon', 'moldova', 6, 7, true);
+      internal.selectedBuilding = poligon.id;
+      const arcasBtn = internal.actionButtons().find((b) => b.id === 'train:arcas');
+      expect(arcasBtn?.detail).toContain('4 fier');
+
+      world.era.moldova = 3;
+      const uzina = world.placeBuilding('uzina', 'moldova', 10, 4, true);
+      internal.selectedBuilding = uzina.id;
+      const cincinalBtn = internal.actionButtons().find((b) => b.id === 'research:cincinal');
+      expect(cincinalBtn?.detail).toBe('45 lemn, 30 perje, 10 fier');
+
+      // 4. Placement hint near mountain + mina (mountain vs non-mountain) & uzina selection details
+      const map = world.map;
+      let mtnX = -1;
+      let mtnY = -1;
+      let flatX = -1;
+      let flatY = -1;
+      for (let y = 3; y < map.height - 4; y++) {
+        for (let x = 3; x < map.width - 4; x++) {
+          if (mtnX === -1 && world.canPlace('mina', x, y) && world.isFootprintNearMountain(x, y, 2)) {
+            mtnX = x;
+            mtnY = y;
+          } else if (flatX === -1 && world.canPlace('mina', x, y, 'moldova') && !world.isFootprintNearMountain(x, y, 2)) {
+            flatX = x;
+            flatY = y;
+          }
+          if (mtnX !== -1 && flatX !== -1) break;
+        }
+        if (mtnX !== -1 && flatX !== -1) break;
+      }
+      expect(mtnX).toBeGreaterThanOrEqual(0);
+      expect(flatX).toBeGreaterThanOrEqual(0);
+
+      world.spawnUnit('moldova', mtnX, mtnY, 'iscoada');
+      world.step();
+      internal.placing = { kind: 'mina', tx: mtnX, ty: mtnY };
+      expect(internal.selectionText()).toContain('aici se poate (+50% lângă munte!).');
+      internal.placing = null;
+
+      const mtnMina = world.placeBuilding('mina', 'moldova', mtnX, mtnY, true);
+      internal.selectedBuilding = mtnMina.id;
+      expect(internal.selectionText()).toContain('lângă munte (+50% fier)');
+
+      const mina = world.placeBuilding('mina', 'moldova', flatX, flatY, true);
+      internal.selectedBuilding = mina.id;
+      expect(internal.selectionText()).toContain('fier vechi din curte');
+      world.debuffs.moldova.panaCurent = 50;
+      expect(internal.selectionText()).toContain('pană de curent!');
+      world.debuffs.moldova.panaCurent = 0;
+
+      expect(formatRadialCost(65, 0, 0, 0)).toBe('65 lemn');
+      expect(formatRadialCost(90, 30, 0, 0)).toBe('90L·30P');
+      expect(formatRadialCost(40, 0, 5, 0)).toBe('40L·5F');
+      expect(formatRadialCost(80, 20, 5, 2)).toBe('80L·20P·5F·2T');
+
+      internal.selectedBuilding = uzina.id;
+      world.stock.moldova.tabla = 3;
+      uzina.distillLeft = 0;
+      expect(internal.selectionText()).toContain(`stă: îi trebuie 3 fier și 2 lemn (3/${MAX_TABLA} tablă)`);
+      uzina.distillLeft = 30;
+      expect(internal.selectionText()).toContain(`topește tablă (3/${MAX_TABLA})`);
+      uzina.distillLeft = 0;
+      world.stock.moldova.tabla = MAX_TABLA;
+      expect(internal.selectionText()).toContain(`stoc plin (${MAX_TABLA}/${MAX_TABLA} tablă)`);
+      world.debuffs.moldova.panaCurent = 50;
+      expect(internal.selectionText()).toContain('pană de curent!');
+      world.debuffs.moldova.panaCurent = 0;
+
+      // 5. Fog-aware first-Uzina Cronica + Era 4 Centru de Fier Vechi toast + smelted bubble + cincinal toast
+      const enemyCurte = world.courtOf('ardeal')!;
+      const hiddenUzina = world.placeBuilding('uzina', 'ardeal', Math.min(map.width - 3, enemyCurte.tx + 3), enemyCurte.ty, true);
+      expect(world.isBuildingVisibleTo('moldova', hiddenUzina)).toBe(false);
+      internal.handleEvent({ type: 'built', buildingId: hiddenUzina.id }, 2000);
+      expect(internal.hud.chronicleState().active).toBeNull();
+
+      // Scout reveals hiddenUzina -> now Fog-aware announcement fires once
+      world.spawnUnit('moldova', hiddenUzina.tx, Math.max(1, hiddenUzina.ty - 1), 'iscoada');
+      world.step();
+      expect(world.isBuildingVisibleTo('moldova', hiddenUzina)).toBe(true);
+      internal.handleEvent({ type: 'built', buildingId: hiddenUzina.id }, 2100);
+      expect(internal.hud.chronicleState().active?.title).toBe('Ardeal: Prima Uzină!');
+      expect(internal.hud.chronicleState().active?.joke).toContain('Combinatul din Galați');
+
+      // Second Ardeal Uzina does NOT repeat "Prima Uzină!"
+      const secondEnemyUzina = world.placeBuilding('uzina', 'ardeal', Math.min(map.width - 3, enemyCurte.tx + 3), Math.max(1, enemyCurte.ty - 3), true);
+      internal.handleEvent({ type: 'built', buildingId: secondEnemyUzina.id }, 2150);
+      expect(internal.hud.chronicleState().pendingCount).toBe(0);
+
+      // Player's own first Uzina also announces once
+      internal.handleEvent({ type: 'built', buildingId: uzina.id }, 2200);
+      expect(internal.hud.chronicleState().pendingCount).toBe(1);
+
+      // Era 4 Centru de Fier Vechi toast
+      world.era.moldova = 4;
+      internal.handleEvent({ type: 'built', buildingId: mina.id }, 2300);
+      expect(toastEl.textContent).toBe('Centru de Fier Vechi deschis! Cineva tot lasă calorifere pe lângă poartă.');
+
+      // Smelted bubble
+      const bubblesEl = stub.elementsById.get('bubbles')!;
+      internal.handleEvent({ type: 'smelted', buildingId: uzina.id }, 2400);
+      expect(bubblesEl.children.some((c) => c.textContent === '+1 tablă')).toBe(true);
+
+      // Cincinal research toast
+      internal.handleEvent({ type: 'researched', faction: 'moldova', techId: 'cincinal' }, 2500);
+      expect(toastEl.textContent).toBe(
+        'Cincinalul în 4 ani! Uzina duduie cu +35% — ce șuruburi rămân pe banc sunt piese de schimb.',
+      );
+
+      session.destroy();
     } finally {
       stub.cleanup();
     }

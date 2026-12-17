@@ -195,10 +195,42 @@ export function unitDisplayName(faction: FactionId, kind: UnitKind, era: number)
   return FACTIONS[faction].units[kind].name;
 }
 
-/** Era-aware override name for military buildings (`grajd` -> `Service Auto` in Era 4). */
-export function militaryBuildingName(kind: BuildingKind, era: number): string | undefined {
+/** Era-aware override name for buildings (`grajd` -> `Service Auto`, `mina` -> `Centru de Fier Vechi` in Era 4). */
+export function eraBuildingName(kind: BuildingKind, era: number): string | undefined {
   if (kind === 'grajd' && era >= 4) return 'Service Auto';
+  if (kind === 'mina' && era >= 4) return 'Centru de Fier Vechi';
   return undefined;
+}
+
+/** Era-aware override name for buildings (delegates to `eraBuildingName`). */
+export function militaryBuildingName(kind: BuildingKind, era: number): string | undefined {
+  return eraBuildingName(kind, era);
+}
+
+/** Base era-aware metal cost (`fier` / `tabla`) before `World.price()` era scaling. */
+export function unitMetalBaseCost(
+  faction: FactionId,
+  kind: UnitKind,
+  era: number,
+): { readonly fier: number; readonly tabla: number } {
+  switch (kind) {
+    case 'arcas':
+      return era >= 2 ? { fier: 4, tabla: 0 } : { fier: 0, tabla: 0 };
+    case 'calaras':
+      if (era < 4) return { fier: 0, tabla: 0 };
+      return {
+        fier: 0,
+        tabla: faction === 'tara' ? Math.floor((3 * TARA_ERA4_CAR_COST_PERCENT) / 100) : 3,
+      };
+    case 'berbec':
+      if (era >= 3) return { fier: 0, tabla: 4 };
+      if (era >= 1) return { fier: 8, tabla: 0 };
+      return { fier: 0, tabla: 0 };
+    case 'tun':
+      return era >= 2 ? { fier: 0, tabla: 3 } : { fier: 0, tabla: 0 };
+    default:
+      return { fier: 0, tabla: 0 };
+  }
 }
 
 /** Projectile visual style fired by `kind` in `era`, or `null` for melee troops. */

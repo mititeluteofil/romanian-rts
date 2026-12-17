@@ -49,7 +49,7 @@ export const ERAS: readonly EraDef[] = [
     advanceTicks: 200,
     costPercent: 100,
     trainTimePercent: 100,
-    announcement: 'România Mare: s-o făcut industrie. Gaterul taie lemne singur.',
+    announcement: 'România Mare: s-o făcut industrie. Gaterul taie lemne, iar Uzina bate tablă!',
   },
   {
     name: 'Epoca de Aur',

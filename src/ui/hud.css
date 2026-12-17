@@ -876,7 +876,7 @@ body {
 }
 
 .radial-cost {
-  max-width: 54px;
+  max-width: 64px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1850,6 +1850,13 @@ body {
 }
 
 /* --- Responsive safety (narrow viewports & phones) --------------------------- */
+
+@media (max-width: 1140px) {
+  #hud-stock {
+    font-size: 12px;
+    padding: 5px 11px;
+  }
+}
 
 @media (max-width: 900px) {
   #hud {

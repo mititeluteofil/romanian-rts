@@ -1215,6 +1215,20 @@ export class IsoRenderer {
             c.fillStyle = 'rgba(255, 255, 255, 0.9)';
             c.fillRect(iso.x - 14 + (glint % 2) * 5, iso.y - 11 + (glint >> 1) * 4, 3, 2);
           }
+          if (b.done && b.kind === 'uzina' && b.distillLeft > 0) {
+            const phase = (frame % 60) / 60;
+            c.fillStyle = `rgba(255, 148, 48, ${(0.55 + Math.sin(now * 0.02) * 0.2).toFixed(2)})`;
+            c.fillRect(iso.x - 19, iso.y - 5, 7, 5);
+            c.fillStyle = `rgba(242, 242, 242, ${(0.72 * (1 - phase)).toFixed(2)})`;
+            c.beginPath();
+            c.arc(iso.x + 26, iso.y - 43 - phase * 18, 3.5 + phase * 4, 0, Math.PI * 2);
+            c.fill();
+          }
+          if (b.done && b.kind === 'mina' && world.debuffs[b.faction].panaCurent === 0) {
+            const glint = Math.floor(frame / 4) % 4;
+            c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            c.fillRect(iso.x + 8 + (glint % 2) * 5, iso.y - 8 + (glint >> 1) * 4, 3, 2);
+          }
         },
       });
     }

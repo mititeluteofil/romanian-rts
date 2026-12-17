@@ -1447,13 +1447,15 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         __unirea: {
           world: {
             era: Record<string, number>;
-            stock: Record<string, { lemn: number; prune: number }>;
+            stock: Record<string, { lemn: number; prune: number; fier: number; tabla: number }>;
           };
         };
       }).__unirea;
       api.world.era.tara = 1;
       api.world.stock.tara!.lemn = 1500;
       api.world.stock.tara!.prune = 1500;
+      api.world.stock.tara!.fier = 500;
+      api.world.stock.tara!.tabla = 500;
     });
 
     await page.locator('#btn-idle').click();
@@ -1560,13 +1562,15 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         __unirea: {
           world: {
             era: Record<string, number>;
-            stock: Record<string, { lemn: number; prune: number }>;
+            stock: Record<string, { lemn: number; prune: number; fier: number; tabla: number }>;
           };
         };
       }).__unirea;
       api.world.era.tara = 2;
       api.world.stock.tara!.lemn = 1500;
       api.world.stock.tara!.prune = 1500;
+      api.world.stock.tara!.fier = 500;
+      api.world.stock.tara!.tabla = 500;
     });
     await expect(tunLockedBtn).toBeEnabled();
     await expect(tunLockedBtn).toContainText('Tun nou');
@@ -1590,7 +1594,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         __unirea: {
           world: {
             era: Record<string, number>;
-            stock: Record<string, { lemn: number; prune: number }>;
+            stock: Record<string, { lemn: number; prune: number; fier: number; tabla: number }>;
             buildings: Array<{ id: number; faction: string; kind: string }>;
           };
           session: { selectedUnits: Set<number>; selectedBuilding: number | null };
@@ -1599,6 +1603,8 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       api.world.era.tara = 4;
       api.world.stock.tara!.lemn = 2000;
       api.world.stock.tara!.prune = 2000;
+      api.world.stock.tara!.fier = 500;
+      api.world.stock.tara!.tabla = 500;
       const grajd = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'grajd')!;
       api.session.selectedUnits.clear();
       api.session.selectedBuilding = grajd.id;
@@ -1719,6 +1725,202 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     });
 
     await expect(page.locator('#bubbles')).toContainText('Ștefan! Ăștia au metal!', { timeout: 10_000 });
+    expect(errors).toEqual([]);
+  });
+
+  test('progresses metal industry HUD, Economie radial labels, Cronica, Cincinalul în 4 ani, and Era 4 Service Auto without errors', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    const radialMenu = page.locator('#radial-menu');
+    const setTaraEraAndStock = async (
+      era: number,
+      stock: { lemn?: number; prune?: number; fier?: number; tabla?: number },
+    ) => {
+      await page.evaluate(
+        ({ era: nextEra, stock: nextStock }) => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: {
+                era: Record<string, number>;
+                stock: Record<string, { lemn: number; prune: number; fier: number; tabla: number }>;
+              };
+            };
+          }).__unirea;
+          api.world.era.tara = nextEra;
+          Object.assign(api.world.stock.tara!, nextStock);
+        },
+        { era, stock },
+      );
+    };
+    const openRadialCategory = async (category: 'economie' | 'militar') => {
+      await page.locator('#btn-idle').click();
+      await page.keyboard.press('KeyC');
+      await expect(radialMenu).not.toHaveClass(/hidden/);
+      await radialMenu.locator(`[data-radial-cat="${category}"]`).click();
+    };
+    const finishRadialPlacement = async (buildKind: string) => {
+      await radialMenu.locator(`[data-radial-build="${buildKind}"][data-locked="false"]`).click();
+      await expect(radialMenu).toHaveClass(/hidden/);
+      await expect(page.locator('#actions button[data-action="place:ok"]')).toBeEnabled();
+      await page.locator('#actions button[data-action="place:ok"]').click();
+      await expect
+        .poll(async () =>
+          page.evaluate((kind) => {
+            const api = (window as unknown as {
+              __unirea: {
+                world: { buildings: Array<{ faction: string; kind: string; buildLeft: number; done: boolean }> };
+              };
+            }).__unirea;
+            const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === kind);
+            if (b && !b.done && b.buildLeft > 1) b.buildLeft = 1;
+            return Boolean(b?.done);
+          }, buildKind),
+        )
+        .toBe(true);
+    };
+    const selectTaraBuilding = async (buildKind: string) => {
+      await page.evaluate((kind) => {
+        const api = (window as unknown as {
+          __unirea: {
+            world: { buildings: Array<{ id: number; faction: string; kind: string }> };
+            session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+          };
+        }).__unirea;
+        const b = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === kind)!;
+        api.session.selectedUnits.clear();
+        api.session.selectedBuilding = b.id;
+      }, buildKind);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=tara&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Țara Românească');
+
+    // Era 0: #hud-stock shows wood & plums, while ⛏ (fier) and 🔩 (tabla) stay hidden.
+    const hudStock = page.locator('#hud-stock');
+    await expect(hudStock).toContainText('🪵');
+    await expect(hudStock).toContainText('🫐');
+    await expect(hudStock).not.toContainText('⛏');
+    await expect(hudStock).not.toContainText('🔩');
+
+    // Era 1 (Epoca fanariotă): #hud-stock reveals ⛏; Economie radial unlocks mina and locks uzina (Ep.2).
+    await setTaraEraAndStock(1, { lemn: 500, prune: 500 });
+    await expect(page.locator('#hud-title')).toContainText('Epoca fanariotă');
+    await expect(hudStock).toContainText('⛏');
+    await expect(hudStock).not.toContainText('🔩');
+
+    await openRadialCategory('economie');
+    const minaBtn = radialMenu.locator('[data-radial-build="mina"][data-locked="false"]');
+    await expect(minaBtn).toBeVisible();
+    await expect(minaBtn).toBeEnabled();
+    await expect(minaBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(minaBtn.locator('.radial-label')).toHaveText('Mină de fier');
+    await expect(minaBtn.locator('.radial-cost')).toHaveText('65 lemn');
+
+    const uzinaLockedBtn = radialMenu.locator('[data-radial-build="uzina"][data-locked="true"]');
+    await expect(uzinaLockedBtn).toBeVisible();
+    await expect(uzinaLockedBtn).toBeDisabled();
+    await expect(uzinaLockedBtn.locator('.radial-cost')).toHaveText('Ep.2');
+
+    // Place & finish mina cleanly, then verify selection details describe mountain bonus or scrapyard fallback.
+    await finishRadialPlacement('mina');
+    await selectTaraBuilding('mina');
+    await expect(page.locator('#hud-selection')).toContainText('Mină de fier');
+    await expect(page.locator('#hud-selection')).toContainText(/(?:\+50%|fier vechi)/);
+
+    // Era 2 (România Mare): #hud-stock reveals 🔩; place & finish uzina -> Galați Cronica + tablă stock details.
+    await setTaraEraAndStock(2, { fier: 40, lemn: 500, prune: 500 });
+    await expect(page.locator('#hud-title')).toContainText('România Mare');
+    await expect(hudStock).toContainText('🔩');
+
+    await openRadialCategory('economie');
+    const uzinaBtn = radialMenu.locator('[data-radial-build="uzina"][data-locked="false"]');
+    await expect(uzinaBtn).toBeVisible();
+    await expect(uzinaBtn).toBeEnabled();
+    await expect(uzinaBtn.locator('.radial-label')).toHaveText('Uzină');
+    await expect(uzinaBtn.locator('.radial-cost')).toHaveText('95 lemn');
+    await finishRadialPlacement('uzina');
+
+    const chronicle = page.locator('#chronicle');
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Prima Uzină!');
+    await expect(chronicle).toContainText('Galați');
+    await chronicle.click();
+
+    await selectTaraBuilding('uzina');
+    await expect(page.locator('#hud-selection')).toContainText('Uzină');
+    await expect(page.locator('#hud-selection')).toContainText(/tablă \(\d+\/40/);
+
+    // Era 4 (Prezent): Economie radial renames mina -> Centru de Fier Vechi, shows mall 6T, Uzină researches cincinal, and Service Auto charges tablă.
+    await setTaraEraAndStock(4, { fier: 40, tabla: 20, lemn: 1000, prune: 1000 });
+    await expect(page.locator('#hud-title')).toContainText('Prezent');
+
+    await openRadialCategory('economie');
+    await expect(radialMenu.locator('[data-radial-build="mina"] .radial-label')).toHaveText('Centru de Fier Vechi');
+    const mallBtn = radialMenu.locator('[data-radial-build="mall"][data-locked="false"]');
+    await expect(mallBtn).toBeVisible();
+    await expect(mallBtn).toBeEnabled();
+    await expect(mallBtn.locator('.radial-cost')).toContainText('6T');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    await selectTaraBuilding('uzina');
+    const cincinalBtn = page.locator('#actions button[data-action="research:cincinal"]');
+    await expect(cincinalBtn).toBeVisible();
+    await expect(cincinalBtn).toBeEnabled();
+    await expect(cincinalBtn).toContainText('Cincinalul în 4 ani');
+    await expect(cincinalBtn.locator('small')).toContainText('10 fier');
+
+    await cincinalBtn.click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: {
+                buildings: Array<{ faction: string; kind: string; researching?: string; researchLeft?: number }>;
+                hasTech: (f: string, id: string) => boolean;
+              };
+            };
+          }).__unirea;
+          const u = api.world.buildings.find((x) => x.faction === 'tara' && x.kind === 'uzina');
+          if (u && u.researching === 'cincinal' && (u.researchLeft ?? 0) > 1) {
+            u.researchLeft = 1;
+          }
+          return api.world.hasTech('tara', 'cincinal');
+        }),
+      )
+      .toBe(true);
+    await expect(page.locator('#toast')).toContainText('Cincinalul în 4 ani');
+
+    // Place & finish grajd (Service Auto in Era 4) and confirm car training shows tablă cost.
+    await openRadialCategory('militar');
+    const serviceAutoBtn = radialMenu.locator('[data-radial-build="grajd"][data-locked="false"]');
+    await expect(serviceAutoBtn).toBeVisible();
+    await expect(serviceAutoBtn.locator('.radial-label')).toHaveText('Service Auto');
+    await finishRadialPlacement('grajd');
+
+    await selectTaraBuilding('grajd');
+    await expect(page.locator('#hud-selection')).toContainText('Service Auto');
+    const carBtn = page.locator('#actions button[data-action="train:calaras"]');
+    await expect(carBtn).toBeVisible();
+    await expect(carBtn).toBeEnabled();
+    await expect(carBtn).toContainText('Bemveu de Bulgaria');
+    await expect(carBtn.locator('small')).toContainText('tablă');
+
     expect(errors).toEqual([]);
   });
 
