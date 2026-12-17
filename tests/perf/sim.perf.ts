@@ -4,6 +4,7 @@ import { FACTION_IDS, type FactionId } from '../../src/data/factions';
 import { PLACES } from '../../src/data/romania';
 import { LockstepSink, TURN_TICKS, type RelayClientMsg } from '../../src/net/lockstep';
 import { computeElevationField, isoToTile, tileToIso } from '../../src/render/elevation';
+import { encodeExploredRle } from '../../src/sim/fog';
 import { generateRomania, placeTile } from '../../src/sim/map';
 import { findPath, nearestPassable } from '../../src/sim/pathfinding';
 import { SUB, World, type Command } from '../../src/sim/world';
@@ -356,5 +357,43 @@ describe('deterministic simulation & lockstep performance budgets', () => {
     expect(pathsFound).toBe(8);
     expect(mapMs).toBeLessThan(500.0);
     expect(pfMs).toBeLessThan(250.0);
+  });
+
+  it('recomputes FogOfWar and encodes explored RLE on 432x312 map within 5ms budget', () => {
+    const world = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+    expect(world.map.width).toBe(432);
+    expect(world.map.height).toBe(312);
+
+    // Add realistic mid-game units & towers across all 5 factions
+    for (const f of FACTION_IDS) {
+      const court = world.courtOf(f)!;
+      for (let k = 0; k < 12; k++) {
+        const spot = nearestPassable(world.map, court.tx + (k - 6) * 3, court.ty + ((k % 4) - 2) * 3);
+        if (spot !== -1) {
+          const sx = spot % world.map.width;
+          world.spawnUnit(f, sx, (spot - sx) / world.map.width, k % 3 === 0 ? 'iscoada' : k % 3 === 1 ? 'calaras' : 'arcas');
+        }
+      }
+    }
+
+    const hasTech = (f: FactionId) => world.hasTech(f, 'tinta_sticla');
+    // Warm up JIT once
+    world.fog.recompute(world.units, world.buildings, hasTech);
+    encodeExploredRle(world.fog.cells);
+
+    const durations: number[] = [];
+    let lastRleLen = 0;
+    for (let i = 0; i < 50; i++) {
+      const t0 = performance.now();
+      world.fog.recompute(world.units, world.buildings, hasTech);
+      lastRleLen = encodeExploredRle(world.fog.cells).length;
+      durations.push(performance.now() - t0);
+    }
+
+    const stats = summarize(durations);
+    console.info(`[perf:fog] 432x312 recompute+RLE (rle=${lastRleLen}): ${fmt(stats)}`);
+    expect(lastRleLen).toBeGreaterThan(2);
+    expect(stats.meanMs).toBeLessThan(5.0);
+    expect(stats.p95Ms).toBeLessThan(5.0);
   });
 });

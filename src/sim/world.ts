@@ -8,6 +8,9 @@ import {
   FAITH_CHURCH_LOSS,
   FAITH_VICTORY_GOAL,
   FAITH_VICTORY_TICKS,
+  VEDENIE_COOLDOWN_TICKS,
+  VEDENIE_COST,
+  VEDENIE_DURATION_TICKS,
   type ChurchQuirkId,
 } from '../data/churches';
 import { BRIBE_ERA, ERAS, LAST_ERA } from '../data/eras';
@@ -47,6 +50,7 @@ import {
 } from '../data/military';
 import { PLACES } from '../data/romania';
 import { isMonumentKind, monumentProfile, type MonumentProfile } from '../data/monuments';
+import { decodeExploredRle, encodeExploredRle, FogOfWar, type FogState } from './fog';
 import { GameMap, generateRomania, placeTile, Terrain, WOOD_PER_FOREST } from './map';
 import { findPath, nearestPassable, nearestTile } from './pathfinding';
 import { fnv1a, Rng } from './rng';
@@ -406,6 +410,8 @@ export type Command =
   | { readonly type: 'haraci'; readonly faction: FactionId; readonly pay: boolean }
   /** Cast Slujbă de protecție from a finished friendly Church. */
   | { readonly type: 'blessing'; readonly faction: FactionId; readonly buildingId: number }
+  /** Cast Vedenie from a finished friendly Church to reveal the whole map temporarily. */
+  | { readonly type: 'vedenie'; readonly faction: FactionId; readonly buildingId: number }
   /** Order Priests to convert a target enemy unit (Spovedanie / Wololo). */
   | { readonly type: 'convert'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly targetId: number };
 
@@ -453,6 +459,7 @@ export type SimEvent =
   | { readonly type: 'funds'; readonly faction: FactionId }
   | { readonly type: 'scandal'; readonly unitId: number; readonly onlookers: readonly number[] }
   | { readonly type: 'blessing'; readonly faction: FactionId; readonly buildingId: number }
+  | { readonly type: 'vedenie'; readonly faction: FactionId; readonly buildingId: number }
   | { readonly type: 'faithCountdown'; readonly faction: FactionId; readonly started: boolean }
   | { readonly type: 'churchDestroyed'; readonly faction: FactionId; readonly lostFaith: number }
   | { readonly type: 'churchQuirk'; readonly faction: FactionId; readonly quirk: ChurchQuirkId; readonly buildingId: number }
@@ -504,7 +511,10 @@ export interface WorldSnapshot {
   readonly stock: Record<FactionId, StockSnapshot>;
   readonly faithFrac?: Record<FactionId, number>;
   readonly blessingCooldown?: Record<FactionId, number>;
+  readonly vedenieTicks?: Record<FactionId, number>;
+  readonly vedenieCooldown?: Record<FactionId, number>;
   readonly faithCountdown?: Record<FactionId, number>;
+  readonly exploredRle?: readonly number[];
   readonly buff: Record<FactionId, number>;
   readonly abilityCooldown: Record<FactionId, number>;
   readonly era: Record<FactionId, number>;
@@ -544,8 +554,14 @@ export class World {
   readonly faithFrac: Record<FactionId, number> = perFaction(() => 0);
   /** Ticks until each faction's Church blessing is ready again. */
   readonly blessingCooldown: Record<FactionId, number> = perFaction(() => 0);
+  /** Remaining ticks of full-map Church Vedenie reveal per faction (0 when inactive). */
+  readonly vedenieTicks: Record<FactionId, number> = perFaction(() => 0);
+  /** Ticks until each faction's Church Vedenie charm can be cast again. */
+  readonly vedenieCooldown: Record<FactionId, number> = perFaction(() => 0);
   /** Remaining ticks on each faction's Faith Victory countdown (0 when inactive). */
   readonly faithCountdown: Record<FactionId, number> = perFaction(() => 0);
+  /** Deterministic bitpacked 3-state Fog of War grid. */
+  readonly fog: FogOfWar;
   /** Ticks of "better after a drink" left per faction. */
   readonly buff: Record<FactionId, number> = perFaction(() => 0);
   /** Ticks until each faction's ability is ready again. */
@@ -574,6 +590,7 @@ export class World {
   private pending: Command[] = [];
   private events: SimEvent[] = [];
   private readonly clearedForestTiles: number[] = [];
+  private fogDirty = true;
 
   constructor(options: WorldOptions, skipSetup = false) {
     this.seed = options.seed;
@@ -583,12 +600,15 @@ export class World {
     this.hasCustomMap = Boolean(options.map);
     this.map = options.map ?? generateRomania(options.seed, this.mapScale);
     this.occupant = new Int32Array(this.map.width * this.map.height);
+    this.fog = new FogOfWar(this.map.width, this.map.height);
     this.rng = new Rng(options.seed);
     this.haraciOn = options.haraci ?? !options.map;
     if (!options.map && !skipSetup) this.setupRomania();
+    if (!skipSetup) this.ensureFog();
   }
 
   toSnapshot(): WorldSnapshot {
+    this.ensureFog();
     return {
       version: 1,
       seed: this.seed,
@@ -604,7 +624,10 @@ export class World {
       stock: perFaction((f) => ({ ...this.stock[f] })),
       faithFrac: perFaction((f) => this.faithFrac[f]),
       blessingCooldown: perFaction((f) => this.blessingCooldown[f]),
+      vedenieTicks: perFaction((f) => this.vedenieTicks[f]),
+      vedenieCooldown: perFaction((f) => this.vedenieCooldown[f]),
       faithCountdown: perFaction((f) => this.faithCountdown[f]),
+      exploredRle: encodeExploredRle(this.fog.cells),
       buff: perFaction((f) => this.buff[f]),
       abilityCooldown: perFaction((f) => this.abilityCooldown[f]),
       era: perFaction((f) => this.era[f]),
@@ -691,6 +714,8 @@ export class World {
       if (snap.stock[f]) world.stock[f] = { ...snap.stock[f], credinta: snap.stock[f].credinta ?? 0 };
       world.faithFrac[f] = snap.faithFrac?.[f] ?? 0;
       world.blessingCooldown[f] = snap.blessingCooldown?.[f] ?? 0;
+      world.vedenieTicks[f] = snap.vedenieTicks?.[f] ?? 0;
+      world.vedenieCooldown[f] = snap.vedenieCooldown?.[f] ?? 0;
       world.faithCountdown[f] = snap.faithCountdown?.[f] ?? 0;
       if (snap.buff[f] !== undefined) world.buff[f] = snap.buff[f];
       if (snap.abilityCooldown[f] !== undefined) world.abilityCooldown[f] = snap.abilityCooldown[f];
@@ -745,6 +770,11 @@ export class World {
       }
     }
     world.pending = snap.pending.map((c) => ('unitIds' in c ? { ...c, unitIds: [...c.unitIds] } : { ...c }));
+    if (snap.exploredRle) {
+      decodeExploredRle(snap.exploredRle, world.fog.cells);
+    }
+    world.fogDirty = true;
+    world.ensureFog();
     return world;
   }
 
@@ -843,6 +873,52 @@ export class World {
     return n;
   }
 
+  /** Recompute bitpacked Fog of War vision if any unit, building, or vision tech changed since last pass. */
+  ensureFog(): void {
+    if (!this.fogDirty) return;
+    this.fogDirty = false;
+    this.fog.recompute(this.units, this.buildings, (f) => this.hasTech(f, 'tinta_sticla'));
+  }
+
+  /** Monotonic counter incremented when Fog of War visibility or Vedenie reveal changes. */
+  fogVersion(): number {
+    this.ensureFog();
+    return this.fog.version;
+  }
+
+  /** Fog state (`0 = Unexplored`, `1 = Explored`, `2 = Visible`) for `faction` at tile `(tx, ty)`. */
+  fogState(faction: FactionId, tx: number, ty: number): FogState {
+    this.ensureFog();
+    return this.fog.stateOf(faction, tx, ty, this.vedenieTicks[faction] > 0);
+  }
+
+  /** True when `(tx, ty)` is Explored or currently Visible for `faction`. */
+  isTileExploredOrVisible(faction: FactionId, tx: number, ty: number): boolean {
+    this.ensureFog();
+    return this.fog.isExploredOrVisible(faction, tx, ty, this.vedenieTicks[faction] > 0);
+  }
+
+  /** True when `target` is owned by `viewer` or stands on a currently `Visible` tile for `viewer`. */
+  isUnitVisibleTo(viewer: FactionId, target: Unit): boolean {
+    if (target.faction === viewer) return true;
+    const tx = Math.max(0, Math.min(this.map.width - 1, Math.floor(target.x / SUB)));
+    const ty = Math.max(0, Math.min(this.map.height - 1, Math.floor(target.y / SUB)));
+    return this.fogState(viewer, tx, ty) === 2;
+  }
+
+  /** True when `b` is owned by `viewer`, `vedenieTicks` is active, or any tile in its footprint is `Visible`. */
+  isBuildingVisibleTo(viewer: FactionId, b: Building): boolean {
+    if (b.faction === viewer) return true;
+    if (this.vedenieTicks[viewer] > 0) return true;
+    const size = BUILDINGS[b.kind].size;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        if (this.fogState(viewer, b.tx + dx, b.ty + dy) === 2) return true;
+      }
+    }
+    return false;
+  }
+
   canPlace(
     kind: BuildingKind,
     tx: number,
@@ -859,6 +935,7 @@ export class World {
           const x = tx + dx;
           const y = ty + dy;
           if (!this.map.inBounds(x, y)) return false;
+          if (faction && this.fogState(faction, x, y) === 0) return false;
           const t = this.map.terrainAt(x, y);
           if (t !== Terrain.Water && t !== Terrain.Ford) return false;
           if (this.occupant[this.map.index(x, y)] !== 0) return false;
@@ -893,6 +970,7 @@ export class World {
         const x = tx + dx;
         const y = ty + dy;
         if (!this.map.inBounds(x, y)) return false;
+        if (faction && this.fogState(faction, x, y) === 0) return false;
         if (this.map.terrainAt(x, y) !== Terrain.Grass) return false;
         if (this.occupant[this.map.index(x, y)] !== 0) return false;
       }
@@ -1157,6 +1235,17 @@ export class World {
     );
   }
 
+  canVedenie(faction: FactionId, building: Building): boolean {
+    return (
+      building.done &&
+      building.hp > 0 &&
+      building.kind === 'biserica' &&
+      building.faction === faction &&
+      this.stock[faction].credinta >= VEDENIE_COST &&
+      this.vedenieCooldown[faction] === 0
+    );
+  }
+
   /** What this building can train right now (the court stops in the present; tun unlocks in Era 2). */
   trainable(building: Building): readonly UnitKind[] {
     if (building.kind === 'curte' && this.era[building.faction] >= LAST_ERA) return [];
@@ -1310,6 +1399,7 @@ export class World {
       quirkTick: 0,
     };
     this.units.push(unit);
+    this.fogDirty = true;
     return unit;
   }
 
@@ -1348,6 +1438,7 @@ export class World {
       garrison: [],
     };
     this.buildings.push(building);
+    this.fogDirty = true;
     const fCode = factionCode(faction);
     for (let dy = 0; dy < def.size; dy++) {
       for (let dx = 0; dx < def.size; dx++) {
@@ -1380,6 +1471,11 @@ export class World {
       if (this.buff[faction] > 0) this.buff[faction]--;
       if (this.abilityCooldown[faction] > 0) this.abilityCooldown[faction]--;
       if (this.blessingCooldown[faction] > 0) this.blessingCooldown[faction]--;
+      if (this.vedenieCooldown[faction] > 0) this.vedenieCooldown[faction]--;
+      if (this.vedenieTicks[faction] > 0) {
+        this.vedenieTicks[faction]--;
+        if (this.vedenieTicks[faction] === 0) this.fog.bumpVersion();
+      }
       if (this.debuffs[faction].dosar > 0) this.debuffs[faction].dosar--;
       if (this.debuffs[faction].panaCurent > 0) this.debuffs[faction].panaCurent--;
     }
@@ -1417,6 +1513,7 @@ export class World {
     if (this.haraciOn) this.stepHaraci();
     if (this.tick % 20 === 0) this.stepPriestPrayer();
     this.stepFaithVictory();
+    this.ensureFog();
   }
 
   private ownUnits(faction: FactionId, ids: UnitIds): Unit[] {
@@ -1514,6 +1611,9 @@ export class World {
         break;
       case 'blessing':
         this.applyBlessing(command.faction, command.buildingId);
+        break;
+      case 'vedenie':
+        this.applyVedenie(command.faction, command.buildingId);
         break;
       case 'convert': {
         const target = this.getUnit(command.targetId);
@@ -1756,6 +1856,7 @@ export class World {
     building.researchLeft = 0;
     building.researchTarget = undefined;
     if (!this.hasTech(faction, techId)) this.researched[faction].push(techId);
+    if (techId === 'tinta_sticla') this.fogDirty = true;
 
     if (techId === 'zidarie') {
       for (const b of this.buildings) {
@@ -1829,6 +1930,7 @@ export class World {
   private finishBuilding(building: Building): void {
     building.buildLeft = 0;
     building.done = true;
+    this.fogDirty = true;
     if (building.kind === 'pod') {
       const def = BUILDINGS[building.kind];
       for (let dy = 0; dy < def.size; dy++) {
@@ -1919,6 +2021,16 @@ export class World {
     if (quirk === 'voronet' || quirk === 'dervent') {
       this.triggerChurchPeasantBuff(building, quirk);
     }
+  }
+
+  private applyVedenie(faction: FactionId, buildingId: number): void {
+    const building = this.getBuilding(buildingId);
+    if (!building || !this.canVedenie(faction, building)) return;
+    this.stock[faction].credinta -= VEDENIE_COST;
+    this.vedenieTicks[faction] = VEDENIE_DURATION_TICKS;
+    this.vedenieCooldown[faction] = VEDENIE_COOLDOWN_TICKS;
+    this.fog.bumpVersion();
+    this.events.push({ type: 'vedenie', faction, buildingId: building.id });
   }
 
   /** Apply Voroneț (workBoost) or Dervent (speedBoost) peasant blessing/completion quirk. */
@@ -2708,6 +2820,7 @@ export class World {
     if (unit.chantLeft === 0) {
       const oldFaction = target.faction;
       target.faction = unit.faction;
+      this.fogDirty = true;
       target.order = { type: 'idle' };
       target.path.length = 0;
       target.chantLeft = 0;
@@ -3086,6 +3199,7 @@ export class World {
       if (unit.expires === -1) this.events.push({ type: 'left', unitId: unit.id });
       else this.events.push({ type: 'died', unitId: unit.id, faction: unit.faction, x: unit.x, y: unit.y, kind: unit.kind });
       this.units.splice(i, 1);
+      this.fogDirty = true;
     }
     const fallen: FactionId[] = [];
     let bridgeRemoved = false;
@@ -3121,6 +3235,7 @@ export class World {
         if (unit.faction !== faction) continue;
         this.events.push({ type: 'left', unitId: unit.id });
         this.units.splice(i, 1);
+        this.fogDirty = true;
       }
       this.haraci[faction].due = 0;
       if (this.faithCountdown[faction] > 0) {
@@ -3156,6 +3271,7 @@ export class World {
       }
     }
     this.buildings.splice(index, 1);
+    this.fogDirty = true;
     this.events.push({ type: 'destroyed', buildingId: building.id, faction: building.faction });
     return building.kind === 'pod';
   }
@@ -3176,6 +3292,7 @@ export class World {
         const ny = (spot - nx) / w;
         u.x = nx * SUB + HALF;
         u.y = ny * SUB + HALF;
+        this.fogDirty = true;
         u.prevX = u.x;
         u.prevY = u.y;
         u.path.length = 0;
@@ -3862,6 +3979,8 @@ export class World {
     }
 
     const fCode = factionCode(unit.faction);
+    const startTx = Math.floor(unit.x / SUB);
+    const startTy = Math.floor(unit.y / SUB);
     while (budget > 0 && unit.path.length > 0) {
       const next = unit.path[unit.path.length - 1]!;
       const tx = next % w;
@@ -3888,10 +4007,14 @@ export class World {
         budget = 0;
       }
     }
+    if (Math.floor(unit.x / SUB) !== startTx || Math.floor(unit.y / SUB) !== startTy) {
+      this.fogDirty = true;
+    }
   }
 
   /** Checksum of the full state; two clients in sync always agree on it. */
   checksum(): number {
+    this.ensureFog();
     const winReasonCode = this.winReason === 'faith' ? 2 : this.winReason === 'conquest' ? 1 : 0;
     const values: number[] = [
       this.tick,
@@ -3908,6 +4031,8 @@ export class World {
         s.credinta,
         this.faithFrac[faction],
         this.blessingCooldown[faction],
+        this.vedenieTicks[faction],
+        this.vedenieCooldown[faction],
         this.faithCountdown[faction],
         this.buff[faction],
         this.abilityCooldown[faction],
@@ -3919,6 +4044,7 @@ export class World {
         this.researched[faction].length,
       );
     }
+    values.push(this.fog.exploredChecksum());
     for (const u of this.units) {
       values.push(
         u.id,

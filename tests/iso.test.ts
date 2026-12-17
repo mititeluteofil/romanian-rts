@@ -1313,3 +1313,520 @@ describe('era-tiered military sprites, projectile/smoke VFX & synth cues (#4a)',
     }
   });
 });
+
+describe('fog of war chunk culling, batched shroud & cached minimap (#4b-1)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function makeRenderer(world: World, w = 1280, h = 720) {
+    const container = {
+      clientWidth: w,
+      clientHeight: h,
+      appendChild: () => {},
+      replaceChildren: () => {},
+    } as unknown as HTMLElement;
+    return new IsoRenderer(container, world, {
+      onTap: () => {},
+      onBoxSelectUnits: () => {},
+      onBoxModeChange: () => {},
+      onCameraTouched: () => {},
+    });
+  }
+
+  it('skips 100%-unexplored chunks across rotations 0..3, reveals under vedenie, and snaps back on expiry', () => {
+    const stubs = installDomStubs();
+    try {
+      const map = new GameMap(64, 64);
+      map.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map });
+      world.placeBuilding('curte', 'moldova', 4, 4, true);
+      const biserica = world.placeBuilding('biserica', 'moldova', 8, 4, true);
+      const scout = world.spawnUnit('moldova', 6, 6, 'taran');
+      world.stock.moldova.credinta = 100;
+
+      const renderer = makeRenderer(world);
+      const chunks = (renderer as unknown as { chunks: Map<string, unknown> }).chunks;
+
+      for (const rot of [0, 1, 2, 3] as const) {
+        chunks.clear();
+        stubs.resetChunkPaints();
+        renderer.controls.setRotation(rot);
+        renderer.controls.centerOnTile(32, 32, 0.45);
+        renderer.render({
+          world,
+          player: 'moldova',
+          fogViewer: 'moldova',
+          alpha: 0,
+          now: 1000,
+          frame: 1,
+          selectedUnits: new Set(),
+          selectedBuilding: null,
+          placement: null,
+        });
+        // A 64x64 map has 4x4 = 16 chunks; only chunks near (4..12, 4..12) are explored.
+        expect(chunks.size).toBeGreaterThan(0);
+        expect(chunks.size).toBeLessThan(8);
+        expect(stubs.getChunkPaints()).toBe(chunks.size);
+      }
+
+      // Moving a unit within already-explored terrain triggers 0 chunk repaints.
+      stubs.resetChunkPaints();
+      world.issue({ type: 'move', faction: 'moldova', unitIds: [scout.id], tx: 7, ty: 7 });
+      for (let i = 0; i < 6; i++) world.step();
+      renderer.render({
+        world,
+        player: 'moldova',
+        fogViewer: 'moldova',
+        alpha: 0,
+        now: 1016,
+        frame: 2,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+      expect(stubs.getChunkPaints()).toBe(0);
+
+      // Cast Vedenie: all 16 chunks paint and zero fog shroud fills are issued.
+      world.issue({ type: 'vedenie', faction: 'moldova', buildingId: biserica.id });
+      world.step();
+      expect(world.vedenieTicks.moldova).toBeGreaterThan(0);
+
+      const ctx = (renderer as unknown as {
+        ctx: { fill: () => void; fillStyle: string };
+      }).ctx;
+      const fillStylesDuringVedenie: string[] = [];
+      const origFill = ctx.fill;
+      ctx.fill = () => {
+        fillStylesDuringVedenie.push(ctx.fillStyle);
+        origFill();
+      };
+
+      renderer.controls.setRotation(0);
+      renderer.controls.centerOnTile(32, 32, 0.45);
+      renderer.render({
+        world,
+        player: 'moldova',
+        fogViewer: 'moldova',
+        alpha: 0,
+        now: 1032,
+        frame: 3,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+      expect(chunks.size).toBe(16);
+      expect(fillStylesDuringVedenie).not.toContain('#141210');
+      expect(fillStylesDuringVedenie).not.toContain('rgba(14, 12, 10, 0.52)');
+
+      // Let Vedenie expire: previously unseen tiles snap back to Unexplored and chunks cull again.
+      const verDuring = world.fogVersion();
+      while (world.vedenieTicks.moldova > 0) world.step();
+      expect(world.fogVersion()).toBeGreaterThan(verDuring);
+      expect(world.fogState('moldova', 50, 50)).toBe(0);
+
+      fillStylesDuringVedenie.length = 0;
+      chunks.clear();
+      stubs.resetChunkPaints();
+      renderer.render({
+        world,
+        player: 'moldova',
+        fogViewer: 'moldova',
+        alpha: 0,
+        now: 1200,
+        frame: 4,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+      expect(chunks.size).toBeLessThan(8);
+      expect(fillStylesDuringVedenie).toContain('#141210');
+
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('bounds wide-zoom 432x312 chunk cache under fog while skipping distant unexplored chunks', () => {
+    const stubs = installDomStubs();
+    try {
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const renderer = makeRenderer(world432, 1920, 1080);
+      renderer.controls.centerOnTile(216, 156, 0.32);
+
+      stubs.resetChunkPaints();
+      renderer.render({
+        world: world432,
+        player: 'ardeal',
+        fogViewer: 'ardeal',
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+      const fogPaints = stubs.getChunkPaints();
+      expect(fogPaints).toBeGreaterThan(0);
+      expect(fogPaints).toBeLessThan(50);
+
+      // Stationary second frame paints zero additional chunks
+      stubs.resetChunkPaints();
+      renderer.render({
+        world: world432,
+        player: 'ardeal',
+        fogViewer: 'ardeal',
+        alpha: 0,
+        now: 1016,
+        frame: 2,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: null,
+      });
+      expect(stubs.getChunkPaints()).toBe(0);
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('draws batched shroud in clean draw order across rotations, culls hidden enemies/trees/VFX', () => {
+    const stubs = installDomStubs();
+    try {
+      const map = new GameMap(64, 64);
+      map.tiles.fill(Terrain.Grass);
+      // Trees in Visible (20, 20), Explored (38, 20), and Unexplored (52, 52)
+      map.tiles[map.index(20, 20)] = Terrain.Forest;
+      map.tiles[map.index(38, 20)] = Terrain.Forest;
+      map.tiles[map.index(52, 52)] = Terrain.Forest;
+
+      const world = new World({ seed: 1, map });
+      world.placeBuilding('curte', 'moldova', 20, 20, true); // center (21, 21), sight radius 9
+
+      // Briefly explore around (38, 20) using a scout, then remove it so (38, 20) becomes Explored (1)
+      const tempScout = world.spawnUnit('moldova', 38, 20, 'taran');
+      expect(world.fogState('moldova', 38, 20)).toBe(2);
+      tempScout.hp = 0;
+      world.step();
+      expect(world.fogState('moldova', 38, 20)).toBe(1);
+      expect(world.fogState('moldova', 52, 52)).toBe(0);
+
+      // Visible enemy standing right at the northern vision edge (21, 12) while (21, 11) behind it is Unexplored
+      const visibleEnemy = world.spawnUnit('ardeal', 21, 12, 'ostas');
+      visibleEnemy.hp = 20;
+      // Hidden enemy in Explored shroud (38, 20)
+      const exploredEnemy = world.spawnUnit('ardeal', 38, 20, 'calaras');
+      // Hidden enemy building in Unexplored (50, 50), damaged so HP bar would draw if unculled
+      const hiddenBuilding = world.placeBuilding('casa', 'ardeal', 50, 50, true);
+      hiddenBuilding.hp = 10;
+
+      const renderer = makeRenderer(world);
+      const events: string[] = [];
+      const fillRectStyles: string[] = [];
+      const strokeStyles: string[] = [];
+      const ctx = (renderer as unknown as {
+        ctx: {
+          fill: () => void;
+          fillStyle: string;
+          stroke: () => void;
+          strokeStyle: string;
+          fillRect: (x: number, y: number, w: number, h: number) => void;
+          drawImage: (img: unknown, ...rest: unknown[]) => void;
+        };
+      }).ctx;
+
+      const origFill = ctx.fill;
+      const origStroke = ctx.stroke;
+      const origFillRect = ctx.fillRect;
+      const origDrawImage = ctx.drawImage;
+
+      const visibleEnemyImg = renderer.sprites.getUnit(FACTIONS.ardeal, 'ostas', 'idle', 0).image;
+      const exploredEnemyImg = renderer.sprites.getUnit(FACTIONS.ardeal, 'calaras', 'idle', 0).image;
+      const hiddenCasaImg = renderer.sprites.getBuilding('casa', FACTIONS.ardeal, 0).asset.image;
+      let visibleEnemyDrawn = 0;
+      let exploredEnemyDrawn = 0;
+      let hiddenBuildingDrawn = 0;
+      let treeDrawn = 0;
+
+      ctx.fill = () => {
+        if (ctx.fillStyle === '#141210') events.push('shroud:unexplored');
+        else if (ctx.fillStyle === 'rgba(14, 12, 10, 0.52)') events.push('shroud:explored');
+        origFill();
+      };
+      ctx.stroke = () => {
+        strokeStyles.push(ctx.strokeStyle);
+        origStroke();
+      };
+      ctx.fillRect = (x: number, y: number, w: number, h: number) => {
+        fillRectStyles.push(ctx.fillStyle);
+        origFillRect(x, y, w, h);
+      };
+      ctx.drawImage = (img: unknown, ...rest: unknown[]) => {
+        if (img === visibleEnemyImg) {
+          visibleEnemyDrawn++;
+          events.push('draw:visibleEnemy');
+        } else if (img === exploredEnemyImg) {
+          exploredEnemyDrawn++;
+        } else if (img === hiddenCasaImg) {
+          hiddenBuildingDrawn++;
+        } else if ((img as { width?: number }).width === 48) {
+          treeDrawn++;
+          events.push('draw:tree');
+        }
+        origDrawImage(img, ...rest);
+      };
+
+      // Queue hidden VFX (enemy arrow/cannonball/bullet/smoke/spark in fog) + player-owned arrow
+      renderer.addArrow(50, 50, 54, 54, 1000, 'arrow');
+      renderer.addArrow(50, 50, 54, 54, 1000, 'bullet');
+      renderer.addArrow(50, 50, 54, 54, 1000, 'cannonball');
+      renderer.addSmokePuff(52, 52, 1000);
+      renderer.addSpark(52, 52, 1000);
+      renderer.addArrow(21, 21, 52, 52, 1000, 'arrow', 'moldova');
+
+      for (const rot of [0, 1, 2, 3] as const) {
+        events.length = 0;
+        fillRectStyles.length = 0;
+        strokeStyles.length = 0;
+        visibleEnemyDrawn = 0;
+        exploredEnemyDrawn = 0;
+        hiddenBuildingDrawn = 0;
+        treeDrawn = 0;
+
+        renderer.controls.setRotation(rot);
+        renderer.controls.centerOnTile(32, 32, 0.45);
+        renderer.render({
+          world,
+          player: 'moldova',
+          fogViewer: 'moldova',
+          alpha: 0,
+          now: 1100,
+          frame: rot + 1,
+          selectedUnits: new Set(),
+          selectedBuilding: null,
+          placement: null,
+        });
+
+        // Exactly 1 batched fill per shroud state
+        expect(events.filter((e) => e === 'shroud:unexplored')).toHaveLength(1);
+        expect(events.filter((e) => e === 'shroud:explored')).toHaveLength(1);
+        // Shroud draws BEFORE visible units so edge units stay crisp
+        expect(events.indexOf('shroud:unexplored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
+        expect(events.indexOf('shroud:explored')).toBeLessThan(events.indexOf('draw:visibleEnemy'));
+
+        expect(visibleEnemyDrawn).toBe(1);
+        expect(exploredEnemyDrawn).toBe(0);
+        expect(hiddenBuildingDrawn).toBe(0);
+        // Only Visible (20, 20) and Explored (38, 20) trees draw; Unexplored (52, 52) is skipped.
+        // Explored tree draws before shroud (to dim), while Visible tree draws after shroud (crisp).
+        expect(treeDrawn).toBe(2);
+        expect(events.indexOf('draw:tree')).toBeLessThan(events.indexOf('shroud:explored'));
+        expect(events.lastIndexOf('draw:tree')).toBeGreaterThan(events.indexOf('shroud:unexplored'));
+
+        // Picking lists exclude hidden enemies and include visible enemy
+        const lastUnits = (renderer as unknown as { lastUnits: Array<{ unit: { id: number } }> }).lastUnits;
+        const lastBuildings = (renderer as unknown as { lastBuildings: Array<{ building: { id: number } }> }).lastBuildings;
+        expect(lastUnits.some((u) => u.unit.id === visibleEnemy.id)).toBe(true);
+        expect(lastUnits.some((u) => u.unit.id === exploredEnemy.id)).toBe(false);
+        expect(lastBuildings.some((b) => b.building.id === hiddenBuilding.id)).toBe(false);
+
+        // Hidden enemy building HP bar is NOT drawn, while visible enemy HP bar IS drawn
+        expect(fillRectStyles.filter((s) => s === '#e05a4a')).toHaveLength(1);
+
+        // Culled bullet/cannonball/smoke/spark styles are NOT emitted; player arrow IS emitted
+        expect(strokeStyles.some((s) => s.toLowerCase() === '#fff5a8')).toBe(false);
+        expect(strokeStyles.some((s) => s.startsWith('rgba(255, 132, 32'))).toBe(false);
+        expect(strokeStyles.some((s) => s.toLowerCase() === '#f5e6b3')).toBe(true);
+        expect(fillRectStyles).not.toContain('#ffffff');
+      }
+
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('renders neutral unexplored placement tiles without green/red obstacle leak', () => {
+    const stubs = installDomStubs();
+    try {
+      const map = new GameMap(48, 48);
+      map.tiles.fill(Terrain.Grass);
+      const world = new World({ seed: 1, map });
+      world.placeBuilding('curte', 'moldova', 4, 4, true);
+      const renderer = makeRenderer(world);
+
+      const ctx = (renderer as unknown as {
+        ctx: { fill: () => void; fillStyle: string; stroke: () => void; strokeStyle: string };
+      }).ctx;
+      const fills: string[] = [];
+      const strokes: string[] = [];
+      const origFill = ctx.fill;
+      const origStroke = ctx.stroke;
+      ctx.fill = () => {
+        fills.push(ctx.fillStyle);
+        origFill();
+      };
+      ctx.stroke = () => {
+        strokes.push(ctx.strokeStyle);
+        origStroke();
+      };
+
+      renderer.controls.centerOnTile(36, 36, 1.0);
+      renderer.render({
+        world,
+        player: 'moldova',
+        fogViewer: 'moldova',
+        alpha: 0,
+        now: 1000,
+        frame: 1,
+        selectedUnits: new Set(),
+        selectedBuilding: null,
+        placement: {
+          kind: 'casa',
+          tx: 36,
+          ty: 36,
+          tiles: [{ tx: 36, ty: 36, ok: false, unexplored: true }],
+        },
+      });
+
+      expect(fills).not.toContain('rgba(126, 224, 129, 0.38)');
+      expect(fills).not.toContain('rgba(224, 90, 74, 0.42)');
+      expect(strokes).not.toContain('#7ee081');
+      expect(strokes).not.toContain('#e05a4a');
+      renderer.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+
+  it('caches fogged Minimap pixels per fogVersion/viewer, hides fogged enemies, and pulses Faith countdown through fog', () => {
+    const stubs = installDomStubs();
+    try {
+      // 1) Downsampled 432x312 map (displayScale = 0.5 -> 216x156)
+      const world432 = new World({ seed: 1600, mapScale: 3, includeOltenia: true });
+      const enemyChurch = world432.placeBuilding('biserica', 'ardeal', 20, 20, true);
+      world432.faithCountdown.ardeal = 300;
+      expect(world432.fogState('moldova', 20, 20)).toBe(0);
+
+      const canvas = document.createElement('canvas');
+      const minimap = new Minimap(canvas, world432, () => {});
+      const ctx = (minimap as unknown as {
+        ctx: {
+          putImageData: (img: ImageData, x: number, y: number) => void;
+          fillRect: (x: number, y: number, w: number, h: number) => void;
+          fillStyle: string;
+          arc: (x: number, y: number, r: number, a: number, b: number) => void;
+          strokeStyle: string;
+        };
+      }).ctx;
+      const baseData = (minimap as unknown as { base: ImageData }).base.data;
+
+      let lastImg = null as ImageData | null;
+      const rectColors: string[] = [];
+      const arcColors: string[] = [];
+      const origPut = ctx.putImageData;
+      const origFillRect = ctx.fillRect;
+      const origArc = ctx.arc;
+      ctx.putImageData = (img: ImageData, x: number, y: number) => {
+        lastImg = img;
+        origPut(img, x, y);
+      };
+      ctx.fillRect = (x: number, y: number, w: number, h: number) => {
+        rectColors.push(ctx.fillStyle);
+        origFillRect(x, y, w, h);
+      };
+      ctx.arc = (x: number, y: number, r: number, a: number, b: number) => {
+        arcColors.push(ctx.strokeStyle);
+        origArc(x, y, r, a, b);
+      };
+
+      const fogStateSpy = vi.spyOn(world432, 'fogState');
+      const quad = [{ tx: 100, ty: 80 }, { tx: 140, ty: 80 }, { tx: 140, ty: 110 }, { tx: 100, ty: 110 }];
+
+      // 1st render for 'moldova': builds foggedBase once
+      minimap.render({ quad }, 0, 'moldova');
+      const firstImg = lastImg;
+      expect(firstImg).not.toBeNull();
+      expect(fogStateSpy.mock.calls.length).toBeGreaterThan(33000);
+
+      // Unexplored pixel [20, 18, 16] at (dx=10, dy=10)
+      const oiUnexp = (10 * 216 + 10) * 4;
+      expect([firstImg!.data[oiUnexp], firstImg!.data[oiUnexp + 1], firstImg!.data[oiUnexp + 2]]).toEqual([20, 18, 16]);
+
+      // Visible pixel near Moldova court matches full base RGB
+      const court = world432.courtOf('moldova')!;
+      const dxVis = Math.floor(court.tx * 0.5);
+      const dyVis = Math.floor(court.ty * 0.5);
+      const oiVis = (dyVis * 216 + dxVis) * 4;
+      expect([firstImg!.data[oiVis], firstImg!.data[oiVis + 1], firstImg!.data[oiVis + 2]]).toEqual([
+        baseData[oiVis],
+        baseData[oiVis + 1],
+        baseData[oiVis + 2],
+      ]);
+
+      // Hidden Ardeal buildings/units must not draw faction fillRects, while Faith countdown arc MUST draw!
+      const ardealColor = `#${FACTIONS.ardeal.color.toString(16).padStart(6, '0')}`;
+      expect(rectColors).not.toContain(ardealColor);
+      expect(arcColors).toContain('#fff176');
+
+      // 2nd render at identical fogVersion: reuses cached foggedBase without scanning 33,696 minimap tiles again
+      fogStateSpy.mockClear();
+      lastImg = null;
+      minimap.render({ quad }, 1, 'moldova');
+      expect(lastImg).toBe(firstImg);
+      expect(fogStateSpy.mock.calls.length).toBeLessThan(200);
+
+      // Switching viewer invalidates cache and reveals Ardeal's church/units
+      fogStateSpy.mockClear();
+      rectColors.length = 0;
+      minimap.render({ quad }, 0, 'ardeal');
+      expect(fogStateSpy.mock.calls.length).toBeGreaterThan(33000);
+      expect(rectColors).toContain(ardealColor);
+
+      expect(enemyChurch.done).toBe(true);
+      minimap.destroy();
+
+      // 2) Full-scale 64x64 map (displayScale = 1): verify Explored floor(rgb * 0.48) dimming
+      const map64 = new GameMap(64, 64);
+      map64.tiles.fill(Terrain.Grass);
+      const world64 = new World({ seed: 1, map: map64 });
+      world64.placeBuilding('curte', 'moldova', 4, 4, true);
+      const expScout = world64.spawnUnit('moldova', 40, 40, 'taran');
+      expect(world64.fogState('moldova', 40, 40)).toBe(2);
+      expScout.hp = 0;
+      world64.step();
+      expect(world64.fogState('moldova', 40, 40)).toBe(1);
+
+      const canvas64 = document.createElement('canvas');
+      const minimap64 = new Minimap(canvas64, world64, () => {});
+      const ctx64 = (minimap64 as unknown as {
+        ctx: { putImageData: (img: ImageData, x: number, y: number) => void };
+      }).ctx;
+      const base64 = (minimap64 as unknown as { base: ImageData }).base.data;
+      let img64 = null as ImageData | null;
+      const origPut64 = ctx64.putImageData;
+      ctx64.putImageData = (img: ImageData, x: number, y: number) => {
+        img64 = img;
+        origPut64(img, x, y);
+      };
+      minimap64.render({ x: 0, y: 0, width: 64, height: 64 }, 0, 'moldova');
+      const oiExp = (40 * 64 + 40) * 4;
+      expect([img64!.data[oiExp], img64!.data[oiExp + 1], img64!.data[oiExp + 2]]).toEqual([
+        Math.floor(base64[oiExp]! * 0.48),
+        Math.floor(base64[oiExp + 1]! * 0.48),
+        Math.floor(base64[oiExp + 2]! * 0.48),
+      ]);
+
+      // Mutating terrain + refreshBase() invalidates foggedBase even when fogVersion is unchanged
+      map64.tiles[map64.index(5, 5)] = Terrain.Water;
+      minimap64.refreshBase();
+      minimap64.render({ x: 0, y: 0, width: 64, height: 64 }, 0, 'moldova');
+      const oiWater = (5 * 64 + 5) * 4;
+      expect([img64!.data[oiWater], img64!.data[oiWater + 1], img64!.data[oiWater + 2]]).toEqual([47, 111, 176]);
+      minimap64.destroy();
+    } finally {
+      stubs.cleanup();
+    }
+  });
+});

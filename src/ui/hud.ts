@@ -1,4 +1,5 @@
 import type { BuildingCategory, BuildingKind } from '../data/buildings';
+import { ChronicleQueue, type ChronicleEntry } from './chronicle';
 import { armTwoTap } from './confirm';
 import { RadialBuildMenu, type RadialMenuState } from './radialMenu';
 
@@ -7,6 +8,12 @@ const BUBBLE_MS = 2200;
 interface Bubble {
   readonly el: HTMLDivElement;
   expiresAt: number;
+}
+
+interface ActionButtonNode {
+  readonly button: HTMLButtonElement;
+  readonly label: HTMLSpanElement;
+  small: HTMLElement | null;
 }
 
 export interface ActionButton {
@@ -84,10 +91,16 @@ export class Hud {
   private readonly haraciTimer = byId<HTMLDivElement>('haraci-timer');
   private readonly haraciYesBtn = byId<HTMLButtonElement>('btn-haraci-yes');
   private readonly haraciNoBtn = byId<HTMLButtonElement>('btn-haraci-no');
+  private readonly chronicleEl = document.getElementById('chronicle') as HTMLElement | null;
+  private readonly chronicle = new ChronicleQueue();
+  private renderedChronicleActive: ChronicleEntry | null = null;
+  private renderedChroniclePending = -1;
   private readonly radial: RadialBuildMenu;
   private readonly bubbles = new Map<string, Bubble>();
   private readonly ac = new AbortController();
   private actionsKey = '';
+  private actionsIdsKey = '';
+  private actionNodes: ActionButtonNode[] = [];
   private toastUntil = Infinity;
 
   constructor(callbacks: HudCallbacks) {
@@ -122,6 +135,13 @@ export class Hud {
     this.menuBtn.addEventListener('click', () => callbacks.onMenu(), { signal });
     this.haraciYesBtn.addEventListener('click', () => callbacks.onHaraci(true), { signal });
     this.haraciNoBtn.addEventListener('click', () => callbacks.onHaraci(false), { signal });
+    this.chronicleEl?.addEventListener(
+      'click',
+      () => {
+        if (this.chronicle.dismissActive(performance.now())) this.renderChronicle();
+      },
+      { signal },
+    );
   }
 
   destroy(): void {
@@ -129,11 +149,15 @@ export class Hud {
     this.radial.destroy();
     for (const b of this.bubbles.values()) b.el.remove();
     this.bubbles.clear();
+    this.actionsKey = '';
+    this.actionsIdsKey = '';
+    this.actionNodes = [];
     this.actions.replaceChildren();
     this.pauseBanner.classList.add('hidden');
     this.setOnline(false);
     this.haraciBox.classList.add('hidden');
     this.hideToast();
+    this.clearChronicle();
   }
 
   private static set(el: HTMLElement, text: string): void {
@@ -214,27 +238,58 @@ export class Hud {
     Hud.set(this.haraciNoBtn, 'Nu plătesc');
   }
 
-  /** Replace the action bar; rebuilt only when something actually changed. */
+  /** Replace or patch the action bar; DOM is updated only when buttons actually change. */
   setActions(buttons: readonly ActionButton[]): void {
     const key = JSON.stringify(buttons);
     if (key === this.actionsKey) return;
     this.actionsKey = key;
-    this.actions.replaceChildren(
-      ...buttons.map((b) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.action = b.id;
-        button.disabled = !b.enabled;
-        if (b.primary) button.className = 'primary';
-        button.textContent = b.label;
-        if (b.detail) {
-          const small = document.createElement('small');
-          small.textContent = b.detail;
-          button.appendChild(small);
-        }
-        return button;
-      }),
-    );
+
+    const idsKey = buttons.length === 0 ? '' : `${buttons.length}\0${buttons.map((b) => b.id).join('\0')}`;
+    if (idsKey === this.actionsIdsKey && this.canPatchActions(buttons.length)) {
+      for (let i = 0; i < buttons.length; i++) {
+        Hud.patchActionNode(this.actionNodes[i]!, buttons[i]!);
+      }
+      return;
+    }
+
+    this.actionsIdsKey = idsKey;
+    this.actionNodes = buttons.map((b) => Hud.createActionNode(b));
+    this.actions.replaceChildren(...this.actionNodes.map((n) => n.button));
+  }
+
+  private canPatchActions(count: number): boolean {
+    if (this.actionNodes.length !== count || this.actions.children.length !== count) return false;
+    for (let i = 0; i < count; i++) {
+      if (this.actions.children[i] !== this.actionNodes[i]!.button) return false;
+    }
+    return true;
+  }
+
+  private static createActionNode(action: ActionButton): ActionButtonNode {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.action = action.id;
+    const label = document.createElement('span');
+    button.appendChild(label);
+    const node: ActionButtonNode = { button, label, small: null };
+    Hud.patchActionNode(node, action);
+    return node;
+  }
+
+  private static patchActionNode(node: ActionButtonNode, action: ActionButton): void {
+    if (node.button.disabled !== !action.enabled) node.button.disabled = !action.enabled;
+    node.button.classList.toggle('primary', Boolean(action.primary));
+    Hud.set(node.label, action.label);
+    if (action.detail) {
+      if (!node.small) {
+        node.small = document.createElement('small');
+        node.button.appendChild(node.small);
+      }
+      Hud.set(node.small, action.detail);
+    } else if (node.small) {
+      node.small.remove();
+      node.small = null;
+    }
   }
 
   /** Show a message above the action bar. `ms` omitted = until replaced. */
@@ -247,6 +302,90 @@ export class Hud {
   hideToast(): void {
     this.toastEl.classList.add('hidden');
     this.toastUntil = Infinity;
+  }
+
+  /** Enqueue a global milestone/satire card into the Cronica side-banner queue. */
+  pushChronicle(entry: ChronicleEntry, nowMs: number): boolean {
+    const added = this.chronicle.enqueue(entry, nowMs);
+    this.renderChronicle();
+    return added;
+  }
+
+  /** Advance expired Cronica banners and sync the DOM card if state changed. */
+  updateChronicle(nowMs: number): void {
+    if (this.chronicle.tick(nowMs)) this.renderChronicle();
+  }
+
+  /** Clear active and pending Cronica entries and hide the banner. */
+  clearChronicle(): void {
+    this.chronicle.clear();
+    this.renderChronicle();
+  }
+
+  chronicleState(): { active: ChronicleEntry | null; pendingCount: number } {
+    return {
+      active: this.chronicle.active,
+      pendingCount: this.chronicle.pendingCount,
+    };
+  }
+
+  private renderChronicle(): void {
+    const el = this.chronicleEl;
+    if (!el) return;
+    const active = this.chronicle.active;
+    const pending = this.chronicle.pendingCount;
+    if (active === this.renderedChronicleActive && pending === this.renderedChroniclePending) return;
+    this.renderedChronicleActive = active;
+    this.renderedChroniclePending = pending;
+
+    if (!active) {
+      el.classList.add('hidden');
+      delete el.dataset.tone;
+      el.style.removeProperty('--chronicle-accent');
+      el.replaceChildren();
+      return;
+    }
+
+    el.classList.remove('hidden');
+    el.dataset.tone = active.tone;
+    el.style.setProperty('--chronicle-accent', active.color);
+
+    const head = document.createElement('div');
+    head.className = 'chronicle-head';
+
+    const badge = document.createElement('span');
+    badge.className = 'chronicle-badge';
+    badge.textContent = `Cronica · ${active.factionName}`;
+    head.appendChild(badge);
+
+    const meta = document.createElement('span');
+    meta.className = 'chronicle-meta';
+    if (pending > 0) {
+      const queuePill = document.createElement('span');
+      queuePill.className = 'chronicle-queue';
+      queuePill.textContent = `+${pending} în coadă`;
+      meta.appendChild(queuePill);
+    }
+    const closeIcon = document.createElement('span');
+    closeIcon.className = 'chronicle-close';
+    closeIcon.setAttribute('aria-hidden', 'true');
+    closeIcon.textContent = '×';
+    meta.appendChild(closeIcon);
+    head.appendChild(meta);
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'chronicle-title';
+    titleEl.textContent = active.title;
+
+    const jokeEl = document.createElement('div');
+    jokeEl.className = 'chronicle-joke';
+    jokeEl.textContent = active.joke;
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'chronicle-hint';
+    hintEl.textContent = pending > 0 ? 'Atinge pentru următoarea' : 'Atinge pentru a închide';
+
+    el.replaceChildren(head, titleEl, jokeEl, hintEl);
   }
 
   /** Speech bubble anchored to a key ("u12" for a unit, "b3" for a building). */
@@ -286,6 +425,7 @@ export class Hud {
     radialAnchor?: { x: number; y: number } | null,
   ): void {
     if (now > this.toastUntil) this.hideToast();
+    this.updateChronicle(now);
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     for (const [key, bubble] of this.bubbles) {

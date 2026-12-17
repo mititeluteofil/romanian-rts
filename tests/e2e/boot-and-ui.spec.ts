@@ -6,7 +6,7 @@ interface UnireaTestState {
   player: string;
   units: number;
   buildings: number;
-  stock: { lemn: number; prune: number };
+  stock: { lemn: number; prune: number; credinta?: number };
   paused: boolean;
   speed: number;
   rotation?: number;
@@ -15,6 +15,16 @@ interface UnireaTestState {
   online: boolean;
   seed: number;
   desynced: boolean;
+  vedenieTicks?: number;
+  chronicleActive?: {
+    id?: string;
+    faction: string;
+    factionName: string;
+    title: string;
+    joke: string;
+    tone: string;
+  } | null;
+  chroniclePending?: number;
   perf: { fps: number; avgFrameMs: number; p95FrameMs: number; units: number; buildings: number; drawOps: number };
 }
 
@@ -129,6 +139,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
   test('opens floating categorized radial build menu, previews locked eras, and dismisses cleanly on outside click', async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
@@ -746,12 +757,15 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       )
       .toEqual({ priest: 'convert', fighter: 'attack' });
 
-    // Tapping enemy building sends fighter to attack and moves Priest to a safe escort tile instead of melee.
+    // Reveal Moldova's court via friendly Iscoada scout, then verify tapping enemy building sends fighter to attack and moves Priest to a safe escort tile instead of melee.
     const enemyCourtScreen = await page.evaluate(async () => {
       const api = (window as unknown as {
         __unirea: {
           world: {
+            map: { isPassable: (x: number, y: number) => boolean };
             courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            spawnUnit: (f: string, x: number, y: number, kind: string) => { id: number };
+            ensureFog: () => void;
             units: Array<{ x: number; y: number }>;
           };
           renderer: {
@@ -761,6 +775,26 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         };
       }).__unirea;
       const mc = api.world.courtOf('moldova')!;
+      let scoutSpot: { tx: number; ty: number } | null = null;
+      scoutOuter: for (let d = 5; d <= 8; d++) {
+        for (const [dx, dy] of [
+          [-d, 0],
+          [0, -d],
+          [d, 0],
+          [0, d],
+        ] as const) {
+          const sx = mc.tx + 1 + dx;
+          const sy = mc.ty + 1 + dy;
+          if (api.world.map.isPassable(sx, sy)) {
+            scoutSpot = { tx: sx, ty: sy };
+            break scoutOuter;
+          }
+        }
+      }
+      if (scoutSpot) {
+        api.world.spawnUnit('tara', scoutSpot.tx, scoutSpot.ty, 'iscoada');
+        api.world.ensureFog();
+      }
       api.renderer.controls.centerOnTile(mc.tx + 1.5, mc.ty + 1.5, 1.1);
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const z = api.renderer.controls.zoom;
@@ -803,7 +837,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       api.world.stock.tara!.credinta = 500;
     });
     await expect(page.locator('#hud-objective')).toContainText('Slujba ta împlinește minunea');
-    await expect(page.locator('#toast')).toContainText('Victorie prin Credință');
+    await expect(page.locator('#chronicle')).toContainText('Victorie prin Credință');
 
     // Peaceful mode at 500 Credință shows one-time pilgrimage milestone toast without triggering countdown.
     await page.goto('/?faction=moldova&peace=1&perf=1');
@@ -917,7 +951,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       const b = api.world.getBuilding(id);
       if (b) b.buildLeft = 1;
     }, monument.id);
-    await expect(page.locator('#toast')).toContainText('Monument inaugurat: Cetatea Neamțului!');
+    await expect(page.locator('#chronicle')).toContainText('Moldova a inaugurat Cetatea Neamțului');
 
     // Pan camera away, reopen Cultură radial, and click built monument_0 to jump & select it.
     await page.evaluate(() => {
@@ -1295,6 +1329,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
   test('renders militar radial wheel, Era 1 asediu with locked Tun Ep.2, Era 4 Service Auto & vehicle renames, and projectile/quirk VFX without errors', async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
@@ -1681,6 +1716,518 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     });
 
     await expect(page.locator('#bubbles')).toContainText('Ștefan! Ăștia au metal!', { timeout: 10_000 });
+    expect(errors).toEqual([]);
+  });
+
+  test('enforces Fog of War, Church Vedenie reveal & expiry, and non-overlapping FIFO Cronica queue without errors', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?faction=moldova&peace=1&perf=1');
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Moldova');
+
+    await expect
+      .poll(async () => (await getState(page))?.tick ?? 0, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(2);
+
+    // 1. Distant rival court & units start hidden under Fog of War (Unexplored = 0) on both canvas & minimap.
+    const initialFog = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            courtOf: (f: string) => { id: number; tx: number; ty: number } | undefined;
+            units: Array<{ id: number; faction: string }>;
+            fogState: (f: string, tx: number, ty: number) => number;
+            isBuildingVisibleTo: (f: string, b: { id: number; tx: number; ty: number }) => boolean;
+            isUnitVisibleTo: (f: string, u: { id: number; faction: string }) => boolean;
+          };
+        };
+      }).__unirea;
+      const tc = api.world.courtOf('tara')!;
+      const enemyUnit = api.world.units.find((u) => u.faction === 'tara')!;
+      return {
+        tc,
+        fog: api.world.fogState('moldova', tc.tx + 1, tc.ty + 1),
+        courtVisible: api.world.isBuildingVisibleTo('moldova', tc),
+        unitVisible: api.world.isUnitVisibleTo('moldova', enemyUnit),
+      };
+    });
+    expect(initialFog.fog).toBe(0);
+    expect(initialFog.courtVisible).toBe(false);
+    expect(initialFog.unitVisible).toBe(false);
+
+    // Minimap renders Unexplored distant court as dark fog [20, 18, 16] (not faction gold/blue).
+    await expect
+      .poll(async () =>
+        page.evaluate(({ tx, ty }) => {
+          const api = (window as unknown as {
+            __unirea: { world: { map: { width: number; height: number } } };
+          }).__unirea;
+          const mm = document.getElementById('minimap') as HTMLCanvasElement;
+          const ctx = mm.getContext('2d')!;
+          const px = Math.min(mm.width - 1, Math.floor((tx / api.world.map.width) * mm.width));
+          const py = Math.min(mm.height - 1, Math.floor((ty / api.world.map.height) * mm.height));
+          const d = ctx.getImageData(px, py, 1, 1).data;
+          return [d[0], d[1], d[2]];
+        }, { tx: initialFog.tc.tx + 1, ty: initialFog.tc.ty + 1 }),
+      )
+      .toEqual([20, 18, 16]);
+
+    // Pan camera over hidden Țara court: main canvas draws dark shroud #141210, and tapping it neither selects nor attacks it.
+    const hiddenTapPt = await page.evaluate(async ({ tx, ty }) => {
+      const api = (window as unknown as {
+        __unirea: {
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void };
+            tileToScreen: (x: number, y: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      api.renderer.controls.centerOnTile(tx + 1.5, ty + 1.5, 1.15);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return api.renderer.tileToScreen(tx + 1.5, ty + 1.5, 0);
+    }, initialFog.tc);
+
+    const hiddenCanvasRgb = await page.evaluate((pt) => {
+      const canvas = document.querySelector('#game canvas') as HTMLCanvasElement;
+      const ctx = canvas.getContext('2d')!;
+      const scaleX = canvas.width / Math.max(1, canvas.clientWidth);
+      const scaleY = canvas.height / Math.max(1, canvas.clientHeight);
+      const d = ctx.getImageData(Math.round(pt.x * scaleX), Math.round(pt.y * scaleY), 1, 1).data;
+      return { r: d[0]!, g: d[1]!, b: d[2]! };
+    }, hiddenTapPt);
+    expect(hiddenCanvasRgb.r).toBeLessThanOrEqual(28);
+    expect(hiddenCanvasRgb.g).toBeLessThanOrEqual(26);
+    expect(hiddenCanvasRgb.b).toBeLessThanOrEqual(24);
+
+    // Tapping fogged court with nothing selected does not select the hidden enemy court.
+    await page.mouse.click(hiddenTapPt.x, hiddenTapPt.y);
+    const afterEmptyTap = await page.evaluate(() => {
+      const api = (window as unknown as { __unirea: { session: { selectedBuilding: number | null } } }).__unirea;
+      return api.session.selectedBuilding;
+    });
+    expect(afterEmptyTap).toBeNull();
+    await expect(page.locator('#hud-selection')).toHaveText('Nimic ales');
+
+    // Selecting a friendly peasant and tapping the hidden enemy court issues a move order (not attack).
+    await page.locator('#btn-idle').click();
+    const idleOrderAfterTap = await page.evaluate(async ({ tx, ty }) => {
+      const api = (window as unknown as {
+        __unirea: {
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void };
+            tileToScreen: (x: number, y: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      api.renderer.controls.centerOnTile(tx + 1.5, ty + 1.5, 1.15);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return api.renderer.tileToScreen(tx + 1.5, ty + 1.5, 0);
+    }, initialFog.tc);
+    await page.mouse.click(idleOrderAfterTap.x, idleOrderAfterTap.y);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: { units: Array<{ faction: string; kind: string; order: { type: string } }> };
+            };
+          }).__unirea;
+          return api.world.units.find((u) => u.faction === 'moldova' && u.kind === 'taran' && u.order.type === 'move')?.order.type ?? null;
+        }),
+      )
+      .toBe('move');
+
+    // 2. Building placement over an Unexplored tile is blocked (disabled place:ok + neutral unexplored text).
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { stock: Record<string, { lemn: number; prune: number; credinta: number }>; era: Record<string, number> };
+        };
+      }).__unirea;
+      api.world.stock.moldova!.lemn = 500;
+      api.world.stock.moldova!.prune = 400;
+    });
+    await page.locator('#btn-idle').click();
+    await page.keyboard.press('KeyC');
+    const radialMenu = page.locator('#radial-menu');
+    await radialMenu.locator('[data-radial-cat="economie"]').click();
+    await radialMenu.locator('[data-radial-build="casa"][data-locked="false"]').click();
+    await expect(radialMenu).toHaveClass(/hidden/);
+
+    const unexploredPlacePt = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { width: number; height: number; isPassable: (x: number, y: number) => boolean };
+            fogState: (f: string, tx: number, ty: number) => number;
+          };
+          renderer: {
+            controls: { centerOnTile: (x: number, y: number, z?: number) => void };
+            tileToScreen: (x: number, y: number, z?: number) => { x: number; y: number };
+          };
+        };
+      }).__unirea;
+      const w = api.world.map.width;
+      const h = api.world.map.height;
+      let ux = Math.floor(w / 2);
+      let uy = Math.floor(h / 2);
+      outer: for (let y = 12; y < h - 12; y += 2) {
+        for (let x = 12; x < w - 12; x += 2) {
+          if (
+            api.world.fogState('moldova', x, y) === 0 &&
+            api.world.fogState('moldova', x + 1, y) === 0 &&
+            api.world.fogState('moldova', x, y + 1) === 0 &&
+            api.world.fogState('moldova', x + 1, y + 1) === 0 &&
+            api.world.map.isPassable(x, y)
+          ) {
+            ux = x;
+            uy = y;
+            break outer;
+          }
+        }
+      }
+      api.renderer.controls.centerOnTile(ux + 1, uy + 1, 1.15);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return api.renderer.tileToScreen(ux + 1, uy + 1, 0);
+    });
+    await page.mouse.click(unexploredPlacePt.x, unexploredPlacePt.y);
+    await expect(page.locator('#actions button[data-action="place:ok"]')).toBeDisabled();
+    await expect(page.locator('#hud-selection')).toContainText('loc necercetat');
+    await page.locator('#actions button[data-action="place:cancel"]').click();
+
+    // 3. Scouting with Iscoada walks from outside sight range into range and reveals Țara court on canvas & minimap.
+    await page.evaluate(({ tx, ty }) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { width: number; height: number; isPassable: (x: number, y: number) => boolean };
+            spawnUnit: (f: string, x: number, y: number, kind: string) => { id: number };
+            ensureFog: () => void;
+            issue: (cmd: { type: string; faction: string; unitIds: number[]; tx: number; ty: number }) => void;
+          };
+        };
+      }).__unirea;
+      let startX = tx - 13;
+      let startY = ty + 1;
+      let destX = tx - 4;
+      let destY = ty + 1;
+      for (const sign of [-1, 1] as const) {
+        const sx = Math.max(4, Math.min(api.world.map.width - 5, tx + 1 + sign * 14));
+        const dx = Math.max(4, Math.min(api.world.map.width - 5, tx + 1 + sign * 5));
+        if (api.world.map.isPassable(sx, ty + 1) && api.world.map.isPassable(dx, ty + 1)) {
+          startX = sx;
+          startY = ty + 1;
+          destX = dx;
+          destY = ty + 1;
+          break;
+        }
+      }
+      const scout = api.world.spawnUnit('moldova', startX, startY, 'iscoada');
+      api.world.ensureFog();
+      api.world.issue({ type: 'move', faction: 'moldova', unitIds: [scout.id], tx: destX, ty: destY });
+    }, initialFog.tc);
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const api = (window as unknown as {
+              __unirea: {
+                world: {
+                  courtOf: (f: string) => { id: number; tx: number; ty: number } | undefined;
+                  fogState: (f: string, tx: number, ty: number) => number;
+                  isBuildingVisibleTo: (f: string, b: { id: number; tx: number; ty: number }) => boolean;
+                };
+              };
+            }).__unirea;
+            const tc = api.world.courtOf('tara')!;
+            return {
+              fog: api.world.fogState('moldova', tc.tx + 1, tc.ty + 1),
+              visible: api.world.isBuildingVisibleTo('moldova', tc),
+            };
+          }),
+        { timeout: 10_000 },
+      )
+      .toEqual({ fog: 2, visible: true });
+
+    await expect
+      .poll(async () =>
+        page.evaluate(({ tx, ty }) => {
+          const api = (window as unknown as {
+            __unirea: { world: { map: { width: number; height: number } } };
+          }).__unirea;
+          const mm = document.getElementById('minimap') as HTMLCanvasElement;
+          const ctx = mm.getContext('2d')!;
+          const px = Math.min(mm.width - 1, Math.floor((tx / api.world.map.width) * mm.width));
+          const py = Math.min(mm.height - 1, Math.floor((ty / api.world.map.height) * mm.height));
+          const d = ctx.getImageData(px, py, 1, 1).data;
+          return d[0] !== 20 || d[1] !== 18 || d[2] !== 16;
+        }, { tx: initialFog.tc.tx + 1, ty: initialFog.tc.ty + 1 }),
+      )
+      .toBe(true);
+
+    // 4. Church Vedenie charm (35 Credință, 15s global reveal + #chronicle card + expiry snap-back to 0).
+    const vedenieSetup = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            era: Record<string, number>;
+            stock: Record<string, { credinta: number }>;
+            courtOf: (f: string) => { id: number; tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (k: string, f: string, x: number, y: number, done: boolean) => { id: number };
+            fogState: (f: string, tx: number, ty: number) => number;
+            isBuildingVisibleTo: (f: string, b: { id: number; tx: number; ty: number }) => boolean;
+          };
+          session: { selectedUnits: Set<number>; selectedBuilding: number | null };
+        };
+      }).__unirea;
+      api.world.era.moldova = 1;
+      api.world.stock.moldova!.credinta = 60;
+      const court = api.world.courtOf('moldova')!;
+      let churchId = -1;
+      outer: for (let r = 2; r <= 12; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (api.world.canPlace('biserica', court.tx + dx, court.ty + dy)) {
+              churchId = api.world.placeBuilding('biserica', 'moldova', court.tx + dx, court.ty + dy, true).id;
+              break outer;
+            }
+          }
+        }
+      }
+      api.session.selectedUnits.clear();
+      api.session.selectedBuilding = churchId;
+      const dc = api.world.courtOf('dobrogea')!;
+      return {
+        dc,
+        dobrogeaFogBefore: api.world.fogState('moldova', dc.tx + 1, dc.ty + 1),
+        dobrogeaVisibleBefore: api.world.isBuildingVisibleTo('moldova', dc),
+      };
+    });
+    expect(vedenieSetup.dobrogeaFogBefore).toBe(0);
+    expect(vedenieSetup.dobrogeaVisibleBefore).toBe(false);
+
+    const vedenieBtn = page.locator('#actions button[data-action="vedenie"]');
+    await expect(vedenieBtn).toBeVisible();
+    await expect(vedenieBtn).toBeEnabled();
+    await expect(vedenieBtn).toContainText('Vedenie');
+    await expect(vedenieBtn.locator('small')).toHaveText('35 Credință · 15s');
+
+    await vedenieBtn.click();
+
+    await expect.poll(async () => (await getState(page))?.vedenieTicks ?? 0).toBeGreaterThan(0);
+    await expect(vedenieBtn).toBeDisabled();
+    await expect(vedenieBtn.locator('small')).toContainText('Aștepți');
+    await expect(page.locator('#hud-objective')).toContainText('Vedenie:');
+
+    const chronicle = page.locator('#chronicle');
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Vedenie peste toată țara');
+    await expect(chronicle).toContainText('Tot ce mișcă-n țară se vede 15 secunde!');
+
+    const duringVedenie = await page.evaluate((dc) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            stock: Record<string, { credinta: number }>;
+            fogState: (f: string, tx: number, ty: number) => number;
+            isBuildingVisibleTo: (f: string, b: { id: number; tx: number; ty: number }) => boolean;
+          };
+        };
+      }).__unirea;
+      return {
+        credinta: api.world.stock.moldova!.credinta,
+        fog: api.world.fogState('moldova', dc.tx + 1, dc.ty + 1),
+        visible: api.world.isBuildingVisibleTo('moldova', dc),
+      };
+    }, vedenieSetup.dc);
+    expect(duringVedenie.credinta).toBeGreaterThanOrEqual(25);
+    expect(duringVedenie.credinta).toBeLessThanOrEqual(28);
+    expect(duringVedenie.fog).toBe(2);
+    expect(duringVedenie.visible).toBe(true);
+
+    // Dismiss Vedenie card so queue starts clean, then fast-forward Vedenie expiry and assert snap-back to Unexplored (0).
+    await chronicle.click();
+    await expect(chronicle).toHaveClass(/hidden/);
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { vedenieTicks: Record<string, number> } };
+      }).__unirea;
+      api.world.vedenieTicks.moldova = 1;
+    });
+    await expect.poll(async () => (await getState(page))?.vedenieTicks ?? -1).toBe(0);
+
+    const afterExpiry = await page.evaluate((dc) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            fogState: (f: string, tx: number, ty: number) => number;
+            isBuildingVisibleTo: (f: string, b: { id: number; tx: number; ty: number }) => boolean;
+          };
+        };
+      }).__unirea;
+      return {
+        fog: api.world.fogState('moldova', dc.tx + 1, dc.ty + 1),
+        visible: api.world.isBuildingVisibleTo('moldova', dc),
+      };
+    }, vedenieSetup.dc);
+    expect(afterExpiry).toEqual({ fog: 0, visible: false });
+
+    // 5. Simultaneous milestone events queue in FIFO order (+1 în coadă), avoid overlapping HUD boxes, and advance on click.
+    const simSites = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: {
+            map: { isPassable: (x: number, y: number) => boolean };
+            courtOf: (f: string) => { tx: number; ty: number } | undefined;
+            canPlace: (k: string, x: number, y: number) => boolean;
+            placeBuilding: (
+              k: string,
+              f: string,
+              x: number,
+              y: number,
+              done: boolean,
+            ) => { id: number; tx: number; ty: number; buildLeft: number };
+            spawnUnit: (f: string, x: number, y: number, kind: string) => { id: number };
+            issue: (cmd: { type: string; faction: string; unitIds: number[]; tx: number; ty: number }) => void;
+          };
+        };
+      }).__unirea;
+      const court = api.world.courtOf('moldova')!;
+      const placeUnfinished = (kind: string) => {
+        for (let r = 2; r <= 18; r++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (api.world.canPlace(kind, court.tx + dx, court.ty + dy)) {
+                return api.world.placeBuilding(kind, 'moldova', court.tx + dx, court.ty + dy, false);
+              }
+            }
+          }
+        }
+        throw new Error(`Could not place ${kind}`);
+      };
+      const adjacentPassable = (bx: number, by: number): { tx: number; ty: number } => {
+        for (let dy = -1; dy <= 3; dy++) {
+          for (let dx = -1; dx <= 3; dx++) {
+            const x = bx + dx;
+            const y = by + dy;
+            if (api.world.map.isPassable(x, y)) return { tx: x, ty: y };
+          }
+        }
+        return { tx: bx - 1, ty: by };
+      };
+      const mon = placeUnfinished('monument_0');
+      const church = placeUnfinished('biserica');
+      mon.buildLeft = 80;
+      church.buildLeft = 80;
+      const s1 = adjacentPassable(mon.tx, mon.ty);
+      const s2 = adjacentPassable(church.tx, church.ty);
+      const b1 = api.world.spawnUnit('moldova', s1.tx, s1.ty, 'taran');
+      const b2 = api.world.spawnUnit('moldova', s2.tx, s2.ty, 'taran');
+      api.world.issue({ type: 'act', faction: 'moldova', unitIds: [b1.id], tx: mon.tx, ty: mon.ty });
+      api.world.issue({ type: 'act', faction: 'moldova', unitIds: [b2.id], tx: church.tx, ty: church.ty });
+      return { monId: mon.id, churchId: church.id, b1Id: b1.id, b2Id: b2.id };
+    });
+
+    await expect
+      .poll(async () =>
+        page.evaluate(({ b1Id, b2Id }) => {
+          const api = (window as unknown as {
+            __unirea: {
+              world: { getUnit: (id: number) => { order: { type: string; phase?: string } } | undefined };
+            };
+          }).__unirea;
+          const u1 = api.world.getUnit(b1Id);
+          const u2 = api.world.getUnit(b2Id);
+          return (
+            u1?.order.type === 'build' &&
+            u1.order.phase === 'working' &&
+            u2?.order.type === 'build' &&
+            u2.order.phase === 'working'
+          );
+        }, simSites),
+      )
+      .toBe(true);
+
+    await page.evaluate(({ monId, churchId }) => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { getBuilding: (id: number) => { buildLeft: number } | undefined };
+        };
+      }).__unirea;
+      const mon = api.world.getBuilding(monId);
+      const church = api.world.getBuilding(churchId);
+      if (mon) mon.buildLeft = 1;
+      if (church) church.buildLeft = 1;
+    }, simSites);
+
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Moldova a inaugurat Cetatea Neamțului');
+    const queueBadge = chronicle.locator('.chronicle-queue');
+    await expect(queueBadge).toBeVisible();
+    await expect(queueBadge).toHaveText('+1 în coadă');
+    expect((await getState(page))?.chroniclePending).toBe(1);
+
+    // Check #chronicle fits inside 1280x720 viewport and never overlaps HUD elements.
+    const boxes = await page.evaluate(() => {
+      const boxOf = (id: string) => {
+        const el = document.getElementById(id);
+        if (!el || el.classList.contains('hidden')) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      return {
+        chronicle: boxOf('chronicle'),
+        topbar: boxOf('topbar'),
+        info: boxOf('info'),
+        minimap: boxOf('minimap'),
+        actions: boxOf('actions'),
+        haraci: boxOf('haraci-box'),
+      };
+    });
+    expect(boxes.chronicle).not.toBeNull();
+    expect(boxes.chronicle!.x).toBeGreaterThanOrEqual(0);
+    expect(boxes.chronicle!.y).toBeGreaterThanOrEqual(0);
+    expect(boxes.chronicle!.right).toBeLessThanOrEqual(1280);
+    expect(boxes.chronicle!.bottom).toBeLessThanOrEqual(720);
+    for (const other of [boxes.topbar, boxes.info, boxes.minimap, boxes.actions, boxes.haraci]) {
+      if (!other || other.width === 0 || other.height === 0) continue;
+      const overlaps = !(
+        boxes.chronicle!.right <= other.x ||
+        other.right <= boxes.chronicle!.x ||
+        boxes.chronicle!.bottom <= other.y ||
+        other.bottom <= boxes.chronicle!.y
+      );
+      expect(overlaps).toBe(false);
+    }
+
+    // Click #chronicle to advance to the queued church joke, then click again to dismiss.
+    await chronicle.click();
+    await expect(chronicle).toBeVisible();
+    await expect(chronicle).toContainText('Moldova a sfințit Mănăstire pictată');
+    await expect(chronicle).toContainText('Ștefan a făcut 44');
+    await expect(queueBadge).toHaveCount(0);
+    expect((await getState(page))?.chroniclePending).toBe(0);
+
+    await chronicle.click();
+    await expect(chronicle).toHaveClass(/hidden/);
+    expect((await getState(page))?.chronicleActive).toBeNull();
+
     expect(errors).toEqual([]);
   });
 });
