@@ -129,22 +129,33 @@ export class SkirmishAi {
     }
 
     // Commands only land next tick, so remember who was just given the hammer.
-    const { builderId, reserveWood, siegeReserveWood, savingForMonument } = this.growEconomy(world, court, peasants, buildings);
+    const { builderId, reserveWood, siegeReserveWood, reserveTabla, savingForMonument } = this.growEconomy(
+      world,
+      court,
+      peasants,
+      buildings,
+    );
     this.putPeasantsToWork(world, court, peasants.filter((u) => u.id !== builderId), buildings);
-    this.raiseArmy(world, peasants, soldiers, buildings, reserveWood, siegeReserveWood, savingForMonument);
+    this.raiseArmy(world, peasants, soldiers, buildings, reserveWood, siegeReserveWood, reserveTabla, savingForMonument);
     this.command(world, court, soldiers);
     this.useAbility(world, court, soldiers, buildings);
   }
 
   // --- Economy ----------------------------------------------------------------
 
-  /** Trains peasants and runs the build order. Returns the builder id (if any) and wood reserved for pending goals. */
+  /** Trains peasants and runs the build order. Returns the builder id (if any) and resources reserved for pending goals. */
   private growEconomy(
     world: World,
     court: Building,
     peasants: Unit[],
     buildings: Building[],
-  ): { builderId: number | null; reserveWood: number; siegeReserveWood: number; savingForMonument: boolean } {
+  ): {
+    builderId: number | null;
+    reserveWood: number;
+    siegeReserveWood: number;
+    reserveTabla: number;
+    savingForMonument: boolean;
+  } {
     const faction = this.faction;
     const era = world.era[faction];
     const nursery = buildings.find((b) => b.done && world.trainable(b).includes('taran'));
@@ -189,6 +200,9 @@ export class SkirmishAi {
       peasants.find((u) => u.order.type === 'gather' && u.order.resource === 'lemn') ??
       peasants[0];
 
+    const count = (kind: BuildingKind) => buildings.filter((b) => b.kind === kind).length;
+    const mallTablaGoal = era >= LAST_ERA && count('mall') === 0 ? world.buildingTablaCost(faction, 'mall') : 0;
+
     // One building site at a time — and never leave one standing unfinished.
     const site0 = buildings.find((b) => !b.done);
     if (site0) {
@@ -196,12 +210,23 @@ export class SkirmishAi {
       const helper = tended ? undefined : pickBuilder();
       if (!helper) {
         this.maybeResearchMilitary(world, buildings, eraWoodReserve);
-        return { builderId: null, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+        return {
+          builderId: null,
+          reserveWood: eraWoodReserve,
+          siegeReserveWood: eraWoodReserve,
+          reserveTabla: mallTablaGoal,
+          savingForMonument: false,
+        };
       }
       world.issue({ type: 'act', faction, unitIds: [helper.id], tx: site0.tx, ty: site0.ty });
-      return { builderId: helper.id, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+      return {
+        builderId: helper.id,
+        reserveWood: eraWoodReserve,
+        siegeReserveWood: eraWoodReserve,
+        reserveTabla: mallTablaGoal,
+        savingForMonument: false,
+      };
     }
-    const count = (kind: BuildingKind) => buildings.filter((b) => b.kind === kind).length;
     let kindNext: BuildingKind | null = null;
     if (count('livada') === 0) kindNext = 'livada';
     else if (world.canBuild(faction, 'cherhana') && count('cherhana') === 0) kindNext = 'cherhana';
@@ -258,9 +283,11 @@ export class SkirmishAi {
     const goalWood = Math.max(eraWoodReserve, nextCost, savingForMonument ? monumentLemnGoal : 0);
     const reserveWood =
       !savingForEra && !savingForMonument && count('poligon') > 0 && count('grajd') > 0 ? 0 : goalWood;
+    const nextTabla = kindNext ? world.buildingTablaCost(faction, kindNext) : 0;
+    const reserveTabla = Math.max(mallTablaGoal, nextTabla);
     if (!kindNext || !world.canAfford(faction, kindNext)) {
       this.maybeResearchMilitary(world, buildings, Math.max(goalWood, monumentLemnGoal));
-      return { builderId: null, reserveWood, siegeReserveWood: goalWood, savingForMonument };
+      return { builderId: null, reserveWood, siegeReserveWood: goalWood, reserveTabla, savingForMonument };
     }
 
     // Leave a one-tile lane around everything so nothing gets walled in.
@@ -292,13 +319,25 @@ export class SkirmishAi {
     }
     if (site === -1) {
       this.maybeResearchMilitary(world, buildings, eraWoodReserve);
-      return { builderId: null, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+      return {
+        builderId: null,
+        reserveWood: eraWoodReserve,
+        siegeReserveWood: eraWoodReserve,
+        reserveTabla: mallTablaGoal,
+        savingForMonument: false,
+      };
     }
     const builder = pickBuilder();
-    if (!builder) return { builderId: null, reserveWood, siegeReserveWood: goalWood, savingForMonument };
+    if (!builder) return { builderId: null, reserveWood, siegeReserveWood: goalWood, reserveTabla, savingForMonument };
     const tx = site % world.map.width;
     world.issue({ type: 'build', faction, unitIds: [builder.id], kind, tx, ty: (site - tx) / world.map.width });
-    return { builderId: builder.id, reserveWood: eraWoodReserve, siegeReserveWood: eraWoodReserve, savingForMonument: false };
+    return {
+      builderId: builder.id,
+      reserveWood: eraWoodReserve,
+      siegeReserveWood: eraWoodReserve,
+      reserveTabla,
+      savingForMonument: false,
+    };
   }
 
   private putPeasantsToWork(world: World, court: Building, peasants: Unit[], buildings: Building[]): void {
@@ -426,6 +465,7 @@ export class SkirmishAi {
     buildings: Building[],
     reserveWood: number,
     siegeReserveWood: number,
+    reserveTabla: number,
     savingForMonument: boolean,
   ): void {
     const faction = this.faction;
@@ -436,12 +476,13 @@ export class SkirmishAi {
 
     const canAffordUnit = (kind: UnitKind, extraWood = 0) => {
       const cost = world.unitCost(faction, kind);
+      const extraTabla = cost.tabla > 0 ? reserveTabla : 0;
       return (
         prune >= cost.prune + reserve &&
         stock.lemn >= cost.lemn + extraWood &&
         stock.credinta >= cost.credinta &&
         stock.fier >= cost.fier &&
-        stock.tabla >= cost.tabla
+        stock.tabla >= cost.tabla + extraTabla
       );
     };
 
@@ -495,7 +536,8 @@ export class SkirmishAi {
     const nC = countWithQueue('calaras');
     const hasMetalFor = (kind: UnitKind) => {
       const cost = world.unitCost(faction, kind);
-      return stock.fier >= cost.fier && stock.tabla >= cost.tabla;
+      const extraTabla = cost.tabla > 0 ? reserveTabla : 0;
+      return stock.fier >= cost.fier && stock.tabla >= cost.tabla + extraTabla;
     };
     const canAffordWithReserve = (kind: UnitKind) => {
       const extraWood =

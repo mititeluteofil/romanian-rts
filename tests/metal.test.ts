@@ -751,4 +751,41 @@ describe('#4c Task 2: SkirmishAi Industrial Strategy', () => {
     expect(world.unitCount('moldova', 'arcas')).toBe(0);
     expect(world.unitCount('moldova', 'calaras')).toBe(0);
   });
+
+  it('reserves tabla for mall in Era 4 even while an active attacking AI trains replacements', () => {
+    const world = flatArena();
+    world.era.moldova = 4;
+    world.placeBuilding('livada', 'moldova', 28, 2, true);
+    world.placeBuilding('livada', 'moldova', 28, 5, true);
+    world.placeBuilding('tabara', 'moldova', 28, 8, true);
+    world.placeBuilding('poligon', 'moldova', 28, 11, true);
+    world.placeBuilding('grajd', 'moldova', 24, 2, true);
+    world.placeBuilding('asediu', 'moldova', 24, 5, true);
+    world.placeBuilding('gater', 'moldova', 24, 8, true);
+    world.placeBuilding('mina', 'moldova', 24, 11, true);
+    world.placeBuilding('uzina', 'moldova', 20, 2, true);
+    world.placeBuilding('biserica', 'moldova', 20, 8, true);
+    world.placeBuilding('casa', 'moldova', 20, 11, true);
+    world.placeBuilding('casa', 'moldova', 16, 2, true);
+    for (let i = 0; i < 6; i++) world.spawnUnit('moldova', 33, 6, 'taran');
+
+    // Start below mall's 6-tabla cost (3T); uzina smelts +1T every 80 ticks while army continuously demands replacements
+    world.stock.moldova = { lemn: 700, prune: 700, palinca: 0, credinta: 0, fier: 18, tabla: 3 };
+    const ai = new SkirmishAi('moldova', { attacks: true });
+
+    for (let i = 0; i < 1200; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) ai.think(world);
+      // Simulate ongoing front-line attrition so raiseArmy keeps wanting replacements while saving for mall
+      if (world.tick % 90 === 0) {
+        const victim = world.units.find(
+          (u) => u.faction === 'moldova' && (u.kind === 'calaras' || u.kind === 'tun' || u.kind === 'ostas'),
+        );
+        if (victim) victim.hp = 0;
+      }
+    }
+
+    expect(world.buildings.some((b) => b.faction === 'moldova' && b.kind === 'mall' && b.done)).toBe(true);
+    expect(world.unitCount('moldova', 'ostas')).toBeGreaterThanOrEqual(1);
+  });
 });

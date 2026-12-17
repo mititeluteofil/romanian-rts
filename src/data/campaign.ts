@@ -742,7 +742,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       { kind: 'grajd', dx: 4, dy: 3, done: true },
       { kind: 'asediu', dx: -5, dy: 4, done: true },
       { kind: 'biserica', dx: 5, dy: -4, done: true },
-      { kind: 'mina', dx: -4, dy: 4, done: true },
+      { kind: 'mina', dx: -6, dy: 0, done: true },
     ],
     startUnits: [
       { kind: 'arcas', count: 3, dx: 2, dy: 4 },
@@ -885,8 +885,8 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
       { kind: 'grajd', dx: 4, dy: -2, done: true },
       { kind: 'asediu', dx: -4, dy: -3, done: true },
       { kind: 'bloc', dx: 4, dy: 3, done: true },
-      { kind: 'mina', dx: -5, dy: 3, done: true },
-      { kind: 'uzina', dx: 5, dy: -4, done: true },
+      { kind: 'mina', dx: 0, dy: -3, done: true },
+      { kind: 'uzina', dx: 0, dy: 4, done: true },
     ],
     startUnits: [
       { kind: 'calaras', count: 2, dx: 2, dy: 4 },
@@ -902,7 +902,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
-          { kind: 'mina', dx: -5, dy: 3, done: true },
+          { kind: 'mina', dx: -3, dy: -1, done: true },
         ],
       },
       {
@@ -914,7 +914,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
-          { kind: 'mina', dx: -5, dy: 3, done: true },
+          { kind: 'mina', dx: -3, dy: -1, done: true },
         ],
       },
       {
@@ -926,7 +926,7 @@ export const CAMPAIGN_MISSIONS: readonly CampaignMissionDef[] = [
         prebuilt: [
           { kind: 'livada', dx: -3, dy: 2, done: true },
           { kind: 'grajd', dx: 4, dy: -2, done: true },
-          { kind: 'mina', dx: -5, dy: 3, done: true },
+          { kind: 'mina', dx: -3, dy: -1, done: true },
         ],
       },
     ],

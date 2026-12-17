@@ -754,6 +754,49 @@ describe('Task 2: All-7 Boot, Determinism, Wave Pathability & Wall Breach', () =
       }
     }
 
+    const assertExactMetalPrebuilts = (missionId: CampaignMissionId) => {
+      const match = createCampaignMatch(missionId, 'normal');
+      const m = match.mission;
+      const groups = [
+        { faction: m.player, defs: m.prebuilt },
+        ...m.rivals.map((r) => ({ faction: r.faction, defs: r.prebuilt ?? [] })),
+      ];
+      for (const { faction, defs } of groups) {
+        const court = match.world.courtOf(faction)!;
+        const metalDefs = defs.filter((d) => d.kind === 'mina' || d.kind === 'uzina');
+        for (const p of metalDefs) {
+          const size = BUILDINGS[p.kind].size;
+          // 1-tile clearance against raw curte (0..2, 0..2) and every other raw prebuilt offset of this faction
+          const others = [
+            { kind: 'curte' as const, dx: 0, dy: 0 },
+            ...defs.filter((d) => d !== p),
+          ];
+          for (const o of others) {
+            const oSize = BUILDINGS[o.kind].size;
+            const touches =
+              p.dx <= o.dx + oSize &&
+              p.dx + size >= o.dx &&
+              p.dy <= o.dy + oSize &&
+              p.dy + size >= o.dy;
+            expect(
+              touches,
+              `${missionId}:${faction}:${p.kind}(${p.dx},${p.dy}) raw clearance vs ${o.kind}(${o.dx},${o.dy})`,
+            ).toBe(false);
+          }
+          // Placed at exact target offset without silent relocation by placeCampaignBuilding
+          const placed = match.world.buildings.find((b) => b.faction === faction && b.kind === p.kind && b.done);
+          expect(placed, `${missionId}:${faction}:${p.kind} placed`).toBeDefined();
+          expect(
+            { tx: placed!.tx, ty: placed!.ty },
+            `${missionId}:${faction}:${p.kind} exact offset (${p.dx},${p.dy})`,
+          ).toEqual({ tx: court.tx + p.dx, ty: court.ty + p.dy });
+        }
+      }
+    };
+
+    assertExactMetalPrebuilts('m6_unirea');
+    assertExactMetalPrebuilts('m7_prezent');
+
     // M6 starting metal stocks & prebuilt mina
     const m6 = createCampaignMatch('m6_unirea', 'normal');
     expect(m6.world.stock.ardeal).toMatchObject({ fier: 20, tabla: 6 });
