@@ -273,10 +273,21 @@ class FakeElement {
 
   querySelector(selector: string): FakeElement | null {
     const wantClass = selector.startsWith('.') ? selector.slice(1) : null;
+    const wantTag = !wantClass ? selector.toLowerCase() : null;
     for (const child of this.children) {
-      if (wantClass && child.classes.has(wantClass)) return child;
+      if (wantClass ? child.classes.has(wantClass) : child.tagName === wantTag) return child;
       const nested = child.querySelector(selector);
       if (nested) return nested;
+    }
+    return null;
+  }
+
+  closest(selector: string): FakeElement | null {
+    const wantTag = selector.toLowerCase();
+    let cur: FakeElement | null = this;
+    while (cur) {
+      if (cur.tagName === wantTag) return cur;
+      cur = cur.parentNode;
     }
     return null;
   }
@@ -296,7 +307,11 @@ class FakeElement {
 
   dispatchClick(): void {
     const ev = { type: 'click', target: this, stopPropagation: () => {}, preventDefault: () => {} };
-    for (const fn of this.listeners.get('click') ?? []) fn(ev);
+    let cur: FakeElement | null = this;
+    while (cur) {
+      for (const fn of cur.listeners.get('click') ?? []) fn(ev);
+      cur = cur.parentNode;
+    }
   }
 
   contains(target: unknown): boolean {
@@ -451,6 +466,125 @@ describe('Hud #chronicle DOM integration', () => {
       expect(hud.chronicleState()).toEqual({ active: null, pendingCount: 0 });
       hud.clearChronicle();
       hud.destroy();
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
+
+describe('Hud #actions in-place patching across cooldown ticks', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Symptom: Hud.setActions() called replaceChildren() on every cooldown tick, detaching sibling buttons mid-click.
+  it('patches label, detail <small>, primary class and disabled state in-place without replacing <button> DOM nodes, and rebuilds on id changes', () => {
+    const stub = installHudDomStub(false);
+    try {
+      const onAction = vi.fn();
+      const hud = new Hud({ ...noopCallbacks, onAction });
+      const actionsEl = stub.elementsById.get('actions')!;
+
+      hud.setActions([
+        { id: 'blessing', label: 'Slujbă de protecție', detail: '45s', enabled: false },
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: true, primary: true },
+      ]);
+
+      expect(actionsEl.children).toHaveLength(2);
+      const blessingBtn = actionsEl.children[0]!;
+      const bellBtn = actionsEl.children[1]!;
+      expect(blessingBtn.dataset.action).toBe('blessing');
+      expect(blessingBtn.disabled).toBe(true);
+      expect(blessingBtn.classList.contains('primary')).toBe(false);
+      expect(blessingBtn.querySelector('small')?.textContent).toBe('45s');
+      expect(bellBtn.dataset.action).toBe('research:clopot_alarma');
+      expect(bellBtn.disabled).toBe(false);
+      expect(bellBtn.classList.contains('primary')).toBe(true);
+
+      const replaceSpy = vi.spyOn(actionsEl, 'replaceChildren');
+
+      // Identical frame -> fast-path touches zero DOM
+      hud.setActions([
+        { id: 'blessing', label: 'Slujbă de protecție', detail: '45s', enabled: false },
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: true, primary: true },
+      ]);
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(actionsEl.children[0]).toBe(blessingBtn);
+      expect(actionsEl.children[1]).toBe(bellBtn);
+
+      // Cooldown tick + state change with identical button IDs -> patches in-place without replaceChildren
+      hud.setActions([
+        { id: 'blessing', label: 'Slujbă de protecție', detail: '44s', enabled: true, primary: true },
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: true, primary: true },
+      ]);
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(actionsEl.children[0]).toBe(blessingBtn);
+      expect(actionsEl.children[1]).toBe(bellBtn);
+      expect(blessingBtn.disabled).toBe(false);
+      expect(blessingBtn.classList.contains('primary')).toBe(true);
+      expect(blessingBtn.querySelector('small')?.textContent).toBe('44s');
+      expect(blessingBtn.textContent).toBe('Slujbă de protecție44s');
+
+      // Click delegation still works on patched button & sibling (including clicking inside <small>)
+      blessingBtn.dispatchClick();
+      (bellBtn.querySelector('small') ?? bellBtn).dispatchClick();
+      expect(onAction).toHaveBeenNthCalledWith(1, 'blessing');
+      expect(onAction).toHaveBeenNthCalledWith(2, 'research:clopot_alarma');
+
+      // Detail removed, label updated, and primary cleared in-place
+      hud.setActions([
+        { id: 'blessing', label: 'Slujbă pregătită', enabled: true, primary: false },
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: false },
+      ]);
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(actionsEl.children[0]).toBe(blessingBtn);
+      expect(actionsEl.children[1]).toBe(bellBtn);
+      expect(blessingBtn.querySelector('small')).toBeNull();
+      expect(blessingBtn.textContent).toBe('Slujbă pregătită');
+      expect(blessingBtn.classList.contains('primary')).toBe(false);
+      expect(bellBtn.disabled).toBe(true);
+      expect(bellBtn.classList.contains('primary')).toBe(false);
+
+      // Detail added back in-place
+      hud.setActions([
+        { id: 'blessing', label: 'Slujbă pregătită', detail: '40 🙏', enabled: true },
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: false },
+      ]);
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(actionsEl.children[0]).toBe(blessingBtn);
+      expect(blessingBtn.querySelector('small')?.textContent).toBe('40 🙏');
+      expect(blessingBtn.textContent).toBe('Slujbă pregătită40 🙏');
+
+      // Reordering IDs -> rebuilds cleanly
+      hud.setActions([
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: true },
+        { id: 'blessing', label: 'Slujbă pregătită', detail: '40 🙏', enabled: true },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      expect(actionsEl.children).toHaveLength(2);
+      expect(actionsEl.children[0]).not.toBe(bellBtn);
+      expect(actionsEl.children[0]!.dataset.action).toBe('research:clopot_alarma');
+      expect(actionsEl.children[1]!.dataset.action).toBe('blessing');
+
+      // Adding an ID -> rebuilds cleanly
+      const reorderedFirst = actionsEl.children[0]!;
+      hud.setActions([
+        { id: 'research:clopot_alarma', label: 'Clopot de alarmă', detail: '40 🙏', enabled: true },
+        { id: 'blessing', label: 'Slujbă pregătită', detail: '40 🙏', enabled: true },
+        { id: 'vedenie', label: 'Vedenie', detail: '35 Credință · 15s', enabled: true },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(2);
+      expect(actionsEl.children).toHaveLength(3);
+      expect(actionsEl.children[0]).not.toBe(reorderedFirst);
+      expect(actionsEl.children[2]!.dataset.action).toBe('vedenie');
+
+      // Removing an ID -> rebuilds cleanly
+      hud.setActions([
+        { id: 'vedenie', label: 'Vedenie', detail: '35 Credință · 15s', enabled: true },
+      ]);
+      expect(replaceSpy).toHaveBeenCalledTimes(3);
+      expect(actionsEl.children).toHaveLength(1);
+      expect(actionsEl.children[0]!.dataset.action).toBe('vedenie');
     } finally {
       stub.cleanup();
     }

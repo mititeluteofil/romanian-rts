@@ -10,6 +10,12 @@ interface Bubble {
   expiresAt: number;
 }
 
+interface ActionButtonNode {
+  readonly button: HTMLButtonElement;
+  readonly label: HTMLSpanElement;
+  small: HTMLElement | null;
+}
+
 export interface ActionButton {
   readonly id: string;
   readonly label: string;
@@ -93,6 +99,8 @@ export class Hud {
   private readonly bubbles = new Map<string, Bubble>();
   private readonly ac = new AbortController();
   private actionsKey = '';
+  private actionsIdsKey = '';
+  private actionNodes: ActionButtonNode[] = [];
   private toastUntil = Infinity;
 
   constructor(callbacks: HudCallbacks) {
@@ -141,6 +149,9 @@ export class Hud {
     this.radial.destroy();
     for (const b of this.bubbles.values()) b.el.remove();
     this.bubbles.clear();
+    this.actionsKey = '';
+    this.actionsIdsKey = '';
+    this.actionNodes = [];
     this.actions.replaceChildren();
     this.pauseBanner.classList.add('hidden');
     this.setOnline(false);
@@ -227,27 +238,58 @@ export class Hud {
     Hud.set(this.haraciNoBtn, 'Nu plătesc');
   }
 
-  /** Replace the action bar; rebuilt only when something actually changed. */
+  /** Replace or patch the action bar; DOM is updated only when buttons actually change. */
   setActions(buttons: readonly ActionButton[]): void {
     const key = JSON.stringify(buttons);
     if (key === this.actionsKey) return;
     this.actionsKey = key;
-    this.actions.replaceChildren(
-      ...buttons.map((b) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.action = b.id;
-        button.disabled = !b.enabled;
-        if (b.primary) button.className = 'primary';
-        button.textContent = b.label;
-        if (b.detail) {
-          const small = document.createElement('small');
-          small.textContent = b.detail;
-          button.appendChild(small);
-        }
-        return button;
-      }),
-    );
+
+    const idsKey = buttons.length === 0 ? '' : `${buttons.length}\0${buttons.map((b) => b.id).join('\0')}`;
+    if (idsKey === this.actionsIdsKey && this.canPatchActions(buttons.length)) {
+      for (let i = 0; i < buttons.length; i++) {
+        Hud.patchActionNode(this.actionNodes[i]!, buttons[i]!);
+      }
+      return;
+    }
+
+    this.actionsIdsKey = idsKey;
+    this.actionNodes = buttons.map((b) => Hud.createActionNode(b));
+    this.actions.replaceChildren(...this.actionNodes.map((n) => n.button));
+  }
+
+  private canPatchActions(count: number): boolean {
+    if (this.actionNodes.length !== count || this.actions.children.length !== count) return false;
+    for (let i = 0; i < count; i++) {
+      if (this.actions.children[i] !== this.actionNodes[i]!.button) return false;
+    }
+    return true;
+  }
+
+  private static createActionNode(action: ActionButton): ActionButtonNode {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.action = action.id;
+    const label = document.createElement('span');
+    button.appendChild(label);
+    const node: ActionButtonNode = { button, label, small: null };
+    Hud.patchActionNode(node, action);
+    return node;
+  }
+
+  private static patchActionNode(node: ActionButtonNode, action: ActionButton): void {
+    if (node.button.disabled !== !action.enabled) node.button.disabled = !action.enabled;
+    node.button.classList.toggle('primary', Boolean(action.primary));
+    Hud.set(node.label, action.label);
+    if (action.detail) {
+      if (!node.small) {
+        node.small = document.createElement('small');
+        node.button.appendChild(node.small);
+      }
+      Hud.set(node.small, action.detail);
+    } else if (node.small) {
+      node.small.remove();
+      node.small = null;
+    }
   }
 
   /** Show a message above the action bar. `ms` omitted = until replaced. */

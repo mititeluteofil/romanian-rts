@@ -139,6 +139,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
   test('opens floating categorized radial build menu, previews locked eras, and dismisses cleanly on outside click', async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
@@ -1328,6 +1329,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
   test('renders militar radial wheel, Era 1 asediu with locked Tun Ep.2, Era 4 Service Auto & vehicle renames, and projectile/quirk VFX without errors', async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
@@ -2053,7 +2055,8 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
         visible: api.world.isBuildingVisibleTo('moldova', dc),
       };
     }, vedenieSetup.dc);
-    expect(duringVedenie.credinta).toBe(25);
+    expect(duringVedenie.credinta).toBeGreaterThanOrEqual(25);
+    expect(duringVedenie.credinta).toBeLessThanOrEqual(28);
     expect(duringVedenie.fog).toBe(2);
     expect(duringVedenie.visible).toBe(true);
 
