@@ -1151,6 +1151,22 @@ describe('saves, crowd fan-out and voice hook', () => {
     expect(clipForLine({ faction: 'moldova', kind: 'haraciRefuse', text: 'Muie Baiazid!' })).toBe(
       'common/muie-baiazid.mp3',
     );
+    expect(clipForLine({ faction: 'oltenia', kind: 'attack', text: 'Oltenii cu toată lumea!' })).toBe(
+      'oltenia/toata-lumea.mp3',
+    );
+    expect(clipForLine({ faction: 'oltenia', kind: 'move', text: 'Nu stăm patru ore pe câmp!' })).toBe(
+      'oltenia/patru-ore.mp3',
+    );
+    expect(clipForLine({ faction: 'tara', kind: 'build', text: 'Avem mall, șefu’!' })).toBe('tara/mall-tarani.mp3');
+    expect(clipForLine({ faction: 'dobrogea', kind: 'select', text: 'Zi, căpitane.' }, undefined, () => 0)).toBe(
+      'dobrogea/modul-practice.mp3',
+    );
+    expect(clipForLine({ faction: 'moldova', unitKind: 'stegar', kind: 'move', text: 'Auraș cu steagul!' })).toBe(
+      'moldova/auras-steag.mp3',
+    );
+    expect(clipForLine({ faction: 'ardeal', kind: 'move', text: 'Poate mâine ne apucăm!' })).toBe(
+      'ardeal/maine-ne-apucam.mp3',
+    );
     expect(shouldPlayVoice({ faction: 'ardeal', kind: 'haraciRefuse', text: 'Muie Baiazid!' }, () => 0.99)).toBe(true);
   });
 
