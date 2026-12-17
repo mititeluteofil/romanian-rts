@@ -489,3 +489,566 @@ describe('Task 1: Campaign Engine Hooks & Deterministic Helpers on World', () =>
     expect(BUILDINGS.curte.size).toBe(3);
   });
 });
+
+import {
+  CAMPAIGN_MISSIONS,
+  getCampaignMission,
+  nextCampaignMission,
+  scaleWaveForDifficulty,
+  type CampaignMissionId,
+} from '../src/data/campaign';
+import { TECHS } from '../src/data/buildings';
+import { FACTIONS, isFighter, PLAYABLE_FACTION_IDS } from '../src/data/factions';
+import { findPath } from '../src/sim/pathfinding';
+import { CampaignRunner, createCampaignMatch, type CampaignEvent } from '../src/sim/campaign';
+
+function stepCampaign(
+  world: World,
+  campaign: CampaignRunner,
+  ais: SkirmishAi[],
+  ticks: number,
+): CampaignEvent[] {
+  const all: CampaignEvent[] = [];
+  for (let i = 0; i < ticks; i++) {
+    world.step();
+    if (world.tick % 10 === 0) {
+      for (const ai of ais) ai.think(world);
+    }
+    const simEvents = world.drainEvents();
+    all.push(...campaign.afterStep(world, simEvents));
+    world.drainEvents();
+  }
+  return all;
+}
+
+describe('Task 2: 7-Mission Satirical Catalog (src/data/campaign.ts)', () => {
+  it('satisfies all structural invariants, valid refs, unique IDs, and §4.2 historical satire lore', () => {
+    expect(CAMPAIGN_MISSIONS).toHaveLength(7);
+    const expectedIds: CampaignMissionId[] = [
+      'm1_dobrogea',
+      'm2_moldova',
+      'm3_ardeal',
+      'm4_oltenia',
+      'm5_tara',
+      'm6_unirea',
+      'm7_prezent',
+    ];
+    expect(CAMPAIGN_MISSIONS.map((m) => m.id)).toEqual(expectedIds);
+    expect(CAMPAIGN_MISSIONS.map((m) => m.number)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    const waveIds = new Set<string>();
+    const beatIds = new Set<string>();
+
+    for (const m of CAMPAIGN_MISSIONS) {
+      expect(PLAYABLE_FACTION_IDS).toContain(m.player);
+      expect(m.activeFactions).toContain(m.player);
+      expect(m.title.trim().length).toBeGreaterThan(0);
+      expect(m.subtitle.trim().length).toBeGreaterThan(0);
+      expect(m.briefing.trim().length).toBeGreaterThan(0);
+      expect(m.winPunchline.trim().length).toBeGreaterThan(0);
+      expect(m.losePunchline.trim().length).toBeGreaterThan(0);
+      expect(m.primaryObjectives.length).toBeGreaterThanOrEqual(1);
+      expect(m.beats.length).toBeGreaterThanOrEqual(3);
+      expect(m.beats.length).toBeLessThanOrEqual(4);
+
+      if (m.startPlaces) {
+        for (const place of Object.values(m.startPlaces)) {
+          expect(PLACES[place!]).toBeDefined();
+        }
+      }
+      for (const p of m.prebuilt) {
+        expect(BUILDINGS[p.kind]).toBeDefined();
+      }
+      for (const u of m.startUnits) {
+        expect(FACTIONS[m.player].units[u.kind]).toBeDefined();
+      }
+      for (const r of m.rivals) {
+        expect(m.activeFactions).toContain(r.faction);
+        for (const p of r.prebuilt ?? []) expect(BUILDINGS[p.kind]).toBeDefined();
+        for (const u of r.startUnits ?? []) expect(FACTIONS[r.faction].units[u.kind]).toBeDefined();
+      }
+      for (const w of m.waves) {
+        expect(waveIds.has(w.id)).toBe(false);
+        waveIds.add(w.id);
+        expect(FACTIONS[w.faction]).toBeDefined();
+        if (w.origin.kind === 'place') {
+          expect(PLACES[w.origin.place]).toBeDefined();
+        }
+        for (const stack of w.units) {
+          expect(FACTIONS[w.faction].units[stack.kind]).toBeDefined();
+          expect(stack.count).toBeGreaterThan(0);
+        }
+      }
+      for (const b of m.beats) {
+        expect(beatIds.has(b.id)).toBe(false);
+        beatIds.add(b.id);
+        expect(b.title.trim().length).toBeGreaterThan(0);
+        expect(b.joke.trim().length).toBeGreaterThan(0);
+      }
+      for (const obj of [...m.primaryObjectives, m.bonusObjective]) {
+        if (obj.check.type === 'buildCount') {
+          for (const k of obj.check.kinds) expect(BUILDINGS[k]).toBeDefined();
+        } else if (obj.check.type === 'researchTech') {
+          expect(TECHS[obj.check.techId]).toBeDefined();
+        }
+      }
+    }
+
+    expect(getCampaignMission('m5_tara')?.faithLosePunchline).toBeTruthy();
+    expect(getCampaignMission('nonexistent')).toBeUndefined();
+    expect(nextCampaignMission('m1_dobrogea')?.id).toBe('m2_moldova');
+    expect(nextCampaignMission('m7_prezent')).toBeNull();
+
+    // §4.2 historical & mythical references across the 7-mission script
+    const allLore = CAMPAIGN_MISSIONS.map((m) =>
+      [
+        m.briefing,
+        m.winPunchline,
+        m.losePunchline,
+        m.faithLosePunchline ?? '',
+        ...m.beats.map((b) => `${b.title} ${b.joke}`),
+        ...m.waves.map((w) => `${w.alertTitle} ${w.alertJoke}`),
+      ].join(' '),
+    ).join('\n');
+
+    for (const figure of [
+      'Ovidiu',
+      'Mircea',
+      'Păcală',
+      'Ștefan',
+      'Creangă',
+      'Corvin',
+      'Manole',
+      'Tudor',
+      'Mihai',
+      'Caragiale',
+      'Țepeș',
+      'Ferdinand',
+      'Teodoroiu',
+      'Decebal',
+      'Burebista',
+    ]) {
+      expect(allLore).toContain(figure);
+    }
+  });
+
+  it('scales scripted waves deterministically across usor, normal, and greu', () => {
+    const m2 = getCampaignMission('m2_moldova')!;
+    const w3 = m2.waves.find((w) => w.id === 'm2_wave_3')!;
+
+    const easy = scaleWaveForDifficulty(w3, 'usor');
+    expect(easy.spawnTick).toBe(Math.round(w3.atTick * 1.15));
+    expect(easy.units.find((u) => u.kind === 'tun')?.count).toBe(1); // siege untouched
+    expect(easy.units.find((u) => u.kind === 'ostas')?.count).toBe(3); // 4 - 1 = 3
+
+    const norm = scaleWaveForDifficulty(w3, 'normal');
+    expect(norm.spawnTick).toBe(w3.atTick);
+    expect(norm.units).toEqual(w3.units);
+
+    const hard = scaleWaveForDifficulty(w3, 'greu');
+    expect(hard.spawnTick).toBe(Math.round(w3.atTick * 0.9));
+    expect(hard.units.find((u) => u.kind === 'tun')?.count).toBe(1); // siege untouched
+    expect(hard.units.find((u) => u.kind === 'ostas')?.count).toBe(5); // 4 + 1 = 5
+  });
+});
+
+describe('Task 2: All-7 Boot, Determinism, Wave Pathability & Wall Breach', () => {
+  it('boots all 7 missions with exact mapScale, heroes, coalitions, and deterministic checksums', () => {
+    for (const m of CAMPAIGN_MISSIONS) {
+      const a = createCampaignMatch(m.id, 'normal');
+      const b = createCampaignMatch(m.id, 'normal');
+
+      expect(a.world.map.width).toBe(m.mapScale === 1 ? 144 : 216);
+      expect(a.world.map.height).toBe(m.mapScale === 1 ? 104 : 156);
+      expect(a.world.era[m.player]).toBe(m.era);
+      expect(a.world.courtOf(m.player)).toBeDefined();
+
+      // Prebuilt buildings placed
+      for (const p of m.prebuilt) {
+        expect(a.world.buildings.some((bldg) => bldg.faction === m.player && bldg.kind === p.kind)).toBe(true);
+      }
+
+      // Determinism across 150 ticks
+      stepCampaign(a.world, a.campaign, a.ais, 150);
+      stepCampaign(b.world, b.campaign, b.ais, 150);
+      expect(a.world.checksum()).toBe(b.world.checksum());
+      expect(a.campaign.campaignChecksum()).toBe(b.campaign.campaignChecksum());
+    }
+
+    // M2 Auraș hero check
+    const m2 = createCampaignMatch('m2_moldova', 'normal');
+    const auras = m2.world.units.find((u) => u.faction === 'moldova' && u.kind === 'stegar');
+    expect(auras).toBeDefined();
+    expect(auras!.hp).toBe(85);
+    expect(auras!.maxHp).toBe(85);
+    expect(m2.campaign.toSnapshot().trackedUnitIds.auras).toBe(auras!.id);
+
+    // M7 București placement check
+    const m7 = createCampaignMatch('m7_prezent', 'normal');
+    const buc = placeTile(PLACES.bucuresti, m7.world.mapScale);
+    const taraCourt = m7.world.courtOf('tara')!;
+    expect(Math.hypot(taraCourt.tx - buc.x, taraCourt.ty - buc.y)).toBeLessThan(12);
+
+    // Coalition symmetry checks (M4, M6, M7)
+    const m4 = createCampaignMatch('m4_oltenia', 'normal');
+    expect(m4.world.areAllies('tara', 'dobrogea')).toBe(true);
+    expect(m4.world.areHostile('oltenia', 'tara')).toBe(true);
+
+    const m6 = createCampaignMatch('m6_unirea', 'normal');
+    expect(m6.world.areAllies('moldova', 'tara')).toBe(true);
+    expect(m6.world.areAllies('tara', 'oltenia')).toBe(true);
+    expect(m6.world.areAllies('moldova', 'oltenia')).toBe(true);
+    expect(m6.world.areHostile('ardeal', 'tara')).toBe(true);
+
+    const m7Match = m7;
+    expect(m7Match.world.areAllies('ardeal', 'moldova')).toBe(true);
+    expect(m7Match.world.areAllies('ardeal', 'dobrogea')).toBe(true);
+    expect(m7Match.world.areAllies('moldova', 'dobrogea')).toBe(true);
+    expect(m7Match.world.areHostile('tara', 'ardeal')).toBe(true);
+  });
+
+  it('spawns every wave of every mission on passable tiles with a valid path to the player court', () => {
+    for (const m of CAMPAIGN_MISSIONS) {
+      if (m.waves.length === 0) continue;
+      const { world, campaign } = createCampaignMatch(m.id, 'normal');
+      const court = world.courtOf(m.player)!;
+      // Keep player's court alive while checking all wave spawn paths
+      court.maxHp = 99999;
+      court.hp = 99999;
+      const maxWaveTick = Math.max(...m.waves.map((w) => w.atTick));
+
+      // Step cleanly with no AIs interfering so every wave spawns at its scheduled tick
+      const events = stepCampaign(world, campaign, [], maxWaveTick + 2);
+      const waveEvents = events.filter((e) => e.type === 'wave');
+      expect(waveEvents).toHaveLength(m.waves.length);
+
+      const snap = campaign.toSnapshot();
+      for (const w of m.waves) {
+        const ids = snap.waveUnitIds[w.id] ?? [];
+        expect(ids.length).toBeGreaterThan(0);
+        for (const uid of ids) {
+          const u = world.getUnit(uid);
+          if (!u || u.hp <= 0) continue;
+          const utx = Math.floor(u.x / 256);
+          const uty = Math.floor(u.y / 256);
+          const fCode = ALL_FACTION_IDS.indexOf(u.faction) + 1;
+          expect(world.map.isPassable(utx, uty, fCode)).toBe(true);
+          const path = findPath(world.map, utx, uty, court.tx, court.ty, fCode);
+          const last = path.length > 0 ? path[path.length - 1]! : world.map.index(utx, uty);
+          const lx = last % world.map.width;
+          const ly = (last - lx) / world.map.width;
+          expect(Math.hypot(lx - court.tx, ly - court.ty)).toBeLessThanOrEqual(8);
+        }
+      }
+    }
+  });
+
+  it('breaches a closed player wall in M3 via attackMove and the 30-tick idle wave rally', () => {
+    const { world, campaign } = createCampaignMatch('m3_ardeal', 'normal');
+    const court = world.courtOf('ardeal')!;
+    court.maxHp = 99999;
+    court.hp = 99999;
+
+    // Remove starter Ardeal units inside the ring so melee wave units focus on breaching the wall
+    for (const u of world.units) {
+      if (u.faction === 'ardeal') u.hp = 0;
+    }
+
+    // Ring Ardeal's 3x3 court completely with walls at offset -1..+3
+    const wallIds: number[] = [];
+    for (let x = court.tx - 1; x <= court.tx + 3; x++) {
+      for (const y of [court.ty - 1, court.ty + 3]) {
+        if (world.canPlace('zid', x, y)) {
+          wallIds.push(world.placeBuilding('zid', 'ardeal', x, y, true).id);
+        }
+      }
+    }
+    for (let y = court.ty; y <= court.ty + 2; y++) {
+      for (const x of [court.tx - 1, court.tx + 3]) {
+        if (world.canPlace('zid', x, y)) {
+          wallIds.push(world.placeBuilding('zid', 'ardeal', x, y, true).id);
+        }
+      }
+    }
+    expect(wallIds.length).toBeGreaterThanOrEqual(14);
+
+    // Step past Wave 2 (t=1550 with berbec) + rally time for siege to march & breach
+    stepCampaign(world, campaign, [], 1900);
+    const destroyedWalls = wallIds.filter((id) => !world.getBuilding(id) || world.getBuilding(id)!.hp <= 0);
+    expect(destroyedWalls.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Task 2: All-7 Objectives, Bonus Stars & Mid-Mission Snapshot Parity', () => {
+  it('M1: requires cherhana, poligon, pod, 6 fighters, and 2 waves repelled; plaja earns Bonus Star', () => {
+    const { world, campaign } = createCampaignMatch('m1_dobrogea', 'normal');
+    const court = world.courtOf('dobrogea')!;
+    world.placeCampaignBuilding('cherhana', 'dobrogea', court.tx + 2, court.ty, true);
+    world.placeCampaignBuilding('poligon', 'dobrogea', court.tx - 4, court.ty - 2, true);
+    // Place a pod on nearest water/ford tile
+    const podSpot = world.placeCampaignBuilding('pod', 'dobrogea', court.tx - 7, court.ty - 3, true);
+    expect(podSpot).not.toBeNull();
+    for (let i = 0; i < 6; i++) world.spawnUnit('dobrogea', court.tx + 1, court.ty + 4, 'arcas');
+
+    // Step to spawn wave 1 (t=900) and catch an enemy with Hai la mare
+    stepCampaign(world, campaign, [], 905);
+    world.issue({ type: 'ability', faction: 'dobrogea' });
+    // Move wave 1 enemies close to court or trigger ability near court if within range; ensure enemiesAffected works
+    const wave1Ids = campaign.toSnapshot().waveUnitIds.m1_wave_1 ?? [];
+    for (const id of wave1Ids) {
+      const u = world.getUnit(id);
+      if (u) {
+        u.x = (court.tx + 2) * 256;
+        u.y = (court.ty + 2) * 256;
+      }
+    }
+    world.issue({ type: 'ability', faction: 'dobrogea' });
+    stepCampaign(world, campaign, [], 2);
+    expect(campaign.toSnapshot().beachSentTotal).toBeGreaterThanOrEqual(1);
+
+    // Clear wave 1 & wave 2 after t=1800
+    stepCampaign(world, campaign, [], 910);
+    for (const id of [
+      ...(campaign.toSnapshot().waveUnitIds.m1_wave_1 ?? []),
+      ...(campaign.toSnapshot().waveUnitIds.m1_wave_2 ?? []),
+    ]) {
+      const u = world.getUnit(id);
+      if (u) u.hp = 0;
+    }
+    const endEvents = stepCampaign(world, campaign, [], 2);
+    const ended = endEvents.find((e) => e.type === 'missionEnded');
+    expect(ended).toMatchObject({ type: 'missionEnded', missionId: 'm1_dobrogea', won: true, bonusAchieved: true });
+    expect(world.winner).toBe('dobrogea');
+    expect(world.winReason).toBe('campaign');
+  });
+
+  it('M2: tracks Auraș survival accurately for Bonus Star', () => {
+    const setupM2Win = (killAuras: boolean) => {
+      const { world, campaign } = createCampaignMatch('m2_moldova', 'normal');
+      const court = world.courtOf('moldova')!;
+      court.maxHp = 99999;
+      court.hp = 99999;
+      const auras = world.getUnit(campaign.toSnapshot().trackedUnitIds.auras!)!;
+      // Keep Auraș safe behind the court until the test explicitly checks survival/death
+      auras.maxHp = 99999;
+      auras.hp = 99999;
+      world.setFactionEra('moldova', 1);
+      stepCampaign(world, campaign, [], 2505);
+      for (const wId of ['m2_wave_1', 'm2_wave_2', 'm2_wave_3']) {
+        for (const uid of campaign.toSnapshot().waveUnitIds[wId] ?? []) {
+          const u = world.getUnit(uid);
+          if (u) u.hp = 0;
+        }
+      }
+      world.placeCampaignBuilding('monument_1', 'moldova', court.tx + 4, court.ty + 2, true);
+      if (killAuras) {
+        auras.hp = 0;
+      }
+      return stepCampaign(world, campaign, [], 2).find((e) => e.type === 'missionEnded');
+    };
+
+    expect(setupM2Win(false)).toMatchObject({ won: true, bonusAchieved: true });
+    expect(setupM2Win(true)).toMatchObject({ won: true, bonusAchieved: false });
+  });
+
+  it('M3: requires 2 turn, biserica, 6 zid/poarta, 2400 ticks + waves; cumulative palinca >= 4 earns ★', () => {
+    const { world, campaign } = createCampaignMatch('m3_ardeal', 'normal');
+    const court = world.courtOf('ardeal')!;
+    court.maxHp = 99999;
+    court.hp = 99999;
+
+    // Cast palinca twice catching 2 enemies each time (cumulative = 4)
+    const ardealFighter = world.units.find((u) => u.faction === 'ardeal' && isFighter(u.kind))!;
+    const fx = Math.floor(ardealFighter.x / 256);
+    const fy = Math.floor(ardealFighter.y / 256);
+    world.setFactionStock('ardeal', { palinca: 10 });
+    const e1 = world.spawnUnit('otomani', fx + 1, fy, 'ostas');
+    const e2 = world.spawnUnit('otomani', fx + 1, fy + 1, 'arcas');
+    world.issue({ type: 'ability', faction: 'ardeal' });
+    stepCampaign(world, campaign, [], 2);
+    expect(campaign.toSnapshot().palincaEnemiesCaught).toBe(2);
+
+    e1.hp = 0;
+    e2.hp = 0;
+    stepCampaign(world, campaign, [], 1);
+    world.abilityCooldown.ardeal = 0;
+    world.spawnUnit('otomani', fx - 1, fy, 'ostas');
+    world.spawnUnit('otomani', fx - 1, fy + 1, 'arcas');
+    world.issue({ type: 'ability', faction: 'ardeal' });
+    stepCampaign(world, campaign, [], 2);
+    expect(campaign.toSnapshot().palincaEnemiesCaught).toBe(4);
+    expect(campaign.toSnapshot().bonusLatched).toBe(true);
+
+    // Step to 2405, place defenses, and wipe waves
+    stepCampaign(world, campaign, [], 2405);
+    world.placeCampaignBuilding('turn', 'ardeal', court.tx + 4, court.ty, true);
+    world.placeCampaignBuilding('turn', 'ardeal', court.tx - 4, court.ty, true);
+    world.placeCampaignBuilding('biserica', 'ardeal', court.tx, court.ty + 4, true);
+    for (let i = 0; i < 6; i++) {
+      world.placeCampaignBuilding(i === 0 ? 'poarta' : 'zid', 'ardeal', court.tx - 3 + i, court.ty - 3, true);
+    }
+    for (const wId of ['m3_wave_1', 'm3_wave_2', 'm3_wave_3']) {
+      for (const uid of campaign.toSnapshot().waveUnitIds[wId] ?? []) {
+        const u = world.getUnit(uid);
+        if (u) u.hp = 0;
+      }
+    }
+    const ended = stepCampaign(world, campaign, [], 2).find((e) => e.type === 'missionEnded');
+    expect(ended).toMatchObject({ won: true, bonusAchieved: true });
+  });
+
+  it('M4: rewards speedrun <= 3600 ticks with ★ and > 3600 ticks with ☆', () => {
+    const fast = createCampaignMatch('m4_oltenia', 'normal');
+    fast.world.courtOf('tara')!.hp = 0;
+    fast.world.courtOf('dobrogea')!.hp = 0;
+    const fastEnd = stepCampaign(fast.world, fast.campaign, [], 2).find((e) => e.type === 'missionEnded');
+    expect(fastEnd).toMatchObject({ won: true, bonusAchieved: true });
+
+    const slow = createCampaignMatch('m4_oltenia', 'normal');
+    slow.world.tick = 3650;
+    slow.world.courtOf('tara')!.hp = 0;
+    slow.world.courtOf('dobrogea')!.hp = 0;
+    const slowEnd = stepCampaign(slow.world, slow.campaign, [], 2).find((e) => e.type === 'missionEnded');
+    expect(slowEnd).toMatchObject({ won: true, bonusAchieved: false });
+  });
+
+  it('M5: triggers earlyHaraciTick=450, supports Faith & Conquest paths, No-Haraci bonus, and rival Faith defeat', () => {
+    // 1. Early haraci + Faith victory without paying haraci -> ★
+    const m5Faith = createCampaignMatch('m5_tara', 'normal');
+    stepCampaign(m5Faith.world, m5Faith.campaign, [], 455);
+    expect(m5Faith.world.haraci.tara.due).toBeGreaterThan(0);
+    m5Faith.world.issue({ type: 'haraci', faction: 'tara', pay: false });
+    stepCampaign(m5Faith.world, m5Faith.campaign, [], 2);
+    // Clear spawned Haraci raiders so Faith countdown completes undisturbed
+    for (const u of m5Faith.world.units) {
+      if (u.faction === 'otomani') u.hp = 0;
+    }
+
+    const church = m5Faith.world.buildings.find((b) => b.faction === 'tara' && b.kind === 'biserica')!;
+    m5Faith.world.issue({ type: 'vedenie', faction: 'tara', buildingId: church.id });
+    m5Faith.world.setFactionEra('tara', 2);
+    m5Faith.world.researched.tara.push('dosar');
+    m5Faith.world.setFactionStock('tara', { credinta: 550 });
+    const faithEvents = stepCampaign(m5Faith.world, m5Faith.campaign, [], 620);
+    const faithWin = faithEvents.find((e) => e.type === 'missionEnded');
+    expect(faithWin).toMatchObject({ won: true, bonusAchieved: true });
+    expect(m5Faith.world.winReason).toBe('faith');
+
+    // 2. Conquest victory after paying Haraci -> wins with 'campaign' and bonusAchieved: false
+    const m5Conq = createCampaignMatch('m5_tara', 'normal');
+    stepCampaign(m5Conq.world, m5Conq.campaign, [], 455);
+    m5Conq.world.setFactionStock('tara', { prune: 200 });
+    m5Conq.world.issue({ type: 'haraci', faction: 'tara', pay: true });
+    const conqChurch = m5Conq.world.buildings.find((b) => b.faction === 'tara' && b.kind === 'biserica')!;
+    m5Conq.world.issue({ type: 'vedenie', faction: 'tara', buildingId: conqChurch.id });
+    m5Conq.world.researched.tara.push('dosar');
+    m5Conq.world.courtOf('moldova')!.hp = 0;
+    const conqEnd = stepCampaign(m5Conq.world, m5Conq.campaign, [], 5).find((e) => e.type === 'missionEnded');
+    expect(conqEnd).toMatchObject({ won: true, bonusAchieved: false });
+    expect(m5Conq.world.winReason).toBe('campaign');
+
+    // 3. Rival (Moldova) completing Faith first -> immediate Mission Defeat with faithLosePunchline
+    const m5Lose = createCampaignMatch('m5_tara', 'normal');
+    m5Lose.world.setFactionStock('moldova', { credinta: 500 });
+    const loseEvents = stepCampaign(m5Lose.world, m5Lose.campaign, [], 620);
+    const faithLose = loseEvents.find((e) => e.type === 'missionEnded');
+    expect(faithLose).toMatchObject({
+      won: false,
+      bonusAchieved: false,
+      punchline: m5Lose.mission.faithLosePunchline,
+    });
+    expect(m5Lose.world.winner).toBe('moldova');
+    expect(m5Lose.world.winReason).toBe('faith');
+  });
+
+  it('M6: defeats 3 coalition courts to win and latches ★ on Catedrala Încoronării', () => {
+    const { world, campaign } = createCampaignMatch('m6_unirea', 'normal');
+    const court = world.courtOf('ardeal')!;
+    world.placeCampaignBuilding('monument_2', 'ardeal', court.tx + 5, court.ty + 2, true);
+    const monEvents = stepCampaign(world, campaign, [], 1);
+    expect(monEvents.some((e) => e.type === 'bonusDone')).toBe(true);
+
+    world.courtOf('moldova')!.hp = 0;
+    world.courtOf('tara')!.hp = 0;
+    world.courtOf('oltenia')!.hp = 0;
+    const end = stepCampaign(world, campaign, [], 2).find((e) => e.type === 'missionEnded');
+    expect(end).toMatchObject({ won: true, bonusAchieved: true });
+  });
+
+  it('M7: does not soft-lock if courts fall before Mall & Pasajul Basarab; latches Brigade bonus permanently', () => {
+    const { world, campaign } = createCampaignMatch('m7_prezent', 'normal');
+    const court = world.courtOf('tara')!;
+
+    // Destroy all 3 coalition courts BEFORE building mall & monument_4 -> match must stay alive!
+    world.courtOf('ardeal')!.hp = 0;
+    world.courtOf('moldova')!.hp = 0;
+    world.courtOf('dobrogea')!.hp = 0;
+    const midEvents = stepCampaign(world, campaign, [], 5);
+    expect(midEvents.some((e) => e.type === 'missionEnded')).toBe(false);
+    expect(world.winner).toBeNull();
+    expect(campaign.getStatus(world).outcome).toBe('playing');
+
+    // Field 4 calaras + 2 smecher simultaneously (starts with 2 calaras, add 2 more + 2 smecher)
+    const c1 = world.spawnUnit('tara', court.tx + 1, court.ty + 4, 'calaras');
+    world.spawnUnit('tara', court.tx + 2, court.ty + 4, 'calaras');
+    world.spawnUnit('tara', court.tx + 3, court.ty + 4, 'smecher');
+    world.spawnUnit('tara', court.tx + 4, court.ty + 4, 'smecher');
+    const bonusEvs = stepCampaign(world, campaign, [], 1);
+    expect(bonusEvs.some((e) => e.type === 'bonusDone')).toBe(true);
+    expect(campaign.toSnapshot().bonusLatched).toBe(true);
+
+    // Kill one calaras later -> bonus stays latched!
+    c1.hp = 0;
+    world.placeCampaignBuilding('mall', 'tara', court.tx - 5, court.ty, true);
+    world.placeCampaignBuilding('monument_4', 'tara', court.tx + 5, court.ty + 1, true);
+    const end = stepCampaign(world, campaign, [], 2).find((e) => e.type === 'missionEnded');
+    expect(end).toMatchObject({ won: true, bonusAchieved: true });
+  });
+
+  it('preserves exact World & CampaignRunner checksums across mid-mission snapshot round-trip', () => {
+    const ref = createCampaignMatch('m6_unirea', 'normal');
+    stepCampaign(ref.world, ref.campaign, ref.ais, 1000);
+
+    // Snapshot mid-mission (after m6_tara_vanguard spawned at t=950)
+    const worldSnap = JSON.parse(JSON.stringify(ref.world.toSnapshot()));
+    const campSnap = JSON.parse(JSON.stringify(ref.campaign.toSnapshot()));
+    const aiSnaps = ref.ais.map((ai) => JSON.parse(JSON.stringify(ai.toSnapshot())));
+
+    const restoredWorld = World.fromSnapshot(worldSnap);
+    const restoredCamp = CampaignRunner.fromSnapshot(campSnap);
+    const restoredAis = aiSnaps.map((s) => SkirmishAi.fromSnapshot(s));
+
+    expect(restoredWorld.checksum()).toBe(ref.world.checksum());
+    expect(restoredCamp.campaignChecksum()).toBe(ref.campaign.campaignChecksum());
+
+    // Advance 100 more ticks on both and compare
+    stepCampaign(ref.world, ref.campaign, ref.ais, 100);
+    stepCampaign(restoredWorld, restoredCamp, restoredAis, 100);
+
+    expect(restoredWorld.checksum()).toBe(ref.world.checksum());
+    expect(restoredCamp.campaignChecksum()).toBe(ref.campaign.campaignChecksum());
+  });
+
+  it('formats getStatus() checklist/bonus/wave-ETA accurately and enforces attacksOnlyAboveEasy on M4', () => {
+    const m4Easy = createCampaignMatch('m4_oltenia', 'usor');
+    const taraAiEasy = m4Easy.ais.find((a) => a.faction === 'tara')!;
+    const dobAiEasy = m4Easy.ais.find((a) => a.faction === 'dobrogea')!;
+    expect(taraAiEasy.toSnapshot().attacks).toBe(false);
+    expect(dobAiEasy.toSnapshot().attacks).toBe(true);
+
+    const status0 = m4Easy.campaign.getStatus(m4Easy.world);
+    expect(status0.outcome).toBe('playing');
+    expect(status0.primary[0]?.progressText).toBe('0/2');
+    expect(status0.nextWaveTicks).toBe(Math.round(900 * 1.15));
+    expect(status0.nextWaveTitle).toBe('Mihai Viteazul la șa');
+
+    // M2 bonus failed flag flips when Auraș dies; M5 bonus failed flag flips when Haraci is paid
+    const m2 = createCampaignMatch('m2_moldova', 'normal');
+    expect(m2.campaign.getStatus(m2.world).bonus.failed).toBe(false);
+    const auras = m2.world.getUnit(m2.campaign.toSnapshot().trackedUnitIds.auras!)!;
+    auras.hp = 0;
+    stepCampaign(m2.world, m2.campaign, [], 1);
+    expect(m2.campaign.getStatus(m2.world).bonus.failed).toBe(true);
+    expect(m2.campaign.getStatus(m2.world).bonus.done).toBe(false);
+  });
+});
