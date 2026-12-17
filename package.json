@@ -1,0 +1,36 @@
+{
+  "name": "unirea",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Unirea: no, las' că vedem — RTS de glumă cu principatele române, 1600 → prezent",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:perf:sim": "vitest run --config vitest.perf.config.ts",
+    "test:e2e": "playwright test",
+    "test:e2e:cf": "node .agents/skills/cloudflare-e2e/scripts/run-e2e-cf.mjs",
+    "verify": "npm run typecheck && npm test && npm run test:perf:sim && npm run build",
+    "dev:worker": "wrangler dev --env e2e --local",
+    "deploy:e2e": "wrangler deploy --env e2e",
+    "deploy:e2e:dry": "wrangler deploy --env e2e --dry-run",
+    "smoke:e2e": "node .agents/skills/cloudflare-e2e/scripts/smoke-check.mjs",
+    "android:sync": "npm run build && cap sync android",
+    "android:open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.2",
+    "@playwright/test": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.172.1"
+  }
+}
