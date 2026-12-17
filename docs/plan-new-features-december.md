@@ -155,6 +155,29 @@ src/
 
 ---
 
+## 7. Mod de joc: „Invadatorii & Marile Imperii” *(Backlog post-campanie)*
+
+Un mod dedicat (Skirmish + Multiplayer + eventuale scenarii extra) în care poți juca nu doar cu cele 5 principate românești, ci și cu marile puteri și popoare migratoare care au tot bătut la porțile țării:
+
+- **Imperiul Otoman / Turcii (`otomani` promovabilă ca facțiune jucabilă):** Ieniceri, Sipahii, Bombarde, mecanici inversate de *Haraci* și *Pașalâc*, replici satirice dinspre Stambul.
+- **Uniunea Polono-Lituaniană / Polonezii:** *Husari Înaripați* (cavalerie grea de șoc), *Șleahtă* indecisă la vot (*Liberum Veto* cu pauze comice), rivalitate istorică pe Moldova (*Codrii Cosminului*).
+- **Imperiul Țarist / Rușii:** *Cazaci* mobili, artilerie grea și „eliberare frățească” peste Prut, cu bonus/penalizare de iarnă și fortificații masive.
+- **Imperiul Habsburgic / Austro-Ungaria:** Grenadieri imperiali, fortificații Vauban pe Ardeal, taxe și birocrație vieneză cu ștampilă dublă.
+- **Candidați extra (Hanatul Tătarilor din Crimeea / Regatul Ungariei / Imperiul Bulgar):** raiduri fulger pe cai ușori și hărțuire economică la granițe.
+- **Extindere hartă (`src/data/romania.ts`):** transformarea zonelor de frontieră („Străinătate” din afara granițelor) în capete de pod jucabile (Sudul Dunării, Bugeac/Nistru, Galiția, Câmpia Panonică).
+
+---
+
+## 8. Piață (`Târg`), Comerț cu Resurse & Alianțe Dinamice în Multiplayer *(Backlog)*
+
+Construiește direct peste fundația simetrică de diplomație introdusă în `#4b-2` (`World.allyMask`, `areAllies()`, `areHostile()`, `setAllied()`):
+
+- **Clădire economică `Târg / Piață`:** curs dinamic de schimb între `lemn`, `prune`, `pălincă` și `credință`, plus trimitere de **caravane / tributuri** între jucători în timp real.
+- **Diplomație activă în Multiplayer (Lockstep Commands):** propuneri de *Alianță*, *Armistițiu temporar* sau *Trădare cu preaviz* trimise determinist prin `CommandSink`, folosind `World.setAllied(a, b, allied)` (care oprește automat atacurile/convertirile active între aliați).
+- **Integrare cu porți și viziune:** acces aliat prin `Poartă` (`gateOwner`) și opțiune de *Fog of War* partajat între aliați (plus condiție de victorie pe echipe în `removeDead()` și `stepFaithVictory()`).
+
+---
+
 ## Open Decisions to Refine Next
 
 - [ ] **Faith Resource vs Cooldown Blessings**: Should `Credință` be a visible 4th resource in RTS (aligned with Civ mode) or stay as Church techs + timed blessings?
