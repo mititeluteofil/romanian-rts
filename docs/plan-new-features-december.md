@@ -1,7 +1,34 @@
 # Unirea — December Feature Plan & Brainstorm (`plan/new-features-december`)
 
-> **Status:** Living brainstorm & design workspace (branched from `feat/ai-workflow`).  
+> **Status:** Active living roadmap (last synced **2026-12-17** on `feat/satirical-campaign`).  
 > Goal: Evolve *Unirea* from a playtest-ready browser RTS into a richer, production-ready Web + Android game — while structuring `src/data/` so a **Civilization-like turn-based strategy (4X)** side-track shares the exact same lore, geography, buildings, churches, monuments, sprites, and voices.
+
+## Roadmap & TODO Tracker (Synced 2026-12-17)
+
+### Completed (Merged on `milestone-1-scaffold`)
+- [x] **#1 Categorized Floating Peasant Radial Menu & Modernized Web HUD** *(PR #9, `2aa4475` — Android touch shell deferred to #5)*
+- [x] **#2 Unique Principality Churches, `Credință`, `Preot` & Faith Victory** *(PR #10, `06e719e`)*
+- [x] **#3 Monuments per Era (25 unique landmarks, `Religie` vs `Cultură` split) & #3b Bigger Maps (`216×156` / `432×312`), Buildable Bridges (`Pod`) & 90° Camera Rotation** *(PR #11, `39856dc`)*
+- [x] **#4a Expanded Military Roster & Combat Triangle (`Poligon`, `Grajd` / `Service Auto`, `Atelier de asediu`, Era unit evolutions & `MAX_UNIT_CAP` raised to `72`/`84`)** *(PR #12, `1cfb4d5`)*
+- [x] **#4b-1 3-State Fog of War, Church *Vedenie* Charm, *Cronica* Joke Queue & Fog Shroud Perf Fix** *(PR #13 `bbc813e`, PR #14 `5895797`)*
+- [x] **#4b-2 Satirical Campaign (7 Missions)** *(PR #15, `7f7752a` — deterministic `CampaignRunner`, symmetric diplomacy hooks, campaign menu/HUD/save, 19 extracted core voice clips + `docs/voice-recording-checklist.md`)*
+
+### In Progress (Design Spec on `feat/metal-industry`)
+- [ ] **#4c Metal Industry (`Fier`, `Mină de fier` / `Centru de Fier Vechi`, `Tablă`, `Uzină`)** — side-step before #8; auto-extracting iron + `Uzină` smelting (`Fier + lemn → Tablă`) for `Pușcaș`, `Tun`, `Buldozer`, Era 4 Cars, `Bloc`, and `Mall` (see `docs/superpowers/specs/2026-12-17-metal-industry-design.md` & `docs/adr/0001-metal-industry-auto-vs-staffed.md`)
+
+### Remaining TO DO
+- [ ] **#4d Asimetrie Regională & Pachete de Unități (stil AoE3)** *(Next up after `#4c`, before `#8` `Târg` — Section 9: batch-spawning cheap low-HP villagers/units vs expensive elite fast-gatherers, asymmetric regional macro quirks + Romanian satire)*
+- [ ] **#5 Separate Android Touch UI & Production Readiness** *(Section 1B & Section 6A)*:
+  - [ ] Dual Web / Android HUD shells + `Auto / Web / Android` toggle + Playwright coverage for both layouts
+  - [ ] Native Capacitor polish (`@capacitor/haptics`, `@capacitor/app` hardware Back button, landscape lock, notch/safe-area layout)
+  - [ ] Bundle hygiene: move raw source audio (`public/voices/core/`, ~11.1 MB) outside `public/` (e.g. `tools/voice-src/`, gitignored)
+  - [ ] Custom *Unirea* Android launcher icons/splash & signed `bundleRelease` (AAB) in `.github/workflows/android.yml` for Google Play Internal Testing
+- [ ] **#6 Custom Voice Recordings & Voice Generation Pipeline** *(Section 6B & `docs/voice-recording-checklist.md`)*:
+  - [ ] Record & wire missing voice packs — priority: `priest/` (+ `manifest.json`), `dobrogea/`, `oltenia/`, and Campaign intros/outros
+  - [ ] Build optional `tools/voice-pipeline/` (`tools/voice-lines.json` + consented actor TTS/cloning + `ffmpeg` normalization)
+- [ ] **#7 Mod de joc: „Invadatorii & Marile Imperii”** *(Section 7 — playable Ottomans, Polish-Lithuanian Commonwealth, Tsarist Russia, Habsburgs & borderland map expansion)*
+- [ ] **#8 Piață (`Târg`), Comerț cu Resurse & Alianțe Dinamice în Multiplayer** *(Section 8 — Market building, caravans/tributes, lockstep diplomacy commands, ally gates & shared Fog of War / team victory)*
+- [ ] **Side-Track: „Unirea Civ” (Turn-Based 4X Strategy Mode)** *(Section 5 — shared `src/data/`, `src/audio/`, `src/render/` + deterministic `src/civ/` hex engine & async `MatchRoom` multiplayer)*
 
 ---
 
@@ -172,16 +199,33 @@ Un mod dedicat (Skirmish + Multiplayer + eventuale scenarii extra) în care poț
 
 Construiește direct peste fundația simetrică de diplomație introdusă în `#4b-2` (`World.allyMask`, `areAllies()`, `areHostile()`, `setAllied()`):
 
-- **Clădire economică `Târg / Piață`:** curs dinamic de schimb între `lemn`, `prune`, `pălincă` și `credință`, plus trimitere de **caravane / tributuri** între jucători în timp real.
+- **Clădire economică `Târg / Piață`:** curs dinamic de schimb între `lemn`, `prune`, `fier`, `tablă`, `pălincă` și `credință`, plus trimitere de **caravane / tributuri** între jucători în timp real.
 - **Diplomație activă în Multiplayer (Lockstep Commands):** propuneri de *Alianță*, *Armistițiu temporar* sau *Trădare cu preaviz* trimise determinist prin `CommandSink`, folosind `World.setAllied(a, b, allied)` (care oprește automat atacurile/convertirile active între aliați).
 - **Integrare cu porți și viziune:** acces aliat prin `Poartă` (`gateOwner`) și opțiune de *Fog of War* partajat între aliați (plus condiție de victorie pe echipe în `removeDead()` și `stepFaithVictory()`).
 
 ---
 
+## 9. Asimetrie Regională & Pachete de Unități (stil AoE3) — „Fiecare cu apucăturile lui” *(Next after `#4c`, before `#8`)*
+
+Sistem de **asimetrie echilibrată combinată cu umor regional**, inspirat din *Age of Empires III* (ex: Rusia care scoate `3` țărani sau `10` streleți ieftini dintr-un foc cu HP mai mic vs Franța cu *Coureur* scumpi care adună mult mai repede), ca fiecare principat să aibă un stil real de joc, nu doar bonusuri cosmetice:
+
+- **Principiu de bază (Cost vs Cantitate vs Calitate):** Unele regiuni joacă pe **pachete ieftine și multe** (`batchSize > 1`, preț mai mic per unitate, HP redus per om), altele pe **elitism scump și rezistent** (țărani sau oșteni mai scumpi care adună/lovesc mai tare și rezistă mai mult), iar altele pe **tempo / economie pasivă**.
+- **Arhetipuri propuse pe cele 5 principate *(de rafinat la `/brainstorming #4d`)*:**
+  - **Moldova** *(stil Rusia AoE3 — „Venim cu tot satul, wăi!”)*: scoate țăranii și oștenii/pușcașii **în pachet** (`2–3` țărani sau `3–5` luptători la o comandă, cost mai mic pe cap de om, HP individual mai scăzut). Ideală pentru hărțuire numerică și refacere rapidă după raiduri.
+  - **Ardeal** *(stil Franța AoE3 — „Lucru’ ardelenesc: scump o dată, te ține o viață!”)*: țărani și trupe mai scumpe și ușor mai lente la recrutare, dar cu **HP mai mare, capacitate mai bună de cărat și viteză sporită de strâns lemne/prune** (complementar cu fortificațiile trainice).
+  - **Oltenia** *(tempo / „glass-cannon” — „Intru primu’, vere, vedem după aia!”)*: recrutare rapidă, pachete agile de cavalerie/panduri cu daune mari la impact și deschidere agresivă, echilibrate prin armură/HP mai subțire în schimburi lungi.
+  - **Țara Românească** *(mercantil / „combinații” — „Las’ că se rezolvă pe combinații!”)*: unități de sprijin / upgrade-uri și vehicule mai accesibile cu efecte de grup și șpagă, balansate de micile sincope birocratice și trafic.
+  - **Dobrogea** *(venit pasiv / maritim — „Noi stăm la umbră, sezonul produce!”)*: economie mai puțin dependentă de numărul de țărani (`Cherhana`, pescuit, bonusuri costiere) cu garnizoană mai scumpă dar eficientă lângă apă și poduri.
+- **Sinergie cu `#7` Invadatorii & Marile Imperii:** Exact aceeași infrastructură (`batchSize`, multiplicatori de cost/HP/recoltare per facțiune, calcul determinist la `unitCap` și `cancelQueue`) va alimenta și puterile invadatoare (ex: pachete rusești de streleți/cazaci, husari polonezi scumpi de șoc, corpuri disciplinate habsburgice).
+- **Notă tehnică (Determinism & AI):** Definit complet declarativ în `src/data/factions.ts`; `World` gestionează determinist `batchSize` (spawn multiplu pe tile-uri libere sau până la `unitCap`), costul/rambursarea exactă și `World.checksum()`, fără comenzi noi de rețea.
+
+---
+
 ## Open Decisions to Refine Next
 
-- [ ] **Faith Resource vs Cooldown Blessings**: Should `Credință` be a visible 4th resource in RTS (aligned with Civ mode) or stay as Church techs + timed blessings?
-- [ ] **First Implementation Slice**: Start with **Categorized UI + Android Touch Shell** (unblocking comfortable phone testing immediately) or **Churches + Monuments + Stables**?
-- [ ] **Monument Rules**: Should Monuments have a build limit of 1 per era, a unique footprint (e.g. `3×3` / `4×4` for Casa Poporului), and enable a Cultural Victory condition?
-- [ ] **Civ Side-Track Metadata**: Should we define a shared `CivMetadata` schema in `src/data/` now so every new building/monument is Civ-ready from day one?
-- [ ] **Voice Pipeline Target**: Local GPU TTS setup vs API-based script + custom Priest recordings?
+- [x] **Faith Resource vs Cooldown Blessings**: *Resolved in #2 (`06e719e`)* — went with dedicated `Credință` resource, unique Churches, Priests, Church blessings/quirks, and Faith Victory.
+- [x] **First Implementation Slice**: *Resolved in #1–#4* — shipped Categorized Web Radial HUD, Churches, Monuments + Bigger Maps/Bridges/Rotation, Military Roster, Fog of War, and Campaign first; deferred Android Touch Shell to #5.
+- [x] **Monument Rules**: *Resolved in #3 (`39856dc`)* — `3×3` footprint, limit 1 per era per faction (rebuildable), Era Buff Landmarks only (no separate Cultural Victory countdown; Conquest & Faith remain win conditions).
+- [ ] **Android UI Scope & Release Track**: Confirm target Android devices/aspect ratios, touch gesture map, and Play Internal Testing signing setup before starting #5.
+- [ ] **Voice Pipeline Target**: Record custom `priest/` + faction clips directly (per `docs/voice-recording-checklist.md`) vs setting up local GPU TTS / API voice cloning in `tools/voice-pipeline/`.
+- [ ] **Confirmed Upcoming Sequence**: `#4c` Metal Industry → **`#4d` Asimetrie Regională (stil AoE3)** → **`#8` `Târg` & Diplomație MP** (alongside `#5` Android UI, `#6` Voices, `#7` „Invadatorii & Marile Imperii”, and „Unirea Civ” 4X).
