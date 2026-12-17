@@ -93,6 +93,31 @@
           <button type="button" data-difficulty="normal" class="active">Normal</button>
           <button type="button" data-difficulty="greu">Greu</button>
         </div>
+        <button type="button" id="btn-campaign-open">
+          <span class="campaign-open-label">Campanie (7 misiuni)</span>
+          <span id="campaign-open-badge">0/7 ✓ · 0/7 ★</span>
+        </button>
+        <div id="campaign-panel" class="hidden">
+          <div id="campaign-panel-head">
+            <div class="campaign-head-title">
+              <h2>Campania României</h2>
+              <span id="campaign-progress-summary">0/7 ✓ · 0/7 ★</span>
+            </div>
+            <button type="button" id="btn-campaign-continue" class="primary">Continuă campania (M1)</button>
+          </div>
+          <div id="campaign-list" role="listbox" aria-label="Misiuni campanie"></div>
+          <div id="campaign-briefing">
+            <h3 id="campaign-briefing-title"></h3>
+            <p id="campaign-briefing-meta"></p>
+            <p id="campaign-briefing-story"></p>
+            <ul id="campaign-briefing-objectives"></ul>
+            <p id="campaign-briefing-bonus"></p>
+            <div id="campaign-briefing-actions">
+              <button type="button" id="btn-campaign-start" class="primary">Începe misiunea</button>
+              <button type="button" id="btn-campaign-back">Înapoi</button>
+            </div>
+          </div>
+        </div>
         <button type="button" id="btn-mp-open">Multiplayer online</button>
         <div id="mp-panel" class="hidden">
           <div id="mp-start">
@@ -130,6 +155,17 @@
       <div id="net-banner-actions">
         <button type="button" id="btn-net-continue" class="hidden">Continuă oricum</button>
         <button type="button" id="btn-net-menu" class="primary">Înapoi la meniu</button>
+      </div>
+    </div>
+    <div id="campaign-result" class="hidden" role="dialog" aria-modal="true" aria-labelledby="campaign-result-title">
+      <div id="campaign-result-status"></div>
+      <h2 id="campaign-result-title"></h2>
+      <div id="campaign-result-badges"></div>
+      <p id="campaign-result-punchline"></p>
+      <div id="campaign-result-actions">
+        <button type="button" id="btn-result-next" class="primary">Misiunea următoare</button>
+        <button type="button" id="btn-result-retry">Reîncearcă</button>
+        <button type="button" id="btn-result-menu">Meniu</button>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

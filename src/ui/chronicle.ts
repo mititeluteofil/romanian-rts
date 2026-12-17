@@ -1,6 +1,6 @@
 import type { FactionId } from '../data/factions';
 
-export type ChronicleTone = 'monument' | 'church' | 'era' | 'vedenie' | 'faith' | 'elimination';
+export type ChronicleTone = 'monument' | 'church' | 'era' | 'vedenie' | 'faith' | 'elimination' | 'campaign';
 
 export interface ChronicleEntry {
   readonly id?: string;

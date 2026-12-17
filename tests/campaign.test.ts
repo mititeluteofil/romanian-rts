@@ -1200,3 +1200,262 @@ describe('Task 2: All-7 Objectives, Bonus Stars & Mid-Mission Snapshot Parity', 
     expect(m2.campaign.getStatus(m2.world).bonus.done).toBe(false);
   });
 });
+
+import {
+  CAMPAIGN_PROGRESS_KEY,
+  SAVE_KEY,
+  formatSaveSummary,
+  loadCampaignProgress,
+  loadGame,
+  nextRecommendedMissionId,
+  recordMissionResult,
+  saveGame,
+  type SaveGame,
+} from '../src/save';
+
+function installLocalStorageStub(): {
+  store: Map<string, string>;
+  cleanup: () => void;
+} {
+  const store = new Map<string, string>();
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const fakeStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => {
+      store.clear();
+    },
+  };
+  Object.defineProperty(globalThis, 'window', {
+    value: { localStorage: fakeStorage },
+    configurable: true,
+    writable: true,
+  });
+  return {
+    store,
+    cleanup: () => {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
+    },
+  };
+}
+
+describe('Task 3: Campaign Progress Store & SaveGame.campaign Persistence', () => {
+  it('safely handles headless Node (no window) and recovers from missing/corrupt/invalid unirea.campaign.v1 JSON', () => {
+    // Headless Node without window
+    expect(typeof (globalThis as { window?: unknown }).window).toBe('undefined');
+    expect(loadCampaignProgress()).toEqual({ version: 1, missions: {} });
+    expect(CAMPAIGN_PROGRESS_KEY).toBe('unirea.campaign.v1');
+
+    const stub = installLocalStorageStub();
+    try {
+      // Missing storage
+      expect(loadCampaignProgress()).toEqual({ version: 1, missions: {} });
+
+      // Corrupt JSON
+      stub.store.set(CAMPAIGN_PROGRESS_KEY, 'not-valid-json{{{');
+      expect(loadCampaignProgress()).toEqual({ version: 1, missions: {} });
+
+      // Wrong version
+      stub.store.set(CAMPAIGN_PROGRESS_KEY, JSON.stringify({ version: 2, missions: {} }));
+      expect(loadCampaignProgress()).toEqual({ version: 1, missions: {} });
+
+      // Filters unknown mission IDs & invalid lastPlayedId while preserving valid entries
+      stub.store.set(
+        CAMPAIGN_PROGRESS_KEY,
+        JSON.stringify({
+          version: 1,
+          lastPlayedId: 'm99_fake',
+          missions: {
+            m1_dobrogea: { completed: true, bonusStar: true, bestDifficulty: 'normal' },
+            m99_fake: { completed: true, bonusStar: true, bestDifficulty: 'greu' },
+            m2_moldova: { completed: 'bad', bonusStar: false },
+          },
+        }),
+      );
+      const cleaned = loadCampaignProgress();
+      expect(cleaned.version).toBe(1);
+      expect(cleaned.lastPlayedId).toBeUndefined();
+      expect(Object.keys(cleaned.missions)).toEqual(['m1_dobrogea']);
+      expect(cleaned.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: true,
+        bestDifficulty: 'normal',
+      });
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('recordMissionResult enforces monotonic completion, bonusStar latch, and highest bestDifficulty', () => {
+    const stub = installLocalStorageStub();
+    try {
+      // Loss on unplayed mission sets lastPlayedId without marking completed or bonusStar
+      const afterLoss0 = recordMissionResult('m1_dobrogea', 'normal', false, true);
+      expect(afterLoss0.lastPlayedId).toBe('m1_dobrogea');
+      expect(afterLoss0.missions.m1_dobrogea).toBeUndefined();
+
+      // Win on usor without bonus
+      const afterEasyWin = recordMissionResult('m1_dobrogea', 'usor', true, false);
+      expect(afterEasyWin.lastPlayedId).toBe('m1_dobrogea');
+      expect(afterEasyWin.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: false,
+        bestDifficulty: 'usor',
+      });
+
+      // Win on normal with bonus -> upgrades both difficulty & bonusStar
+      const afterNormStar = recordMissionResult('m1_dobrogea', 'normal', true, true);
+      expect(afterNormStar.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: true,
+        bestDifficulty: 'normal',
+      });
+
+      // Win on greu without bonus -> upgrades difficulty to greu AND keeps bonusStar latched true
+      const afterHardNoStar = recordMissionResult('m1_dobrogea', 'greu', true, false);
+      expect(afterHardNoStar.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: true,
+        bestDifficulty: 'greu',
+      });
+
+      // Replay win on usor without bonus -> NEVER downgrades bestDifficulty or bonusStar
+      const afterEasyReplay = recordMissionResult('m1_dobrogea', 'usor', true, false);
+      expect(afterEasyReplay.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: true,
+        bestDifficulty: 'greu',
+      });
+
+      // Subsequent loss on same mission -> updates lastPlayedId and preserves completed/bonusStar/bestDifficulty
+      recordMissionResult('m2_moldova', 'normal', false, false);
+      const afterLaterLoss = recordMissionResult('m1_dobrogea', 'usor', false, false);
+      expect(afterLaterLoss.lastPlayedId).toBe('m1_dobrogea');
+      expect(afterLaterLoss.missions.m1_dobrogea).toEqual({
+        completed: true,
+        bonusStar: true,
+        bestDifficulty: 'greu',
+      });
+
+      // Persisted round-trip matches returned progress
+      expect(loadCampaignProgress()).toEqual(afterLaterLoss);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('nextRecommendedMissionId returns first incomplete mission 1..7 and wraps to m1_dobrogea when all 7 are done', () => {
+    expect(nextRecommendedMissionId({ version: 1, missions: {} })).toBe('m1_dobrogea');
+    expect(
+      nextRecommendedMissionId({
+        version: 1,
+        missions: {
+          m1_dobrogea: { completed: true, bonusStar: false, bestDifficulty: 'normal' },
+          m3_ardeal: { completed: true, bonusStar: true, bestDifficulty: 'greu' },
+        },
+      }),
+    ).toBe('m2_moldova');
+
+    const allDone: Record<string, { completed: boolean; bonusStar: boolean }> = {};
+    for (const m of CAMPAIGN_MISSIONS) {
+      allDone[m.id] = { completed: true, bonusStar: false };
+    }
+    expect(nextRecommendedMissionId({ version: 1, missions: allDone })).toBe('m1_dobrogea');
+  });
+
+  it('round-trips SaveGame.campaign, validates corrupt campaign snapshots, preserves legacy skirmish saves, and formats campaign summaries', () => {
+    const stub = installLocalStorageStub();
+    try {
+      const match = createCampaignMatch('m2_moldova', 'greu');
+      stepCampaign(match.world, match.campaign, match.ais, 125);
+
+      const campSave: SaveGame = {
+        version: 1,
+        savedAt: 1_700_000_000_000,
+        player: match.mission.player,
+        nickname: 'Ștefan',
+        peaceful: false,
+        difficulty: 'greu',
+        goalReached: false,
+        lost: false,
+        taxed: false,
+        camera: { x: 100, y: 200, zoom: 1 },
+        world: match.world.toSnapshot(),
+        ais: match.ais.map((ai) => ai.toSnapshot()),
+        campaign: match.campaign.toSnapshot(),
+      };
+
+      expect(saveGame(campSave)).toBe(true);
+      const loaded = loadGame();
+      expect(loaded).not.toBeNull();
+      expect(loaded!.campaign).toEqual(campSave.campaign);
+
+      // Restored campaign matches uninterrupted simulation 100 ticks later
+      const restoredWorld = World.fromSnapshot(loaded!.world);
+      const restoredCamp = CampaignRunner.fromSnapshot(loaded!.campaign!);
+      const restoredAis = loaded!.ais.map((s) => SkirmishAi.fromSnapshot(s));
+      stepCampaign(match.world, match.campaign, match.ais, 100);
+      stepCampaign(restoredWorld, restoredCamp, restoredAis, 100);
+      expect(restoredWorld.checksum()).toBe(match.world.checksum());
+      expect(restoredCamp.campaignChecksum()).toBe(match.campaign.campaignChecksum());
+
+      // Campaign save summary prefix & details
+      const campSummary = formatSaveSummary(loaded!);
+      expect(campSummary).toContain('Campanie M2 · Fără metal, wăi!');
+      expect(campSummary).toContain('Moldova');
+      expect(campSummary).toContain('Greu');
+      expect(campSummary).toContain('12s');
+
+      // Invalid campaign payload inside SaveGame -> loadGame returns null safely
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, version: 2 } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, missionId: 'm99_missing' } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      stub.store.set(
+        SAVE_KEY,
+        JSON.stringify({ ...campSave, campaign: { ...campSave.campaign, outcome: 42 } }),
+      );
+      expect(loadGame()).toBeNull();
+
+      // Legacy skirmish SaveGame without `campaign` field loads cleanly and keeps existing summary format
+      const legacySkirmish = new World({ seed: 1600 });
+      const skirmishSave: SaveGame = {
+        version: 1,
+        savedAt: 1_700_000_000_000,
+        player: 'ardeal',
+        nickname: 'Ion',
+        peaceful: false,
+        difficulty: 'normal',
+        goalReached: false,
+        lost: false,
+        taxed: false,
+        camera: { x: 0, y: 0, zoom: 1 },
+        world: legacySkirmish.toSnapshot(),
+        ais: [],
+      };
+      expect(saveGame(skirmishSave)).toBe(true);
+      const loadedSkirmish = loadGame();
+      expect(loadedSkirmish).not.toBeNull();
+      expect(loadedSkirmish!.campaign).toBeUndefined();
+      const skirmishSummary = formatSaveSummary(loadedSkirmish!);
+      expect(skirmishSummary).not.toContain('Campanie');
+      expect(skirmishSummary).toContain('Ion · Ardeal');
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
