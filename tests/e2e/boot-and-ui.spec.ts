@@ -4,6 +4,9 @@ interface UnireaTestState {
   tick: number;
   checksum: number;
   player: string;
+  nickname?: string;
+  difficulty?: string;
+  missionId?: string | null;
   units: number;
   buildings: number;
   stock: { lemn: number; prune: number; credinta?: number };
@@ -2275,7 +2278,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Campaign ?mission=m1_dobrogea boots directly, supports mid-mission save & shows Mission Result Card on completion', async ({
+  test('Campaign ?mission=m1_dobrogea boots directly, preserves nickname & difficulty on retry, and resumes mid-mission save cleanly', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -2289,7 +2292,14 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       }
     });
 
-    await page.goto('/?mission=m1_dobrogea&perf=1');
+    await page.addInitScript(() => {
+      if (window.localStorage.getItem('__e2e_seed_nick') !== '1') {
+        window.localStorage.setItem('__e2e_seed_nick', '1');
+        window.localStorage.setItem('unirea.nickname.v1', 'Stefan');
+      }
+    });
+
+    await page.goto('/?mission=m1_dobrogea&difficulty=greu&perf=1');
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
     await expect(page.locator('#hud-title')).toContainText('Dobrogea');
 
@@ -2301,14 +2311,30 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(chronicle).toBeVisible();
     await expect(chronicle).toContainText('Ovidiu');
 
+    const initialState = await getState(page);
+    expect(initialState?.missionId).toBe('m1_dobrogea');
+    expect(initialState?.nickname).toBe('Stefan');
+    expect(initialState?.difficulty).toBe('greu');
+
     await page.locator('#btn-save').click();
-    const savedMissionId = await page.evaluate(() => {
+    const savedInfo = await page.evaluate(() => {
       const raw = window.localStorage.getItem('unirea.save.v1');
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as { campaign?: { missionId?: string } };
-      return parsed.campaign?.missionId ?? null;
+      const parsed = JSON.parse(raw) as {
+        nickname?: string;
+        campaign?: { missionId?: string; difficulty?: string };
+      };
+      return {
+        nickname: parsed.nickname ?? null,
+        missionId: parsed.campaign?.missionId ?? null,
+        difficulty: parsed.campaign?.difficulty ?? null,
+      };
     });
-    expect(savedMissionId).toBe('m1_dobrogea');
+    expect(savedInfo).toEqual({
+      nickname: 'Stefan',
+      missionId: 'm1_dobrogea',
+      difficulty: 'greu',
+    });
 
     // Trigger deterministic defeat by destroying Dobrogea's court.
     await page.evaluate(() => {
@@ -2329,9 +2355,51 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(page.locator('#btn-result-menu')).toBeVisible();
     await expect(page.locator('#btn-result-next')).toHaveClass(/hidden/);
 
-    await page.locator('#btn-result-menu').click();
+    // Retry from Result Card: must preserve stored nickname and mission difficulty without wiping localStorage.
+    await page.locator('#btn-result-retry').click();
     await expect(resultOverlay).toHaveClass(/hidden/);
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Dobrogea');
+    await expect
+      .poll(async () => (await getState(page))?.tick ?? 0, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(2);
+
+    const storedNicknameAfterRetry = await page.evaluate(() => window.localStorage.getItem('unirea.nickname.v1'));
+    expect(storedNicknameAfterRetry).toBe('Stefan');
+    const retryState = await getState(page);
+    expect(retryState?.missionId).toBe('m1_dobrogea');
+    expect(retryState?.nickname).toBe('Stefan');
+    expect(retryState?.difficulty).toBe('greu');
+
+    // Save mid-mission, return to menu, toggle difficulty away, then Continue save and confirm resume + difficulty sync.
+    await page.locator('#btn-save').click();
+    await page.locator('#btn-menu').click();
     await expect(page.locator('#menu')).toBeVisible();
+    await expect(page.locator('#btn-continue-save')).toBeVisible();
+    await expect(page.locator('#btn-continue-save')).toContainText('Campanie M1');
+    await expect(page.locator('#btn-continue-save')).toContainText('Greu');
+
+    await page.locator('#menu-difficulty button[data-difficulty="usor"]').click();
+    await expect(page.locator('#menu-difficulty button[data-difficulty="usor"]')).toHaveClass(/active/);
+
+    await page.locator('#btn-continue-save').click();
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await expect(page.locator('#hud-title')).toContainText('Dobrogea');
+    await expect(page.locator('#hud-objective .hud-obj-row').first()).toBeVisible();
+
+    const resumedBeforeTick = (await getState(page))?.tick ?? 0;
+    await expect
+      .poll(async () => (await getState(page))?.tick ?? 0, { timeout: 10_000 })
+      .toBeGreaterThan(resumedBeforeTick);
+
+    const resumedState = await getState(page);
+    expect(resumedState?.missionId).toBe('m1_dobrogea');
+    expect(resumedState?.nickname).toBe('Stefan');
+    expect(resumedState?.difficulty).toBe('greu');
+
+    await page.locator('#btn-menu').click();
+    await expect(page.locator('#menu')).toBeVisible();
+    await expect(page.locator('#menu-difficulty button[data-difficulty="greu"]')).toHaveClass(/active/);
 
     expect(errors).toEqual([]);
   });

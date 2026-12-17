@@ -197,7 +197,7 @@ export class GameSession {
     this.player = options.player;
     this.nickname = sanitizeNickname(options.nickname ?? options.save?.nickname ?? loadNickname());
     this.peaceful = options.peaceful;
-    this.difficulty = options.save?.difficulty ?? options.difficulty ?? 'normal';
+    this.difficulty = options.save?.campaign?.difficulty ?? options.save?.difficulty ?? options.difficulty ?? 'normal';
     this.mapScale = options.mapScale ?? (options.save ? (options.save.world.mapScale ?? 1) : 1.5);
     this.includeOltenia =
       options.includeOltenia ??
@@ -512,6 +512,8 @@ export class GameSession {
             tick: this.world.tick,
             checksum: this.world.checksum(),
             player: this.player,
+            nickname: this.nickname,
+            difficulty: this.difficulty,
             missionId: this.campaign?.mission.id ?? null,
             units: this.world.units.length,
             buildings: this.world.buildings.length,
@@ -1607,6 +1609,7 @@ export class GameSession {
   }
 
   private manualSave(): void {
+    if (this.lost || this.world.winner !== null) return;
     const ok = this.persistSave();
     if (ok) this.sfx.play('save');
     this.hud.toast(ok ? 'Partidă salvată.' : 'Nu s-a putut salva.', performance.now(), 2500);

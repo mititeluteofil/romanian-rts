@@ -1,6 +1,6 @@
 import type { Difficulty } from './ai/skirmish';
 import { SoundEngine } from './audio/sound';
-import { getCampaignMission, type CampaignMissionId } from './data/campaign';
+import { getCampaignMission, type CampaignMissionDef, type CampaignMissionId } from './data/campaign';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
 import type { CommandSink } from './net/lockstep';
 import { GameSession } from './render/GameSession';
@@ -66,6 +66,22 @@ function launch(options: {
   return session;
 }
 
+function launchCampaignMission(
+  mission: CampaignMissionDef,
+  difficulty: Difficulty,
+  nickname: string,
+): GameSession {
+  return launch({
+    player: mission.player,
+    nickname,
+    peaceful: false,
+    difficulty,
+    mapScale: mission.mapScale,
+    includeOltenia: mission.activeFactions.includes('oltenia'),
+    missionId: mission.id,
+  });
+}
+
 /** Destroy the running game (if any) and run its exit hook. */
 function exitGame(): void {
   activeSession?.destroy();
@@ -123,6 +139,11 @@ function wireNicknameInput(): HTMLInputElement | null {
   return input;
 }
 
+function readMenuNickname(): string {
+  const input = document.getElementById('menu-nickname') as HTMLInputElement | null;
+  return input?.dataset.wired ? saveNickname(input.value) : loadNickname();
+}
+
 /** Faction picker (plus Continue / Delete if a saved match exists). */
 function showMenu(): void {
   wireDifficultyButtons();
@@ -147,11 +168,13 @@ function showMenu(): void {
       resumeBtn.addEventListener('click', () => {
         const edited = nickInput !== null && nickInput.value !== nickInput.defaultValue;
         const nick = edited ? saveNickname(nickInput.value) : (saved.nickname ?? loadNickname());
+        const resumedDiff = saved.campaign?.difficulty ?? saved.difficulty;
+        if (resumedDiff) selectedDifficulty = resumedDiff;
         launch({
           player: saved.player,
           nickname: nick,
           peaceful: saved.peaceful,
-          difficulty: saved.campaign?.difficulty ?? saved.difficulty,
+          difficulty: resumedDiff,
           missionId: saved.campaign?.missionId,
           save: saved,
         });
@@ -221,7 +244,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 }
 
 const multiplayer = initMultiplayer({
-  nickname: () => saveNickname((document.getElementById('menu-nickname') as HTMLInputElement | null)?.value),
+  nickname: readMenuNickname,
   hostSettings: () => ({
     peaceful: (document.getElementById('menu-peace') as HTMLInputElement | null)?.checked ?? false,
     large: (document.getElementById('menu-map-large') as HTMLInputElement | null)?.checked ?? false,
@@ -233,22 +256,16 @@ const multiplayer = initMultiplayer({
 
 const campaignUi = initCampaign({
   difficulty: () => selectedDifficulty,
-  nickname: () => saveNickname((document.getElementById('menu-nickname') as HTMLInputElement | null)?.value),
+  nickname: readMenuNickname,
   launchMission: (missionId, difficulty, nickname) => {
     const m = getCampaignMission(missionId);
     if (!m) return;
-    launch({
-      player: m.player,
-      nickname,
-      peaceful: false,
-      difficulty,
-      mapScale: m.mapScale,
-      includeOltenia: m.activeFactions.includes('oltenia'),
-      missionId,
-    });
+    launchCampaignMission(m, difficulty, nickname);
   },
   returnToMenu,
 });
+
+wireNicknameInput();
 
 // "?mission=m1_dobrogea" launches a campaign mission directly;
 // "?faction=moldova" skips the menu and "&peace=1" keeps the neighbour quiet
@@ -260,15 +277,7 @@ const missionPreset = getCampaignMission(params.get('mission') ?? '');
 const preset = PLAYABLE_FACTION_IDS.find((id) => id === params.get('faction'));
 if (missionPreset) {
   selectedDifficulty = diff;
-  launch({
-    player: missionPreset.player,
-    nickname: loadNickname(),
-    peaceful: false,
-    difficulty: diff,
-    mapScale: missionPreset.mapScale,
-    includeOltenia: missionPreset.activeFactions.includes('oltenia'),
-    missionId: missionPreset.id,
-  });
+  launchCampaignMission(missionPreset, diff, loadNickname());
 } else if (preset) {
   const isLarge = params.get('large') === '1';
   launch({
