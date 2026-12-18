@@ -5,6 +5,8 @@ import { clipForLine, shouldPlayVoice } from '../src/audio/sound';
 import { FACTION_QUIRK_LINES, FACTIONS, PLAYABLE_FACTION_IDS, type FactionQuirkTag, type UnitKind } from '../src/data/factions';
 import { OLTENIA_ERA4_CAR, unitBatchSize, unitDisplayName, unitEffectiveDef } from '../src/data/military';
 import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
+import { CAMPAIGN_MISSIONS } from '../src/data/campaign';
+import { createCampaignMatch } from '../src/sim/campaign';
 import { GameMap, Terrain } from '../src/sim/map';
 import { World, type Building, type SimEvent, type Unit, type WorldSnapshot } from '../src/sim/world';
 
@@ -932,5 +934,96 @@ describe('#4d Task 6: quirk voice routing', () => {
       seen.add(clipForLine({ faction: 'moldova', unitKind: 'taran', kind: 'select', text: 'Și vrei, wăi?' }, undefined, () => r));
     }
     expect(seen.size).toBe(3);
+  });
+});
+
+describe('#4d Task 8: determinism, save parity & campaign compatibility', () => {
+  function fiveFactionMatch() {
+    const world = new World({ seed: 1600, includeOltenia: true });
+    const ais = PLAYABLE_FACTION_IDS.map((f) => new SkirmishAi(f));
+    return { world, ais };
+  }
+  function stepMatch(world: World, ais: SkirmishAi[], ticks: number, onTick?: (events: SimEvent[]) => void): void {
+    for (let i = 0; i < ticks; i++) {
+      world.step();
+      if (world.tick % AI_THINK_EVERY === 0) for (const ai of ais) ai.think(world);
+      const events = world.drainEvents();
+      if (onTick) onTick(events);
+    }
+  }
+  function checkInvariants(world: World): void {
+    for (const u of world.units) {
+      if (u.faction === 'moldova' && u.kind === 'taran') {
+        expect(u.stubbornLeft > 0 && u.factionQuirkTick === 0, `stubborn peasant ${u.id} stuck`).toBe(false);
+      }
+      expect(u.intimidatedTicks).toBeLessThanOrEqual(40);
+      expect(u.factionQuirkTick).toBeLessThanOrEqual(500);
+    }
+  }
+
+  function playFive(): { sums: number[]; tags: Set<string> } {
+    const { world, ais } = fiveFactionMatch();
+    const sums: number[] = [];
+    const tags = new Set<string>();
+    stepMatch(world, ais, 2400, (events) => {
+      for (const e of quirks(events)) tags.add(e.tag);
+      if (world.tick % 100 === 0) {
+        sums.push(world.checksum());
+        checkInvariants(world);
+      }
+    });
+    return { sums, tags };
+  }
+
+  it('a 5-faction AI match is deterministic and exercises the quirks', () => {
+    const a = playFive();
+    const b = playFive();
+    expect(a.sums).toHaveLength(24);
+    expect(a.sums).toEqual(b.sums);
+    for (const tag of ['stubborn1', 'coffee', 'ciubuc']) expect([...a.tags], tag).toContain(tag);
+  });
+
+  it('a mid-match snapshot restores and continues with identical checksums', () => {
+    const { world, ais } = fiveFactionMatch();
+    stepMatch(world, ais, 1200);
+    const wSnap = JSON.parse(JSON.stringify(world.toSnapshot())) as WorldSnapshot;
+    const aSnaps = JSON.parse(JSON.stringify(ais.map((ai) => ai.toSnapshot()))) as ReturnType<SkirmishAi['toSnapshot']>[];
+    const world2 = World.fromSnapshot(wSnap);
+    const ais2 = aSnaps.map((s) => SkirmishAi.fromSnapshot(s));
+    expect(world2.checksum()).toBe(world.checksum());
+    for (let i = 0; i < 600; i++) {
+      stepMatch(world, ais, 1);
+      stepMatch(world2, ais2, 1);
+      if ((i + 1) % 50 === 0) expect(world2.checksum(), `tick ${world.tick}`).toBe(world.checksum());
+    }
+  });
+
+  it('campaign missions M1-M7 run and keep the player court standing', () => {
+    for (const m of CAMPAIGN_MISSIONS) {
+      const { world, ais, campaign } = createCampaignMatch(m.id, 'normal');
+      for (let i = 0; i < 600; i++) {
+        world.step();
+        if (world.tick % 10 === 0) for (const ai of ais) ai.think(world);
+        campaign.afterStep(world, world.drainEvents());
+        world.drainEvents();
+      }
+      expect(world.courtOf(m.player), m.id).toBeDefined();
+    }
+  });
+
+  it('Moldova and Oltenia campaign missions replay identically', () => {
+    for (const id of ['m2_moldova', 'm4_oltenia'] as const) {
+      const run = () => {
+        const { world, ais, campaign } = createCampaignMatch(id, 'normal');
+        for (let i = 0; i < 600; i++) {
+          world.step();
+          if (world.tick % 10 === 0) for (const ai of ais) ai.think(world);
+          campaign.afterStep(world, world.drainEvents());
+          world.drainEvents();
+        }
+        return [world.checksum(), campaign.campaignChecksum()];
+      };
+      expect(run(), id).toEqual(run());
+    }
   });
 });
