@@ -36,6 +36,12 @@ import {
   ARDEAL_COFFEE_FIRST_SPREAD,
   ARDEAL_COFFEE_PAUSE,
   DOBROGEA_COASTAL_BONUS_PERCENT,
+  OLTENIA_BRAWL_BRUISE,
+  OLTENIA_BRAWL_CHECK_EVERY,
+  OLTENIA_BRAWL_DOUBLE_AT,
+  OLTENIA_BRAWL_ENEMY_RADIUS_SUB,
+  OLTENIA_BRAWL_MIN_IDLE,
+  OLTENIA_BRAWL_TICKS,
   TARA_CIUBUC_ONE_IN,
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
@@ -1880,6 +1886,7 @@ export class World {
     for (const unit of this.units) this.stepUnit(unit);
     // Snapshot: a unit trained this tick starts acting next tick.
     for (const building of [...this.buildings]) this.stepBuilding(building);
+    if (!this.peaceful && this.tick % OLTENIA_BRAWL_CHECK_EVERY === 0) this.stepOlteniaBrawl();
     this.removeDead();
     for (const faction of PLAYABLE_FACTION_IDS) {
       if (this.buff[faction] > 0) this.buff[faction]--;
@@ -2901,6 +2908,50 @@ export class World {
   }
 
   // --- Per-tick behaviour -----------------------------------------------------
+
+  /** #4d: Oltenians idling together too long start a "friendly" brawl (removeDead emits the deaths). */
+  private stepOlteniaBrawl(): void {
+    const idle = this.courtOf('oltenia')
+      ? this.units.filter(
+          (u) =>
+            u.faction === 'oltenia' &&
+            u.hp > 0 &&
+            isFighter(u.kind) &&
+            u.order.type === 'idle' &&
+            u.stun === 0 &&
+            u.drink === 0 &&
+            u.bowPause === 0 &&
+            u.expires === 0,
+        )
+      : [];
+    if (idle.length < OLTENIA_BRAWL_MIN_IDLE || this.olteniaEnemyNear(idle)) {
+      this.olteniaBrawlTick = 0;
+      return;
+    }
+    this.olteniaBrawlTick += OLTENIA_BRAWL_CHECK_EVERY;
+    if (this.olteniaBrawlTick < OLTENIA_BRAWL_TICKS) return;
+    this.olteniaBrawlTick = 0;
+    idle.sort((a, b) => a.hp - b.hp || a.id - b.id);
+    const toDrop = idle.length >= OLTENIA_BRAWL_DOUBLE_AT ? 2 : 1;
+    for (let i = 0; i < toDrop; i++) idle[i]!.hp = 0;
+    const buddy = idle[toDrop]!;
+    buddy.hp = Math.max(1, buddy.hp - OLTENIA_BRAWL_BRUISE);
+    const winner = idle[idle.length - 1]!;
+    this.events.push({ type: 'factionQuirk', faction: 'oltenia', unitId: winner.id, tag: 'brawl', count: toDrop });
+  }
+
+  private olteniaEnemyNear(units: readonly Unit[]): boolean {
+    const r2 = OLTENIA_BRAWL_ENEMY_RADIUS_SUB * OLTENIA_BRAWL_ENEMY_RADIUS_SUB;
+    for (const o of this.units) {
+      if (o.hp <= 0 || !this.areHostile('oltenia', o.faction)) continue;
+      for (const u of units) if (distSq(u.x, u.y, o.x, o.y) <= r2) return true;
+    }
+    for (const b of this.buildings) {
+      if (b.hp <= 0 || !this.areHostile('oltenia', b.faction)) continue;
+      for (const u of units) if (this.reachSq(u, { building: b }) <= r2) return true;
+    }
+    return false;
+  }
 
   private stepUnit(unit: Unit): void {
     unit.prevX = unit.x;

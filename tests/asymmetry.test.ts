@@ -705,3 +705,90 @@ describe('#4d Task 3: Ardeal coffee breaks & Țara ciubuc', () => {
     expect(chop('dobrogea').ciubuc.length).toBe(0);
   });
 });
+
+describe('#4d Task 4: Oltenia friendly idle brawl', () => {
+  function brawlWorld(n: number, opts: { peaceful?: boolean; court?: boolean } = {}): { world: World; fighters: Unit[] } {
+    const world = arena(grass(), { peaceful: opts.peaceful ?? false });
+    if (opts.court !== false) world.placeBuilding('curte', 'oltenia', 2, 2, true);
+    const fighters: Unit[] = [];
+    for (let i = 0; i < n; i++) fighters.push(world.spawnUnit('oltenia', 20 + (i % 12), 12 + Math.floor(i / 12), 'ostas'));
+    return { world, fighters };
+  }
+
+  it('6 idle fighters lose one after 45s', () => {
+    const { world, fighters } = brawlWorld(6);
+    const early = run(world, 400);
+    expect(early.filter((e) => e.type === 'died').length).toBe(0);
+    expect(fighters.filter((u) => u.hp > 0).length).toBe(6);
+    expect(world.olteniaBrawlTick).toBe(400);
+    const events = run(world, 1);
+    const sorted = [...fighters].sort((a, b) => a.id - b.id);
+    expect(fighters.filter((u) => u.hp > 0).length).toBe(5);
+    expect(events.filter((e) => e.type === 'died').length).toBe(1);
+    expect(world.getUnit(sorted[0]!.id)).toBeUndefined();
+    expect(sorted[1]!.hp).toBe(48 - 15);
+    const b = quirks(events, 'brawl');
+    expect(b.length).toBe(1);
+    expect(b[0]!.count).toBe(1);
+    expect(b[0]!.unitId).toBe(sorted[5]!.id);
+    expect(world.olteniaBrawlTick).toBe(0);
+  });
+
+  it('12 idle fighters lose two', () => {
+    const { world, fighters } = brawlWorld(12);
+    const events = run(world, 401);
+    expect(fighters.filter((u) => u.hp > 0).length).toBe(10);
+    expect(quirks(events, 'brawl')[0]!.count).toBe(2);
+    expect(events.filter((e) => e.type === 'died').length).toBe(2);
+  });
+
+  it('never brawls in peaceful mode', () => {
+    const { world, fighters } = brawlWorld(6, { peaceful: true });
+    run(world, 2000);
+    expect(fighters.every((u) => u.hp > 0)).toBe(true);
+    expect(world.olteniaBrawlTick).toBe(0);
+  });
+
+  it('a hostile unit or building within 8 tiles prevents the brawl', () => {
+    for (const kind of ['unit', 'building'] as const) {
+      const { world, fighters } = brawlWorld(6);
+      const nearest = Math.min(...fighters.map((u) => u.x)) / 256;
+      if (kind === 'unit') {
+        const m = world.spawnUnit('moldova', Math.floor(nearest) - 7, 12, 'ostas');
+        m.bowPause = 100_000;
+      } else {
+        world.placeBuilding('casa', 'moldova', Math.floor(nearest) - 8, 12, true);
+      }
+      run(world, 1000);
+      expect(fighters.every((u) => u.hp > 0)).toBe(true);
+      expect(world.olteniaBrawlTick).toBe(0);
+    }
+  });
+
+  it('movement resets the accumulator', () => {
+    const { world, fighters } = brawlWorld(6);
+    run(world, 301);
+    expect(world.olteniaBrawlTick).toBe(350);
+    world.issue({ type: 'move', faction: 'oltenia', unitIds: fighters.slice(0, 3).map((u) => u.id), tx: 20, ty: 3 });
+    run(world, 50);
+    expect(world.olteniaBrawlTick).toBe(0);
+  });
+
+  it('no Oltenian court means no brawl', () => {
+    const { world, fighters } = brawlWorld(6, { court: false });
+    run(world, 1000);
+    expect(fighters.every((u) => u.hp > 0)).toBe(true);
+    expect(world.olteniaBrawlTick).toBe(0);
+  });
+
+  it('survives a snapshot mid-count', () => {
+    const { world } = brawlWorld(6);
+    run(world, 300);
+    const copy = World.fromSnapshot(world.toSnapshot());
+    const a = run(world, 200);
+    const b = run(copy, 200);
+    expect(copy.checksum()).toBe(world.checksum());
+    expect(b.filter((e) => e.type === 'died').length).toBe(a.filter((e) => e.type === 'died').length);
+    expect(a.filter((e) => e.type === 'died').length).toBe(1);
+  });
+});
