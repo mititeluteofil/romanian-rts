@@ -53,6 +53,14 @@ import {
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
   MOLDOVA_SMOKE_INTERVAL,
+  MOLDOVA_DRUNK_DIST_MAX,
+  MOLDOVA_DRUNK_DIST_MIN,
+  MOLDOVA_DRUNK_EVERY,
+  MOLDOVA_DRUNK_MAX,
+  MOLDOVA_DRUNK_MIN_PEASANTS,
+  MOLDOVA_DRUNK_NAGS,
+  MOLDOVA_DRUNK_ONE_IN,
+  MOLDOVA_DRUNK_TICKS,
   MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY,
   MOLDOVA_STUBBORN_ONE_IN,
   MOLDOVA_STUBBORN_REFUSE_TICKS,
@@ -345,6 +353,10 @@ export interface Unit {
   intimidatedTicks: number;
   /** #4d faction-quirk timer/cooldown (separate from `quirkTick`). */
   factionQuirkTick: number;
+  /** Moldova drunk wanderer: ticks of drunken wandering left (0 = sober). */
+  drunkTicks: number;
+  /** Orders given to him while drunk; the 3rd sobers him up. */
+  drunkNags: number;
 }
 
 export type UnitSnapshot = Omit<
@@ -362,6 +374,8 @@ export type UnitSnapshot = Omit<
   | 'stubbornLeft'
   | 'intimidatedTicks'
   | 'factionQuirkTick'
+  | 'drunkTicks'
+  | 'drunkNags'
 > & {
   readonly blessedTicks?: number;
   readonly scandalImmune?: number;
@@ -376,6 +390,8 @@ export type UnitSnapshot = Omit<
   readonly stubbornLeft?: number;
   readonly intimidatedTicks?: number;
   readonly factionQuirkTick?: number;
+  readonly drunkTicks?: number;
+  readonly drunkNags?: number;
 };
 
 export interface FactionDebuffs {
@@ -887,6 +903,8 @@ export class World {
         stubbornLeft: u.stubbornLeft ?? 0,
         intimidatedTicks: u.intimidatedTicks ?? 0,
         factionQuirkTick: u.factionQuirkTick ?? 0,
+        drunkTicks: u.drunkTicks ?? 0,
+        drunkNags: u.drunkNags ?? 0,
         path: [...u.path],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
@@ -1693,6 +1711,8 @@ export class World {
       quirkTick: 0,
       stubbornLeft: 0,
       intimidatedTicks: 0,
+      drunkTicks: 0,
+      drunkNags: 0,
       factionQuirkTick:
         faction === 'ardeal' && kind === 'taran' ? ARDEAL_COFFEE_FIRST_BASE + ((id * 37) % ARDEAL_COFFEE_FIRST_SPREAD) : 0,
     };
@@ -1894,6 +1914,7 @@ export class World {
     // Snapshot: a unit trained this tick starts acting next tick.
     for (const building of [...this.buildings]) this.stepBuilding(building);
     if (!this.peaceful && this.tick % OLTENIA_BRAWL_CHECK_EVERY === 0) this.stepOlteniaBrawl();
+    if (this.tick > 0 && this.tick % MOLDOVA_DRUNK_EVERY === 0) this.stepMoldovaDrunk();
     this.removeDead();
     for (const faction of PLAYABLE_FACTION_IDS) {
       if (this.buff[faction] > 0) this.buff[faction]--;
@@ -1962,11 +1983,17 @@ export class World {
       case 'attack': {
         const target = this.resolve(command.targetId);
         if (!target || !this.areHostile(command.faction, (target.unit ?? target.building).faction)) break;
-        for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderAttack(unit, command.targetId);
+        for (const unit of this.ownUnits(command.faction, command.unitIds).filter((u) => this.checkMoldovaDrunk(u))) {
+          this.orderAttack(unit, command.targetId);
+        }
         break;
       }
       case 'attackMove':
-        this.orderAttackMove(this.ownUnits(command.faction, command.unitIds), command.tx, command.ty);
+        this.orderAttackMove(
+          this.ownUnits(command.faction, command.unitIds).filter((u) => this.checkMoldovaDrunk(u)),
+          command.tx,
+          command.ty,
+        );
         break;
       case 'build':
         this.applyBuild(command);
@@ -2069,6 +2096,7 @@ export class World {
    */
   private checkMoldovaStubborn(unit: Unit): boolean {
     if (unit.faction !== 'moldova' || unit.kind !== 'taran' || unit.hp <= 0) return true;
+    if (unit.drunkTicks > 0) return this.checkMoldovaDrunk(unit);
     if (unit.stubbornLeft === 2) {
       unit.stubbornLeft = 1;
       unit.factionQuirkTick = MOLDOVA_STUBBORN_REFUSE_TICKS;
@@ -2090,6 +2118,31 @@ export class World {
     return true;
   }
 
+  /**
+   * Moldova drunk wanderers: every order given to a drunk peasant is a nag. The first two are refused,
+   * the third sobers him up and is executed. Consumes no RNG and applies before the stubborn roll.
+   */
+  private checkMoldovaDrunk(unit: Unit): boolean {
+    if (unit.drunkTicks <= 0 || unit.hp <= 0) return true;
+    unit.drunkNags++;
+    if (unit.drunkNags >= MOLDOVA_DRUNK_NAGS) {
+      unit.drunkTicks = 0;
+      unit.drunkNags = 0;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'drunkSober' });
+      return true;
+    }
+    this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'drunkRefuse' });
+    return false;
+  }
+
+  /** Sobers a drunk peasant: he stops wherever he is. */
+  private soberUp(unit: Unit): void {
+    unit.drunkTicks = 0;
+    unit.drunkNags = 0;
+    unit.order = { type: 'idle' };
+    unit.path.length = 0;
+  }
+
   private obedient(units: Unit[]): Unit[] {
     return units.filter((u) => this.checkMoldovaStubborn(u));
   }
@@ -2097,7 +2150,8 @@ export class World {
   private applyAct(command: Extract<Command, { type: 'act' }>, fromRally = false): void {
     const kind = this.describeTarget(command.faction, command.tx, command.ty);
     const all = this.ownUnits(command.faction, command.unitIds);
-    const units = fromRally || kind === 'garrison' ? all : this.obedient(all);
+    // Garrison orders skip the stubborn roll but still nag a drunk peasant.
+    const units = fromRally ? all : kind === 'garrison' ? all.filter((u) => this.checkMoldovaDrunk(u)) : this.obedient(all);
     const building = this.buildingAt(command.tx, command.ty);
     if (kind === 'attack' && building) {
       for (const unit of units) this.orderAttack(unit, building.id);
@@ -2144,7 +2198,7 @@ export class World {
   }
 
   private applyGarrison(faction: FactionId, unitIds: UnitIds, buildingId?: number): void {
-    const peasants = this.ownUnits(faction, unitIds).filter((u) => u.kind === 'taran');
+    const peasants = this.ownUnits(faction, unitIds).filter((u) => u.kind === 'taran' && this.checkMoldovaDrunk(u));
     if (peasants.length === 0) return;
     if (buildingId !== undefined) {
       const building = this.getBuilding(buildingId);
@@ -2947,6 +3001,48 @@ export class World {
     this.events.push({ type: 'factionQuirk', faction: 'oltenia', unitId: winner.id, tag: 'brawl', count: toDrop });
   }
 
+  /**
+   * Moldova „Ei se îmbată și umblă random pe hartă!”: every MOLDOVA_DRUNK_EVERY ticks, with enough peasants
+   * about, one of them may get drunk and attack-move to a random spot 12-20 tiles away.
+   */
+  private stepMoldovaDrunk(): void {
+    let peasants = 0;
+    let drunk = 0;
+    const candidates: Unit[] = [];
+    for (const u of this.units) {
+      if (u.faction !== 'moldova' || u.kind !== 'taran' || u.hp <= 0) continue;
+      peasants++;
+      if (u.drunkTicks > 0) {
+        drunk++;
+      } else if (u.drink === 0 && u.stun === 0 && u.stubbornLeft === 0) {
+        candidates.push(u);
+      }
+    }
+    if (peasants < MOLDOVA_DRUNK_MIN_PEASANTS || drunk >= MOLDOVA_DRUNK_MAX) return;
+    if (this.rng.int(MOLDOVA_DRUNK_ONE_IN) !== 0 || candidates.length === 0) return;
+    candidates.sort((a, b) => a.id - b.id);
+    const unit = candidates[this.rng.int(candidates.length)]!;
+    // Destination on the rim of a Chebyshev square of radius d (always 4 draws, reflected back into the map).
+    const d = MOLDOVA_DRUNK_DIST_MIN + this.rng.int(MOLDOVA_DRUNK_DIST_MAX - MOLDOVA_DRUNK_DIST_MIN + 1);
+    const alongX = this.rng.int(2) === 0;
+    const sign = this.rng.int(2) === 0 ? -1 : 1;
+    const offset = this.rng.int(2 * d + 1) - d;
+    const ux = Math.floor(unit.x / SUB);
+    const uy = Math.floor(unit.y / SUB);
+    let dx = alongX ? sign * d : offset;
+    let dy = alongX ? offset : sign * d;
+    if (!this.map.inBounds(ux + dx, uy + dy)) {
+      if (alongX) dx = -dx;
+      else dy = -dy;
+    }
+    const tx = Math.min(Math.max(ux + dx, 0), this.map.width - 1);
+    const ty = Math.min(Math.max(uy + dy, 0), this.map.height - 1);
+    unit.drunkTicks = MOLDOVA_DRUNK_TICKS;
+    unit.drunkNags = 0;
+    this.orderAttackMove([unit], tx, ty);
+    this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'drunk' });
+  }
+
   private olteniaEnemyNear(units: readonly Unit[]): boolean {
     const r2 = OLTENIA_BRAWL_ENEMY_RADIUS_SUB * OLTENIA_BRAWL_ENEMY_RADIUS_SUB;
     for (const o of this.units) {
@@ -2979,6 +3075,7 @@ export class World {
       unit.stubbornLeft = 0;
       unit.factionQuirkTick = MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY;
     }
+    if (unit.drunkTicks > 0 && --unit.drunkTicks === 0) this.soberUp(unit);
     if (unit.chargeCooldown > 0) unit.chargeCooldown--;
     if (unit.kind === 'stegar' && unit.quirkTick > 0) unit.quirkTick--;
     if (unit.convertCooldown > 0) unit.convertCooldown--;
@@ -3107,7 +3204,8 @@ export class World {
           if (unit.path.length === 0) unit.order = { type: 'idle' };
           break;
         }
-        if (isFighter(unit.kind) && (this.tick + unit.id) % 5 === 0) {
+        // Drunk Moldovan peasants pick fights on the way, too.
+        if ((isFighter(unit.kind) || unit.drunkTicks > 0) && (this.tick + unit.id) % 5 === 0) {
           const threat = this.nearestEnemy(
             unit,
             this.aggroRadiusFor(unit),
@@ -3294,7 +3392,7 @@ export class World {
     const r2 = PRIEST_AURA_RADIUS * PRIEST_AURA_RADIUS;
     for (const u of this.units) {
       if (u.hp <= 0 || u.id === unit.id || u.faction !== unit.faction) continue;
-      if (u.hp >= u.maxHp && u.stun === 0 && u.drink === 0) continue;
+      if (u.hp >= u.maxHp && u.stun === 0 && u.drink === 0 && u.drunkTicks === 0) continue;
       if (distSq(unit.x, unit.y, u.x, u.y) <= r2) return true;
     }
     return false;
@@ -3317,7 +3415,7 @@ export class World {
           bestMissing = missing;
         }
       }
-      if (u.stun > 0 || u.drink > 0) {
+      if (u.stun > 0 || u.drink > 0 || u.drunkTicks > 0) {
         if (!bestCleanse || d2 < bestCleanseD2 || (d2 === bestCleanseD2 && u.id < bestCleanse.id)) {
           bestCleanse = u;
           bestCleanseD2 = d2;
@@ -3338,6 +3436,7 @@ export class World {
     if (bestCleanse) {
       bestCleanse.stun = 0;
       bestCleanse.drink = 0;
+      if (bestCleanse.drunkTicks > 0) this.soberUp(bestCleanse);
       this.events.push({ type: 'cleanse', priestId: unit.id, targetId: bestCleanse.id, faction: unit.faction });
     }
   }
@@ -3405,6 +3504,8 @@ export class World {
       target.quirkTick = 0;
       target.stubbornLeft = 0;
       target.factionQuirkTick = 0;
+      target.drunkTicks = 0;
+      target.drunkNags = 0;
       target.intimidatedTicks = 0;
       if (target.kind === 'calaras') {
         target.speed = this.effectiveSpeedFor(unit.faction, 'calaras');
@@ -4753,6 +4854,8 @@ export class World {
         u.stubbornLeft,
         u.intimidatedTicks,
         u.factionQuirkTick,
+        u.drunkTicks,
+        u.drunkNags,
         u.order.type === 'convert' ? u.order.targetId : 0,
         ORDER_CODE[u.order.type],
       );

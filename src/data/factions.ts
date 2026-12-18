@@ -95,7 +95,18 @@ export interface FactionGuide {
 }
 
 /** Identifier of a #4d regional quirk line. */
-export type FactionQuirkTag = 'stubborn1' | 'stubborn2' | 'stubbornUnlock' | 'coffee' | 'brawl' | 'ciubuc' | 'intimidate' | 'inland';
+export type FactionQuirkTag =
+  | 'stubborn1'
+  | 'stubborn2'
+  | 'stubbornUnlock'
+  | 'drunk'
+  | 'drunkRefuse'
+  | 'drunkSober'
+  | 'coffee'
+  | 'brawl'
+  | 'ciubuc'
+  | 'intimidate'
+  | 'inland';
 
 export interface FactionDef {
   readonly id: FactionId;
@@ -406,7 +417,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     motto: '„Și vrei, wăi? Și vrei, wăi?”',
     guide: {
       strengths: 'Pachete ieftine: 3× Țăran pe 36 perje, 3× Răzeș, 2× Arcaș / Pușcaș dintr-o singură comandă.',
-      tradeoff: 'Țărani încăpățânați: uneori refuză ordinul — „Și vrei, wăi?”. Mai insistă de două ori și pornesc.',
+      tradeoff: 'Țărani încăpățânați: uneori refuză ordinul — „Și vrei, wăi?”. Mai insistă de două ori și pornesc. Din când în când câte unul se îmbată și umblă random pe hartă.',
       advice: 'Umple harta cu oameni, dar ridică repede case: pachetele umplu populația de trei ori mai repede.',
     },
     builtLine: 'Gata-i, wăi!',
@@ -892,6 +903,9 @@ export const FACTION_QUIRK_LINES: Readonly<Record<FactionQuirkTag, readonly stri
   stubborn1: ['Și vrei, wăi?'],
   stubborn2: ['Și, și vrei, wăi?!'],
   stubbornUnlock: ['Hai wăi, atâta mă fuți cu cursorul la cap!'],
+  drunk: ['Ei se îmbată și umblă random pe hartă!'],
+  drunkRefuse: ['Suntem razna!'],
+  drunkSober: ['Hai wăi, la muncă, că mi-a trecut!'],
   coffee: ['Poate mâine după o cafă…', 'Mâine ne apucăm…'],
   brawl: ['Cu toată lumea ne batem, vere!', 'Nu stăm patru ore pe câmp!'],
   ciubuc: ['Hai să producem ceva pentru societate!'],

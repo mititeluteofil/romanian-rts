@@ -1177,6 +1177,9 @@ export class GameSession {
           const n = event.count ?? 1;
           this.hud.toast(`Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-${n} ${n === 1 ? 'om' : 'oameni'})`, time, 5000);
         }
+        if (event.tag === 'drunk' && event.faction === this.player) {
+          this.hud.toast('Un țăran s-a îmbătat și umblă random pe hartă!', time, 5000);
+        }
         const u = this.world.getUnit(event.unitId);
         if (!u || !this.world.isUnitVisibleTo(this.player, u)) break;
         if (event.faction !== this.player && !this.nearView(u.x / SUB, u.y / SUB)) break;
