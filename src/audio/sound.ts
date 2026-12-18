@@ -45,7 +45,8 @@ export type VoiceEventKind =
   | 'chant'
   | 'convert'
   | 'blessing'
-  | 'faithCountdown';
+  | 'faithCountdown'
+  | 'quirk';
 
 export interface VoiceLineContext {
   readonly faction: FactionId;
@@ -234,6 +235,18 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
   if (ctx.kind === 'haraciRefuse') return 'common/muie-baiazid.mp3';
   if (ctx.unitKind === 'preot') return PRIEST_CLIPS[ctx.kind] ?? 'priest/select.mp3';
   const lower = ctx.text.toLowerCase();
+  // #4d stage-specific quirk clips (routine chatter keeps its random rotation below).
+  if (ctx.kind === 'quirk') {
+    if (ctx.faction === 'moldova') {
+      // TODO(voice): swap for moldova/cursorul-la-cap.mp3 once recorded (docs/voice-recording-checklist.md).
+      if (lower.includes('atâta mă fuți') || lower.includes('cursorul la cap')) return 'moldova/italia.mp3';
+      if (lower.includes('și, și vrei')) return pickDistinct(['moldova/si-vrei-2.mp3', 'moldova/si-vrei-3.mp3'], avoidClip, roll);
+      if (lower.includes('și vrei')) return 'moldova/si-vrei-1.mp3';
+    } else if (ctx.faction === 'dobrogea') {
+      if (lower.includes('modul practice')) return 'dobrogea/modul-practice.mp3';
+      if (lower.includes('prinzi regulile')) return 'dobrogea/prinzi-regulile.mp3';
+    }
+  }
   if (ctx.unitKind === 'stegar') {
     if (lower.includes('alergic')) return 'moldova/alergic.mp3';
     if (lower.includes('cap de bour')) return 'moldova/cap-de-bour.mp3';
@@ -305,6 +318,7 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
 export const UNIT_VOICE_CHANCE = 0.5;
 
 export function shouldPlayVoice(context: VoiceLineContext, roll = Math.random): boolean {
+  if (context.kind === 'quirk') return true;
   if (context.unitKind !== undefined && context.kind !== 'taunt') {
     return roll() < UNIT_VOICE_CHANCE;
   }

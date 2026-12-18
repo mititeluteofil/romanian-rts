@@ -160,7 +160,7 @@ export class SkirmishAi {
     const era = world.era[faction];
     const nursery = buildings.find((b) => b.done && world.trainable(b).includes('taran'));
     if (nursery) {
-      const coming = nursery.queue.filter((k) => k === 'taran').length;
+      const coming = world.queuedUnitsAt(nursery, 'taran');
       if (peasants.length + coming < this.tuning.wantedPeasants && world.canTrain(faction, nursery, 'taran')) {
         world.issue({ type: 'train', faction, buildingId: nursery.id, kind: 'taran' });
       }
@@ -492,7 +492,7 @@ export class SkirmishAi {
     const smecheri = fighters.filter((u) => u.kind === 'smecher').length;
     if (
       mall &&
-      smecheri + mall.queue.filter((k) => k === 'smecher').length < WANTED_SMECHERI &&
+      smecheri + world.queuedUnitsAt(mall, 'smecher') < WANTED_SMECHERI &&
       canAffordUnit('smecher') &&
       world.canTrain(faction, mall, 'smecher')
     ) {
@@ -505,7 +505,7 @@ export class SkirmishAi {
     if (
       church &&
       church.queue.length < 2 &&
-      priests + church.queue.filter((k) => k === 'preot').length < 2 &&
+      priests + world.queuedUnitsAt(church, 'preot') < 2 &&
       canAffordUnit('preot') &&
       world.canTrain(faction, church, 'preot')
     ) {
@@ -519,17 +519,17 @@ export class SkirmishAi {
     const siege = buildings.find((b) => b.kind === 'asediu' && b.done);
 
     const totalQueued =
-      (camp?.queue.length ?? 0) +
-      (range?.queue.length ?? 0) +
-      (stable?.queue.length ?? 0) +
-      (siege?.queue.length ?? 0);
+      (camp ? world.queuedUnitsAt(camp) : 0) +
+      (range ? world.queuedUnitsAt(range) : 0) +
+      (stable ? world.queuedUnitsAt(stable) : 0) +
+      (siege ? world.queuedUnitsAt(siege) : 0);
     // Keep only the next wave plus a small home guard; the army grows wave by wave.
     const cap = this.waveSize + HOME_GUARD;
     if (fighters.length + totalQueued >= cap) return;
 
     const countWithQueue = (kind: UnitKind) =>
       fighters.filter((u) => u.kind === kind).length +
-      buildings.reduce((sum, b) => sum + b.queue.filter((k) => k === kind).length, 0);
+      buildings.reduce((sum, b) => sum + world.queuedUnitsAt(b, kind), 0);
 
     const nO = countWithQueue('ostas');
     const nA = countWithQueue('arcas');
@@ -541,7 +541,7 @@ export class SkirmishAi {
     };
     const canAffordWithReserve = (kind: UnitKind) => {
       const extraWood =
-        kind === 'ostas' || (kind === 'calaras' && nC === 0 && world.tick < 1350)
+        kind === 'ostas' || (kind === 'calaras' && nC === 0)
           ? 0
           : kind === 'berbec' || kind === 'tun'
             ? siegeReserveWood
@@ -583,6 +583,8 @@ export class SkirmishAi {
     candidates.sort((a, b) => b.deficit - a.deficit);
     for (const c of candidates) {
       if (!c.b || c.b.queue.length >= 2 || c.b.researching) continue;
+      // A pack must not push the army past the wave cap (Moldova 3x Răzeș would otherwise crowd out cavalry).
+      if (fighters.length + totalQueued > 0 && fighters.length + totalQueued + world.unitBatchSize(faction, c.kind) > cap) continue;
       if (
         c.kind === 'ostas' &&
         (reserveMixedSlots || (stable && nC === 0 && nO >= 3 && hasMetalFor('calaras'))) &&

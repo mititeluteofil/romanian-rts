@@ -24,16 +24,39 @@ import {
   RAIDERS,
   type AbilityId,
   type FactionId,
+  type FactionQuirkTag,
   type UnitKind,
 } from '../data/factions';
 import {
   baseRangeSubFor,
   buildingMultiplierPercent,
   counterMultiplierPercent,
+  ARDEAL_COFFEE_EVERY,
+  ARDEAL_COFFEE_FIRST_BASE,
+  ARDEAL_COFFEE_FIRST_SPREAD,
+  ARDEAL_COFFEE_PAUSE,
   DOBROGEA_COASTAL_BONUS_PERCENT,
+  DOBROGEA_INLAND_COOLDOWN,
+  DOBROGEA_INLAND_DAMAGE_PERCENT,
+  DOBROGEA_INLAND_RADIUS_TILES,
+  INTIMIDATED_DAMAGE_PERCENT,
+  OLTENIA_BRAWL_BRUISE,
+  OLTENIA_BRAWL_CHECK_EVERY,
+  OLTENIA_BRAWL_DOUBLE_AT,
+  OLTENIA_BRAWL_ENEMY_RADIUS_SUB,
+  OLTENIA_BRAWL_MIN_IDLE,
+  OLTENIA_BRAWL_TICKS,
+  TARA_CIUBUC_ONE_IN,
+  TARA_INTIMIDATE_COOLDOWN,
+  TARA_INTIMIDATE_RADIUS_SUB,
+  TARA_INTIMIDATE_TICKS,
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
   MOLDOVA_SMOKE_INTERVAL,
+  MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY,
+  MOLDOVA_STUBBORN_ONE_IN,
+  MOLDOVA_STUBBORN_REFUSE_TICKS,
+  MOLDOVA_STUBBORN_UNLOCK_IMMUNITY,
   OLTENIA_CHARGE_BONUS_PERCENT,
   OLTENIA_CHARGE_COOLDOWN,
   POTCOAVE_SPEED_PERCENT,
@@ -48,6 +71,8 @@ import {
   unitMetalBaseCost,
   type MilitaryQuirkTag,
   type ProjectileStyle,
+  unitBatchSize,
+  unitEffectiveDef,
 } from '../data/military';
 import { PLACES } from '../data/romania';
 import { isMonumentKind, monumentProfile, type MonumentProfile } from '../data/monuments';
@@ -314,6 +339,12 @@ export interface Unit {
   chargeCooldown: number;
   /** Deterministic quirk tick counter or cooldown (smoke, avarii, or stegar metal shout). */
   quirkTick: number;
+  /** Moldova refusals still to come (0..2). */
+  stubbornLeft: number;
+  /** Ticks left of -20% outgoing damage (intimidation). */
+  intimidatedTicks: number;
+  /** #4d faction-quirk timer/cooldown (separate from `quirkTick`). */
+  factionQuirkTick: number;
 }
 
 export type UnitSnapshot = Omit<
@@ -328,6 +359,9 @@ export type UnitSnapshot = Omit<
   | 'chantTargetId'
   | 'chargeCooldown'
   | 'quirkTick'
+  | 'stubbornLeft'
+  | 'intimidatedTicks'
+  | 'factionQuirkTick'
 > & {
   readonly blessedTicks?: number;
   readonly scandalImmune?: number;
@@ -339,6 +373,9 @@ export type UnitSnapshot = Omit<
   readonly chantTargetId?: number;
   readonly chargeCooldown?: number;
   readonly quirkTick?: number;
+  readonly stubbornLeft?: number;
+  readonly intimidatedTicks?: number;
+  readonly factionQuirkTick?: number;
 };
 
 export interface FactionDebuffs {
@@ -377,6 +414,12 @@ export interface Building {
   queueFier?: number[];
   /** Sheet metal cost paid per queued unit (aligned with `queue`), for exact refund on cancel. */
   queueTabla?: number[];
+  /** Units spawned per queued slot (aligned with `queue`). */
+  queueBatch?: number[];
+  /** Food paid per queued slot (aligned with `queue`), for exact refund on cancel. */
+  queuePrune?: number[];
+  /** Wood paid per queued slot (aligned with `queue`), for exact refund on cancel. */
+  queueLemn?: number[];
   trainLeft: number;
   /** Cazan / Uzină: ticks left on the current batch, 0 when idle. */
   distillLeft: number;
@@ -400,13 +443,16 @@ export interface Building {
 
 export type BuildingSnapshot = Omit<
   Building,
-  'faithTick' | 'monumentTick' | 'queueCredinta' | 'queueFier' | 'queueTabla'
+  'faithTick' | 'monumentTick' | 'queueCredinta' | 'queueFier' | 'queueTabla' | 'queueBatch' | 'queuePrune' | 'queueLemn'
 > & {
   readonly faithTick?: number;
   readonly monumentTick?: number;
   readonly queueCredinta?: readonly number[];
   readonly queueFier?: readonly number[];
   readonly queueTabla?: readonly number[];
+  readonly queueBatch?: readonly number[];
+  readonly queuePrune?: readonly number[];
+  readonly queueLemn?: readonly number[];
 };
 
 type UnitIds = readonly number[];
@@ -481,6 +527,7 @@ export type SimEvent =
       readonly projectile?: ProjectileStyle;
     }
   | { readonly type: 'militaryQuirk'; readonly faction: FactionId; readonly unitId: number; readonly tag: MilitaryQuirkTag }
+  | { readonly type: 'factionQuirk'; readonly faction: FactionId; readonly unitId: number; readonly tag: FactionQuirkTag; readonly count?: number }
   | { readonly type: 'died'; readonly unitId: number; readonly faction: FactionId; readonly x: number; readonly y: number; readonly kind?: UnitKind }
   | { readonly type: 'destroyed'; readonly buildingId: number; readonly faction: FactionId }
   | { readonly type: 'era'; readonly faction: FactionId; readonly era: number }
@@ -539,6 +586,7 @@ export interface WorldOptions {
 
 export interface WorldSnapshot {
   readonly version: 1;
+  readonly olteniaBrawlTick?: number;
   readonly seed: number;
   readonly haraciOn: boolean;
   readonly peaceful?: boolean;
@@ -641,6 +689,8 @@ export class World {
   /** How the match was won. */
   winReason: 'conquest' | 'faith' | 'campaign' | null = null;
   tick = 0;
+  /** Oltenia idle-brawl accumulator (ticks), see stepOlteniaBrawl. */
+  olteniaBrawlTick = 0;
 
   /** Building id occupying each tile, 0 if none. */
   private readonly occupant: Int32Array;
@@ -680,6 +730,7 @@ export class World {
     this.ensureFog();
     return {
       version: 1,
+      olteniaBrawlTick: this.olteniaBrawlTick,
       seed: this.seed,
       haraciOn: this.haraciOn,
       peaceful: this.peaceful,
@@ -723,6 +774,9 @@ export class World {
         queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
         queueFier: b.queueFier ? [...b.queueFier] : undefined,
         queueTabla: b.queueTabla ? [...b.queueTabla] : undefined,
+        queueBatch: b.queueBatch ? [...b.queueBatch] : undefined,
+        queuePrune: b.queuePrune ? [...b.queuePrune] : undefined,
+        queueLemn: b.queueLemn ? [...b.queueLemn] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -787,6 +841,7 @@ export class World {
       }
     }
     world.tick = snap.tick;
+    world.olteniaBrawlTick = snap.olteniaBrawlTick ?? 0;
     world.nextId = snap.nextId;
     world.winner = snap.winner;
     world.winReason = snap.winReason ?? (snap.winner !== null ? 'conquest' : null);
@@ -829,6 +884,9 @@ export class World {
         chantTargetId: u.chantTargetId ?? 0,
         chargeCooldown: u.chargeCooldown ?? 0,
         quirkTick: u.quirkTick ?? 0,
+        stubbornLeft: u.stubbornLeft ?? 0,
+        intimidatedTicks: u.intimidatedTicks ?? 0,
+        factionQuirkTick: u.factionQuirkTick ?? 0,
         path: [...u.path],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
@@ -845,6 +903,9 @@ export class World {
         queueCredinta: b.queueCredinta ? [...b.queueCredinta] : undefined,
         queueFier: b.queueFier ? [...b.queueFier] : undefined,
         queueTabla: b.queueTabla ? [...b.queueTabla] : undefined,
+        queueBatch: b.queueBatch ? [...b.queueBatch] : undefined,
+        queuePrune: b.queuePrune ? [...b.queuePrune] : undefined,
+        queueLemn: b.queueLemn ? [...b.queueLemn] : undefined,
         rally: b.rally ? { ...b.rally } : null,
         garrison: (b.garrison ?? []).map((g) => ({
           ...g,
@@ -1258,7 +1319,7 @@ export class World {
     faction: FactionId,
     kind: UnitKind,
   ): { prune: number; lemn: number; credinta: number; fier: number; tabla: number } {
-    const def = FACTIONS[faction].units[kind];
+    const def = unitEffectiveDef(faction, kind, this.era[faction]);
     let costPrune = def.costPrune;
     let costLemn = def.costLemn;
     if (faction === 'tara' && kind === 'calaras' && this.era[faction] >= LAST_ERA) {
@@ -1295,7 +1356,7 @@ export class World {
   }
 
   trainTime(faction: FactionId, kind: UnitKind): number {
-    const base = FACTIONS[faction].units[kind].trainTicks;
+    const base = unitEffectiveDef(faction, kind, this.era[faction]).trainTicks;
     let ticks = Math.ceil((base * ERAS[this.era[faction]]!.trainTimePercent) / 100);
     if (kind === 'smecher') {
       const discount = Math.min(90, this.monumentSum(faction, (p) => p.smecherTrainDiscountPercent));
@@ -1435,14 +1496,30 @@ export class World {
       stock.credinta >= cost.credinta &&
       stock.fier >= cost.fier &&
       stock.tabla >= cost.tabla &&
-      this.unitCount(faction) + this.queuedUnits(faction) < this.unitCap(faction)
+      this.unitCount(faction) + this.queuedUnits(faction) + this.unitBatchSize(faction, wanted) <= this.unitCap(faction)
     );
   }
 
-  private queuedUnits(faction: FactionId): number {
+  /** Units waiting in `building`'s queue, packs counted fully; optionally only of `kind`. */
+  queuedUnitsAt(building: Building, kind?: UnitKind): number {
+    const batches =
+      building.queueBatch && building.queueBatch.length === building.queue.length ? building.queueBatch : undefined;
     let n = 0;
-    for (const b of this.buildings) if (b.faction === faction) n += b.queue.length;
+    for (let i = 0; i < building.queue.length; i++) {
+      if (kind === undefined || building.queue[i] === kind) n += batches?.[i] ?? 1;
+    }
     return n;
+  }
+
+  queuedUnits(faction: FactionId): number {
+    let n = 0;
+    for (const b of this.buildings) if (b.faction === faction) n += this.queuedUnitsAt(b);
+    return n;
+  }
+
+  /** Units one queued slot of `kind` will spawn for `faction` right now. */
+  unitBatchSize(faction: FactionId, kind: UnitKind): number {
+    return unitBatchSize(faction, kind, this.era[faction]);
   }
 
   /** Whether the faction can start moving into the next era. */
@@ -1569,7 +1646,7 @@ export class World {
     kind: UnitKind = 'taran',
     back?: { readonly id: number; readonly hp: number; readonly maxHp: number },
   ): Unit {
-    const def = FACTIONS[faction].units[kind];
+    const def = unitEffectiveDef(faction, kind, this.era[faction]);
     const x = tx * SUB + HALF;
     const y = ty * SUB + HALF;
     let maxHp = back?.maxHp ?? def.hp;
@@ -1579,8 +1656,9 @@ export class World {
       maxHp += gain;
       hp += gain;
     }
+    const id = back?.id ?? this.nextId++;
     const unit: Unit = {
-      id: back?.id ?? this.nextId++,
+      id,
       faction,
       kind,
       x,
@@ -1613,6 +1691,10 @@ export class World {
       chantTargetId: 0,
       chargeCooldown: 0,
       quirkTick: 0,
+      stubbornLeft: 0,
+      intimidatedTicks: 0,
+      factionQuirkTick:
+        faction === 'ardeal' && kind === 'taran' ? ARDEAL_COFFEE_FIRST_BASE + ((id * 37) % ARDEAL_COFFEE_FIRST_SPREAD) : 0,
     };
     this.units.push(unit);
     this.markFogDirty(faction);
@@ -1811,6 +1893,7 @@ export class World {
     for (const unit of this.units) this.stepUnit(unit);
     // Snapshot: a unit trained this tick starts acting next tick.
     for (const building of [...this.buildings]) this.stepBuilding(building);
+    if (!this.peaceful && this.tick % OLTENIA_BRAWL_CHECK_EVERY === 0) this.stepOlteniaBrawl();
     this.removeDead();
     for (const faction of PLAYABLE_FACTION_IDS) {
       if (this.buff[faction] > 0) this.buff[faction]--;
@@ -1871,7 +1954,7 @@ export class World {
   private apply(command: Command): void {
     switch (command.type) {
       case 'move':
-        this.orderMove(this.ownUnits(command.faction, command.unitIds), command.tx, command.ty);
+        this.orderMove(this.obedient(this.ownUnits(command.faction, command.unitIds)), command.tx, command.ty);
         break;
       case 'act':
         this.applyAct(command);
@@ -1913,6 +1996,11 @@ export class World {
         building.queueCredinta = pushQueuePaid(building.queueCredinta, queueLen, cost.credinta);
         building.queueFier = pushQueuePaid(building.queueFier, queueLen, cost.fier);
         building.queueTabla = pushQueuePaid(building.queueTabla, queueLen, cost.tabla);
+        // #4d: record the exact pack and food/wood paid; pre-#4d slots were single units at today's price.
+        const faction = command.faction;
+        building.queueBatch = pushQueuePaid(building.queueBatch, queueLen, this.unitBatchSize(faction, kind), 1);
+        building.queuePrune = pushQueuePaid(building.queuePrune, queueLen, cost.prune, (i) => this.unitCost(faction, building.queue[i]!).prune);
+        building.queueLemn = pushQueuePaid(building.queueLemn, queueLen, cost.lemn, (i) => this.unitCost(faction, building.queue[i]!).lemn);
         building.queue.push(kind);
         break;
       }
@@ -1974,9 +2062,42 @@ export class World {
     }
   }
 
-  private applyAct(command: Extract<Command, { type: 'act' }>): void {
-    const units = this.ownUnits(command.faction, command.unitIds);
+  /**
+   * #4d Moldova „Și vrei, wăi?”: a direct order to a Moldovan peasant may be refused twice before he gives in.
+   * Rolls `this.rng` only while applying commands (like bribe/rezolva), in ownUnits() id order, so lockstep peers agree.
+   * Returns whether the peasant obeys this order.
+   */
+  private checkMoldovaStubborn(unit: Unit): boolean {
+    if (unit.faction !== 'moldova' || unit.kind !== 'taran' || unit.hp <= 0) return true;
+    if (unit.stubbornLeft === 2) {
+      unit.stubbornLeft = 1;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_REFUSE_TICKS;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubborn2' });
+      return false;
+    }
+    if (unit.stubbornLeft === 1) {
+      unit.stubbornLeft = 0;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_UNLOCK_IMMUNITY;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubbornUnlock' });
+      return true;
+    }
+    if (unit.factionQuirkTick === 0 && this.tick > 0 && this.rng.int(MOLDOVA_STUBBORN_ONE_IN) === 0) {
+      unit.stubbornLeft = 2;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_REFUSE_TICKS;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubborn1' });
+      return false;
+    }
+    return true;
+  }
+
+  private obedient(units: Unit[]): Unit[] {
+    return units.filter((u) => this.checkMoldovaStubborn(u));
+  }
+
+  private applyAct(command: Extract<Command, { type: 'act' }>, fromRally = false): void {
     const kind = this.describeTarget(command.faction, command.tx, command.ty);
+    const all = this.ownUnits(command.faction, command.unitIds);
+    const units = fromRally || kind === 'garrison' ? all : this.obedient(all);
     const building = this.buildingAt(command.tx, command.ty);
     if (kind === 'attack' && building) {
       for (const unit of units) this.orderAttack(unit, building.id);
@@ -2101,7 +2222,7 @@ export class World {
         });
       }
     }
-    for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, building);
+    for (const unit of this.obedient(this.ownUnits(command.faction, command.unitIds))) this.orderBuild(unit, building);
   }
 
   private isTileReachable(unit: Unit, goalIdx: number): boolean {
@@ -2129,7 +2250,7 @@ export class World {
     if (placed.length > 0) {
       const candidates =
         placed.length > 1 ? [placed[0]!, placed[placed.length - 1]!, ...placed.slice(1, -1)] : placed;
-      for (const unit of this.ownUnits(command.faction, command.unitIds)) {
+      for (const unit of this.obedient(this.ownUnits(command.faction, command.unitIds))) {
         const taken = this.unitDestinations(unit.id);
         let chosen: Building | undefined;
         for (const b of candidates) {
@@ -2163,11 +2284,14 @@ export class World {
     const paidCredinta = popQueuePaid(building.queueCredinta, queueLen);
     const paidFier = popQueuePaid(building.queueFier, queueLen);
     const paidTabla = popQueuePaid(building.queueTabla, queueLen);
+    const paidPrune = popQueuePaid(building.queuePrune, queueLen);
+    const paidLemn = popQueuePaid(building.queueLemn, queueLen);
+    popQueuePaid(building.queueBatch, queueLen);
     const kind = building.queue.pop();
     if (!kind) return;
     const cost = this.unitCost(faction, kind);
-    this.stock[faction].prune += cost.prune;
-    this.stock[faction].lemn += cost.lemn;
+    this.stock[faction].prune += paidPrune ?? cost.prune;
+    this.stock[faction].lemn += paidLemn ?? cost.lemn;
     this.stock[faction].credinta += paidCredinta ?? cost.credinta;
     this.stock[faction].fier += paidFier ?? cost.fier;
     this.stock[faction].tabla += paidTabla ?? cost.tabla;
@@ -2792,6 +2916,50 @@ export class World {
 
   // --- Per-tick behaviour -----------------------------------------------------
 
+  /** #4d: Oltenians idling together too long start a "friendly" brawl (removeDead emits the deaths). */
+  private stepOlteniaBrawl(): void {
+    const idle = this.courtOf('oltenia')
+      ? this.units.filter(
+          (u) =>
+            u.faction === 'oltenia' &&
+            u.hp > 0 &&
+            isFighter(u.kind) &&
+            u.order.type === 'idle' &&
+            u.stun === 0 &&
+            u.drink === 0 &&
+            u.bowPause === 0 &&
+            u.expires === 0,
+        )
+      : [];
+    if (idle.length < OLTENIA_BRAWL_MIN_IDLE || this.olteniaEnemyNear(idle)) {
+      this.olteniaBrawlTick = 0;
+      return;
+    }
+    this.olteniaBrawlTick += OLTENIA_BRAWL_CHECK_EVERY;
+    if (this.olteniaBrawlTick < OLTENIA_BRAWL_TICKS) return;
+    this.olteniaBrawlTick = 0;
+    idle.sort((a, b) => a.hp - b.hp || a.id - b.id);
+    const toDrop = idle.length >= OLTENIA_BRAWL_DOUBLE_AT ? 2 : 1;
+    for (let i = 0; i < toDrop; i++) idle[i]!.hp = 0;
+    const buddy = idle[toDrop]!;
+    buddy.hp = Math.max(1, buddy.hp - OLTENIA_BRAWL_BRUISE);
+    const winner = idle[idle.length - 1]!;
+    this.events.push({ type: 'factionQuirk', faction: 'oltenia', unitId: winner.id, tag: 'brawl', count: toDrop });
+  }
+
+  private olteniaEnemyNear(units: readonly Unit[]): boolean {
+    const r2 = OLTENIA_BRAWL_ENEMY_RADIUS_SUB * OLTENIA_BRAWL_ENEMY_RADIUS_SUB;
+    for (const o of this.units) {
+      if (o.hp <= 0 || !this.areHostile('oltenia', o.faction)) continue;
+      for (const u of units) if (distSq(u.x, u.y, o.x, o.y) <= r2) return true;
+    }
+    for (const b of this.buildings) {
+      if (b.hp <= 0 || !this.areHostile('oltenia', b.faction)) continue;
+      for (const u of units) if (this.reachSq(u, { building: b }) <= r2) return true;
+    }
+    return false;
+  }
+
   private stepUnit(unit: Unit): void {
     unit.prevX = unit.x;
     unit.prevY = unit.y;
@@ -2803,6 +2971,14 @@ export class World {
       return;
     }
     if (unit.cooldown > 0) unit.cooldown--;
+    // #4d faction-quirk timers keep ticking while drinking, stunned or bowing.
+    if (unit.factionQuirkTick > 0) unit.factionQuirkTick--;
+    if (unit.intimidatedTicks > 0) unit.intimidatedTicks--;
+    if (unit.stubbornLeft > 0 && unit.factionQuirkTick === 0) {
+      // Nobody nagged him again within 3.5s: he calms down by himself (keeps SkirmishAi economies moving).
+      unit.stubbornLeft = 0;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY;
+    }
     if (unit.chargeCooldown > 0) unit.chargeCooldown--;
     if (unit.kind === 'stegar' && unit.quirkTick > 0) unit.quirkTick--;
     if (unit.convertCooldown > 0) unit.convertCooldown--;
@@ -2832,6 +3008,19 @@ export class World {
       unit.bowPause--;
       unit.chantLeft = 0;
       unit.chantTargetId = 0;
+      return;
+    }
+    if (
+      unit.faction === 'ardeal' &&
+      unit.kind === 'taran' &&
+      unit.factionQuirkTick === 0 &&
+      (unit.order.type === 'gather' || unit.order.type === 'build') &&
+      unit.order.phase === 'working'
+    ) {
+      // „Poate mâine după o cafă…” — a 2.5s breather every 50s of work.
+      unit.bowPause = ARDEAL_COFFEE_PAUSE;
+      unit.factionQuirkTick = ARDEAL_COFFEE_EVERY;
+      this.events.push({ type: 'factionQuirk', faction: 'ardeal', unitId: unit.id, tag: 'coffee' });
       return;
     }
     if (unit.kind === 'calaras' && this.era[unit.faction] >= LAST_ERA) {
@@ -3214,6 +3403,9 @@ export class World {
       target.bowPause = PRIEST_CONVERT_BOW_PAUSE;
       target.expires = 0;
       target.quirkTick = 0;
+      target.stubbornLeft = 0;
+      target.factionQuirkTick = 0;
+      target.intimidatedTicks = 0;
       if (target.kind === 'calaras') {
         target.speed = this.effectiveSpeedFor(unit.faction, 'calaras');
       }
@@ -3414,6 +3606,36 @@ export class World {
     const victim = (target.unit ?? target.building).faction;
     if (isRival(attacker.faction, victim)) damage = Math.floor((damage * RIVAL_DAMAGE_PERCENT) / 100);
     if (this.hasEnemySmecherNearby(attacker)) damage = Math.max(1, Math.floor((damage * 4) / 5));
+    // #4d: an intimidated attacker hits 20% softer.
+    if (attacker.intimidatedTicks > 0) damage = Math.max(1, Math.floor((damage * INTIMIDATED_DAMAGE_PERCENT) / 100));
+    // #4d Dobrogea: far from water, fords and bridges the sailors fight homesick.
+    if (
+      attacker.faction === 'dobrogea' &&
+      isFighter(attacker.kind) &&
+      !this.unitNearTerrain(
+        attacker,
+        DOBROGEA_INLAND_RADIUS_TILES,
+        (idx, t) => t === Terrain.Water || t === Terrain.Ford || this.map.bridge[idx] === 1,
+      )
+    ) {
+      damage = Math.max(1, Math.floor((damage * DOBROGEA_INLAND_DAMAGE_PERCENT) / 100));
+      if (attacker.factionQuirkTick === 0) {
+        attacker.factionQuirkTick = DOBROGEA_INLAND_COOLDOWN;
+        this.events.push({ type: 'factionQuirk', faction: 'dobrogea', unitId: attacker.id, tag: 'inland' });
+      }
+    }
+    // #4d Țara „Bagă sabia-n teacă!”: the first blow in 12s cows every enemy within 3.5 tiles for 4s.
+    if (attacker.faction === 'tara' && isFighter(attacker.kind) && attacker.factionQuirkTick === 0) {
+      attacker.factionQuirkTick = TARA_INTIMIDATE_COOLDOWN;
+      const r2 = TARA_INTIMIDATE_RADIUS_SUB * TARA_INTIMIDATE_RADIUS_SUB;
+      for (const eu of this.units) {
+        if (eu.hp <= 0 || !this.areHostile('tara', eu.faction)) continue;
+        if (distSq(attacker.x, attacker.y, eu.x, eu.y) <= r2) {
+          eu.intimidatedTicks = Math.max(eu.intimidatedTicks, TARA_INTIMIDATE_TICKS);
+        }
+      }
+      this.events.push({ type: 'factionQuirk', faction: 'tara', unitId: attacker.id, tag: 'intimidate' });
+    }
     attacker.cooldown = attacker.attackCooldown;
 
     const profile = MILITARY_CLASS_PROFILE[attacker.kind];
@@ -3769,10 +3991,13 @@ export class World {
       if (this.hasTech(unit.faction, 'acatist_recolta')) rate = Math.floor((rate * 120) / 100);
       const gatherBonus = this.monumentSum(unit.faction, (p) => p.gatherBonusPercent);
       if (gatherBonus > 0) rate = Math.floor((rate * (100 + gatherBonus)) / 100);
+      const factionRate = FACTIONS[unit.faction].gatherRatePercent ?? 100;
+      if (factionRate !== 100) rate = Math.floor((rate * factionRate) / 100);
       order.work -= rate;
       if (order.work > 0) return;
       const carry =
         CARRY +
+        (FACTIONS[unit.faction].carryBonus ?? 0) +
         (this.hasTech(unit.faction, 'topor') ? 2 : 0) +
         this.monumentSum(unit.faction, (p) => p.carryBonus);
       let amount = carry;
@@ -3798,6 +4023,10 @@ export class World {
     if (!depot || !this.isAdjacent(depot, this.tileOf(unit))) {
       unit.order = { type: 'idle' };
       return;
+    }
+    if (unit.carryAmount > 0 && unit.faction === 'tara' && this.rng.int(TARA_CIUBUC_ONE_IN) === 0) {
+      this.stock.tara[unit.carryKind] += 1; // „Hai să producem ceva pentru societate!”
+      this.events.push({ type: 'factionQuirk', faction: 'tara', unitId: unit.id, tag: 'ciubuc' });
     }
     this.stock[unit.faction][unit.carryKind] += unit.carryAmount;
     unit.carryAmount = 0;
@@ -3991,34 +4220,36 @@ export class World {
         shiftQueuePaid(building.queueCredinta, queueLen);
         shiftQueuePaid(building.queueFier, queueLen);
         shiftQueuePaid(building.queueTabla, queueLen);
+        shiftQueuePaid(building.queuePrune, queueLen);
+        shiftQueuePaid(building.queueLemn, queueLen);
+        // The pack paid for at enqueue time (legacy pre-#4d slots: single units).
+        const batch = shiftQueuePaid(building.queueBatch, queueLen) ?? 1;
         const kind = building.queue.shift()!;
-        // Step out onto a free tile, not onto somebody's head.
+        // Step out onto free tiles, not onto somebody's head.
         const taken = new Set<number>();
         for (const u of this.units) taken.add(this.tileOf(u));
-        const spot = nearestPassable(
-          this.map,
-          building.tx + (def.size >> 1),
-          building.ty + def.size,
-          taken,
-          factionCode(building.faction),
-        );
-        if (spot !== -1) {
+        const peasantIds: number[] = [];
+        const fighters: Unit[] = [];
+        for (let n = 0; n < batch; n++) {
+          const spot = nearestPassable(
+            this.map,
+            building.tx + (def.size >> 1),
+            building.ty + def.size,
+            taken,
+            factionCode(building.faction),
+          );
+          if (spot === -1) break; // no room: as before #4d, whatever cannot step out is lost
+          taken.add(spot);
           const sx = spot % this.map.width;
           const unit = this.spawnUnit(building.faction, sx, (spot - sx) / this.map.width, kind);
           this.events.push({ type: 'trained', unitId: unit.id });
-          if (building.rally) {
-            if (unit.kind === 'taran') {
-              this.applyAct({
-                type: 'act',
-                faction: building.faction,
-                unitIds: [unit.id],
-                tx: building.rally.tx,
-                ty: building.rally.ty,
-              });
-            } else {
-              this.orderAttackMove([unit], building.rally.tx, building.rally.ty);
-            }
-          }
+          if (unit.kind === 'taran') peasantIds.push(unit.id);
+          else fighters.push(unit);
+        }
+        if (building.rally) {
+          const { tx, ty } = building.rally;
+          if (peasantIds.length > 0) this.applyAct({ type: 'act', faction: building.faction, unitIds: peasantIds, tx, ty }, true);
+          if (fighters.length > 0) this.orderAttackMove(fighters, tx, ty);
         }
         const next = building.queue[0];
         building.trainLeft = next ? this.trainTime(building.faction, next) : 0;
@@ -4495,6 +4726,7 @@ export class World {
       );
     }
     values.push(this.fog.exploredChecksum());
+    values.push(this.olteniaBrawlTick);
     for (const u of this.units) {
       values.push(
         u.id,
@@ -4518,6 +4750,9 @@ export class World {
         u.chantTargetId,
         u.chargeCooldown,
         u.quirkTick,
+        u.stubbornLeft,
+        u.intimidatedTicks,
+        u.factionQuirkTick,
         u.order.type === 'convert' ? u.order.targetId : 0,
         ORDER_CODE[u.order.type],
       );
@@ -4546,6 +4781,10 @@ export class World {
       if (b.queueTabla && b.queueTabla.length > 0) {
         for (const t of b.queueTabla) values.push(t);
       }
+      for (const arr of [b.queueBatch, b.queuePrune, b.queueLemn]) {
+        values.push(arr?.length ?? 0);
+        if (arr) for (const v of arr) values.push(v);
+      }
       if (b.garrison && b.garrison.length > 0) {
         values.push(b.garrison.length);
         for (const g of b.garrison) values.push(g.hp);
@@ -4555,15 +4794,21 @@ export class World {
   }
 }
 
-function pushQueuePaid(arr: number[] | undefined, queueLen: number, amount: number): number[] {
+function pushQueuePaid(
+  arr: number[] | undefined,
+  queueLen: number,
+  amount: number,
+  fill: number | ((index: number) => number) = 0,
+): number[] {
   const target = arr ?? [];
-  while (target.length < queueLen) target.push(0);
+  // Pre-#4d saves may lack an array for slots queued earlier: pad them first.
+  while (target.length < queueLen) target.push(typeof fill === 'number' ? fill : fill(target.length));
   target.push(amount);
   return target;
 }
 
-function shiftQueuePaid(arr: number[] | undefined, queueLen: number): void {
-  if (arr && arr.length === queueLen) arr.shift();
+function shiftQueuePaid(arr: number[] | undefined, queueLen: number): number | undefined {
+  return arr && arr.length === queueLen ? arr.shift() : undefined;
 }
 
 function popQueuePaid(arr: number[] | undefined, queueLen: number): number | undefined {

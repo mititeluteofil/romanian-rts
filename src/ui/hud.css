@@ -1180,7 +1180,11 @@ body {
   margin-top: 14px;
 }
 
-#menu-factions button {
+#menu-factions .faction-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   padding: 12px 14px;
   border-radius: 12px;
   font: inherit;
@@ -1198,29 +1202,89 @@ body {
     filter 140ms ease;
 }
 
-#menu-factions button:hover {
+#menu-factions .faction-head:hover {
   border-color: var(--gold);
   filter: brightness(1.08);
   transform: translateY(-1px);
 }
 
-#menu-factions button strong {
-  display: block;
+#menu-factions .faction-head strong {
+  flex: 1;
+  min-width: 0;
   font-size: 17px;
 }
 
-#menu-factions button em {
-  display: block;
-  margin: 4px 0;
+#menu-factions .faction-card.selected .faction-head {
+  border-color: var(--gold);
+}
+
+#menu-factions .faction-pill {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #2b2208;
+  background: var(--gold);
+}
+
+#menu-factions .faction-chevron {
+  flex: none;
+  width: 1.2em;
+  text-align: center;
+  font-size: 14px;
+  opacity: 0.85;
+}
+
+#menu-factions .hidden {
+  display: none;
+}
+
+#menu-factions .faction-details {
+  margin: 0 2px;
+  padding: 10px 12px 12px;
   font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  background: rgba(20, 26, 16, 0.85);
+  border: 1px solid var(--edge);
+  border-top: none;
+  border-radius: 0 0 12px 12px;
+}
+
+#menu-factions .faction-details em {
+  display: block;
+  margin-bottom: 6px;
   color: #ffe082;
 }
 
-#menu-factions button span {
-  display: block;
-  font-size: 12px;
-  line-height: 1.42;
-  opacity: 0.88;
+#menu-factions .faction-details p {
+  margin: 4px 0;
+  opacity: 0.92;
+}
+
+#menu-factions .faction-details b {
+  color: var(--gold);
+}
+
+#btn-start-solo {
+  width: 100%;
+  margin-top: 12px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 700;
+  color: #fff8df;
+  background: linear-gradient(180deg, #b8831f, #7c5410);
+  border: 1px solid var(--gold);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: filter 130ms ease;
+}
+
+#btn-start-solo:hover {
+  filter: brightness(1.1);
 }
 
 #menu-mode,
@@ -1537,6 +1601,7 @@ body {
 }
 
 #menu-box.campaign-mode #menu-factions,
+#menu-box.campaign-mode #btn-start-solo,
 #menu-box.campaign-mode #menu-continue,
 #menu-box.campaign-mode #menu-intro,
 #menu-box.campaign-mode #menu-mode,
@@ -1662,6 +1727,7 @@ body {
 /* While in the multiplayer panel the solo-only parts step aside; guests also
    lose the match settings, which belong to the host. */
 #menu-box.mp-mode #menu-factions,
+#menu-box.mp-mode #btn-start-solo,
 #menu-box.mp-mode #menu-continue,
 #menu-box.mp-mode #menu-intro,
 #menu-box.mp-mode #btn-mp-open,

@@ -1,6 +1,7 @@
 import type { Difficulty } from './ai/skirmish';
 import { SoundEngine } from './audio/sound';
 import { getCampaignMission, type CampaignMissionDef, type CampaignMissionId } from './data/campaign';
+import { CHURCHES } from './data/churches';
 import { FACTIONS, PLAYABLE_FACTION_IDS, type FactionId } from './data/factions';
 import type { CommandSink } from './net/lockstep';
 import { GameSession } from './render/GameSession';
@@ -23,6 +24,8 @@ const sound = new SoundEngine();
 let activeSession: GameSession | null = null;
 let activeExit: (() => void) | null = null;
 let selectedDifficulty: Difficulty = 'normal';
+let selectedFaction: FactionId = 'ardeal';
+let expandedFaction: FactionId | null = null;
 
 function launch(options: {
   player: FactionId;
@@ -208,32 +211,95 @@ function showMenu(): void {
   const mapLarge = document.getElementById('menu-map-large') as HTMLInputElement | null;
   if (!list) return;
   list.replaceChildren();
+  expandedFaction = null;
+  const startBtn = document.getElementById('btn-start-solo') as HTMLButtonElement | null;
+  interface Card {
+    readonly id: FactionId;
+    readonly card: HTMLElement;
+    readonly head: HTMLButtonElement;
+    readonly pill: HTMLElement;
+    readonly chevron: HTMLElement;
+    readonly details: HTMLElement;
+  }
+  const cards: Card[] = [];
+  const syncAccordion = (): void => {
+    for (const c of cards) {
+      const selected = c.id === selectedFaction;
+      const expanded = c.id === expandedFaction;
+      c.card.classList.toggle('selected', selected);
+      c.head.setAttribute('aria-pressed', String(selected));
+      c.head.setAttribute('aria-expanded', String(expanded));
+      c.pill.classList.toggle('hidden', !selected);
+      c.chevron.textContent = expanded ? '▴' : '▾';
+      c.details.classList.toggle('hidden', !expanded);
+    }
+    if (startBtn) startBtn.textContent = `Începe partida (${FACTIONS[selectedFaction].name})`;
+  };
   for (const id of PLAYABLE_FACTION_IDS) {
     const faction = FACTIONS[id];
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.style.setProperty('--faction', `#${faction.color.toString(16).padStart(6, '0')}`);
-    const add = (tag: string, text: string): void => {
-      const el = document.createElement(tag);
-      el.textContent = text;
-      button.appendChild(el);
+    const card = document.createElement('div');
+    card.className = 'faction-card';
+    card.style.setProperty('--faction', `#${faction.color.toString(16).padStart(6, '0')}`);
+
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'faction-head';
+    head.dataset.faction = id;
+    head.setAttribute('aria-controls', `faction-details-${id}`);
+    const name = document.createElement('strong');
+    name.textContent = faction.name;
+    const pill = document.createElement('span');
+    pill.className = 'faction-pill';
+    pill.textContent = 'ALES';
+    const chevron = document.createElement('span');
+    chevron.className = 'faction-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    head.append(name, pill, chevron);
+
+    const details = document.createElement('div');
+    details.className = 'faction-details hidden';
+    details.id = `faction-details-${id}`;
+    const motto = document.createElement('em');
+    motto.textContent = faction.motto;
+    details.appendChild(motto);
+    const row = (label: string, text: string): void => {
+      const p = document.createElement('p');
+      const b = document.createElement('b');
+      b.textContent = `${label} `;
+      p.append(b, text);
+      details.appendChild(p);
     };
-    add('strong', faction.name);
-    add('em', faction.motto);
-    add('span', `${faction.ability.name}: ${faction.ability.description}`);
-    button.addEventListener('click', () => {
-      const isLarge = Boolean(mapLarge?.checked);
-      const nickname = saveNickname(nickInput?.value);
+    row('Pachete & Economie:', faction.guide.strengths);
+    row('Atenție — Balans & Glumă:', faction.guide.tradeoff);
+    row('Putere & Biserică:', `${faction.ability.name} — ${faction.ability.description} · Biserică: ${CHURCHES[id].name}`);
+    row('Sfat:', faction.guide.advice);
+
+    head.addEventListener('click', () => {
+      if (expandedFaction === id) {
+        expandedFaction = null;
+      } else {
+        selectedFaction = id;
+        expandedFaction = id;
+      }
+      syncAccordion();
+    });
+    card.append(head, details);
+    list.appendChild(card);
+    cards.push({ id, card, head, pill, chevron, details });
+  }
+  syncAccordion();
+  if (startBtn) {
+    // Assigned (not addEventListener): showMenu runs again on every return to the menu.
+    startBtn.onclick = () => {
       launch({
-        player: id,
-        nickname,
+        player: selectedFaction,
+        nickname: saveNickname(nickInput?.value),
         peaceful: peace?.checked ?? false,
         difficulty: selectedDifficulty,
-        mapScale: isLarge ? 3 : 1.5,
+        mapScale: mapLarge?.checked ? 3 : 1.5,
         includeOltenia: true,
       });
-    });
-    list.appendChild(button);
+    };
   }
 }
 

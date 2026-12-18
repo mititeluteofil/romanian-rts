@@ -12,12 +12,12 @@
 - [x] **#4a Expanded Military Roster & Combat Triangle (`Poligon`, `Grajd` / `Service Auto`, `Atelier de asediu`, Era unit evolutions & `MAX_UNIT_CAP` raised to `72`/`84`)** *(PR #12, `1cfb4d5`)*
 - [x] **#4b-1 3-State Fog of War, Church *Vedenie* Charm, *Cronica* Joke Queue & Fog Shroud Perf Fix** *(PR #13 `bbc813e`, PR #14 `5895797`)*
 - [x] **#4b-2 Satirical Campaign (7 Missions)** *(PR #15, `7f7752a` — deterministic `CampaignRunner`, symmetric diplomacy hooks, campaign menu/HUD/save, 19 extracted core voice clips + `docs/voice-recording-checklist.md`)*
+- [x] **#4c Metal Industry (`Fier`, `Mină de fier` / `Centru de Fier Vechi`, `Tablă`, `Uzină`)** *(PR #16, `9bba1c0` — auto-extracting `Fier` with mountain bonus + `Uzină` smelting `Tablă` cap `40`, `Cincinalul în 4 ani`, Era-aware costs & refunds, AI & M6-M7 balance, sprites/VFX, progressive HUD)*
 
-### In Progress (Design Spec on `feat/metal-industry`)
-- [ ] **#4c Metal Industry (`Fier`, `Mină de fier` / `Centru de Fier Vechi`, `Tablă`, `Uzină`)** — side-step before #8; auto-extracting iron + `Uzină` smelting (`Fier + lemn → Tablă`) for `Pușcaș`, `Tun`, `Buldozer`, Era 4 Cars, `Bloc`, and `Mall` (see `docs/superpowers/specs/2026-12-17-metal-industry-design.md` & `docs/adr/0001-metal-industry-auto-vs-staffed.md`)
+### In Progress (Design Spec on `feat/regional-asymmetry`)
+- [ ] **#4d Asimetrie Regională & Pachete de Unități (stil AoE3)** — AoE3-inspired balanced pack spawning (`3×`/`2×` vs elite *Gospodar*), voice-backed comedic trade-offs for all 5 principalities, and interactive expandable menu selector (see `docs/superpowers/specs/2026-12-18-regional-asymmetry-design.md`)
 
 ### Remaining TO DO
-- [ ] **#4d Asimetrie Regională & Pachete de Unități (stil AoE3)** *(Next up after `#4c`, before `#8` `Târg` — Section 9: batch-spawning cheap low-HP villagers/units vs expensive elite fast-gatherers, asymmetric regional macro quirks + Romanian satire)*
 - [ ] **#5 Separate Android Touch UI & Production Readiness** *(Section 1B & Section 6A)*:
   - [ ] Dual Web / Android HUD shells + `Auto / Web / Android` toggle + Playwright coverage for both layouts
   - [ ] Native Capacitor polish (`@capacitor/haptics`, `@capacitor/app` hardware Back button, landscape lock, notch/safe-area layout)

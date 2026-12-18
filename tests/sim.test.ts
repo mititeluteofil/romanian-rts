@@ -354,7 +354,7 @@ describe('economy', () => {
     const court = world.buildings[0]!;
     world.issue({ type: 'train', faction: 'ardeal', buildingId: court.id });
     world.step();
-    expect(world.stock.ardeal.prune).toBe(15);
+    expect(world.stock.ardeal.prune).toBe(8); // #4d: 30 - 22 Gospodar
     run(world, 100);
     expect(world.unitCount('ardeal')).toBe(4);
     world.stock.ardeal.prune = 0;
@@ -739,16 +739,17 @@ describe('eras', () => {
     const world = battlefield();
     world.era.moldova = 3;
     expect(ERAS[3]!.name).toBe('Epoca de Aur');
-    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 8, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
+    // #4d: Moldova peasants come in packs of 3 for 36 prune (18 at half price), trained in 110 * 2 = 220 ticks.
+    expect(world.unitCost('moldova', 'taran')).toEqual({ prune: 18, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
     expect(world.buildingCost('moldova', 'livada')).toBe(15);
-    expect(world.trainTime('moldova', 'taran')).toBe(160);
-    world.stock.moldova.prune = 8;
+    expect(world.trainTime('moldova', 'taran')).toBe(220);
+    world.stock.moldova.prune = 18;
     world.issue({ type: 'train', faction: 'moldova', buildingId: world.courtOf('moldova')!.id });
     run(world, 100);
     expect(world.stock.moldova.prune).toBe(0);
     expect(world.unitCount('moldova')).toBe(0);
-    run(world, 65);
-    expect(world.unitCount('moldova')).toBe(1);
+    run(world, 125);
+    expect(world.unitCount('moldova')).toBe(3);
   });
 
   it('today the court trains nobody: peasants and băieți de băieți come from the mall', () => {
@@ -762,14 +763,14 @@ describe('eras', () => {
     expect(world.unitCount('ardeal')).toBe(0);
 
     const mall = world.placeBuilding('mall', 'ardeal', 8, 8, true);
-    expect(world.unitCost('ardeal', 'taran').prune).toBe(23); // everything got dearer
+    expect(world.unitCost('ardeal', 'taran').prune).toBe(33); // everything got dearer (#4d: ceil(22 * 1.5))
     expect(world.unitCost('ardeal', 'smecher').prune).toBe(120);
     world.issue({ type: 'train', faction: 'ardeal', buildingId: mall.id });
     world.issue({ type: 'train', faction: 'ardeal', buildingId: mall.id, kind: 'smecher' });
     run(world, 300);
     expect(world.unitCount('ardeal', 'taran')).toBe(1);
     expect(world.unitCount('ardeal', 'smecher')).toBe(1);
-    expect(world.stock.ardeal.prune).toBe(500 - 23 - 120);
+    expect(world.stock.ardeal.prune).toBe(500 - 33 - 120);
     const peasant = world.units.find((u) => u.kind === 'taran')!;
     const smecher = world.units.find((u) => u.kind === 'smecher')!;
     expect(smecher.speed).toBeGreaterThan(peasant.speed);
@@ -2447,7 +2448,7 @@ describe('priest mechanics (heal, cleanse, wololo) and AI faith awareness', () =
     const world = priestArena();
     const church = world.placeBuilding('biserica', 'ardeal', 6, 2, true);
 
-    expect(world.unitCost('ardeal', 'taran')).toEqual({ prune: 15, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
+    expect(world.unitCost('ardeal', 'taran')).toEqual({ prune: 22, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
     expect(world.unitCost('ardeal', 'preot')).toEqual({ prune: 20, lemn: 0, credinta: 0, fier: 0, tabla: 0 });
 
     world.stock.ardeal.prune = 100;
@@ -3212,12 +3213,14 @@ describe('era monuments simulation mechanics, quirks, saves and AI', () => {
 
     // Moldova Autostrada A8: +20% moveSpeedBonusPercent applies to ALL units (peasants & fighters)
     const mPeasantBase = world.spawnUnit('moldova', 2, 12, 'taran');
+    mPeasantBase.factionQuirkTick = 1_000_000; // #4d: pin stubborn immunity; this test measures A8 speed
     const mp0 = mPeasantBase.x;
     world.issue({ type: 'move', faction: 'moldova', unitIds: [mPeasantBase.id], tx: 6, ty: 12 });
     world.step();
     const mStepNoA8 = mPeasantBase.x - mp0;
     world.placeBuilding('monument_4', 'moldova', 26, 12, true);
     const mPeasantFast = world.spawnUnit('moldova', 2, 13, 'taran');
+    mPeasantFast.factionQuirkTick = 1_000_000; // #4d: pin stubborn immunity; this test measures A8 speed
     const mpf0 = mPeasantFast.x;
     world.issue({ type: 'move', faction: 'moldova', unitIds: [mPeasantFast.id], tx: 6, ty: 13 });
     world.step();
@@ -3258,7 +3261,7 @@ describe('era monuments simulation mechanics, quirks, saves and AI', () => {
     const aPrune0 = world.stock.ardeal.prune;
     world.issue({ type: 'act', faction: 'ardeal', unitIds: [pickerA.id], tx: orchardA.tx, ty: orchardA.ty });
     run(world, 43); // adjacent to curte, completes pick (7) and drops it off
-    expect(world.stock.ardeal.prune - aPrune0).toBe(7); // 5 + 2
+    expect(world.stock.ardeal.prune - aPrune0).toBe(9); // #4d: 5 base + 2 Gospodar + 2 Catedrala
 
     // 2. Faith bonus: Catedrala Încoronării (+20%) -> 120 frac per 20 ticks
     world.placeBuilding('biserica', 'ardeal', 1, 5, true);
@@ -4060,18 +4063,19 @@ describe('expanded military data definitions (#4a)', () => {
     });
     expect(FACTIONS.moldova.units.arcas).toMatchObject({
       name: 'Arcaș de codru',
-      hp: 34,
+      hp: 28, // #4d: 2x pack
       damage: 7,
       cooldown: 11,
-      costPrune: 22,
-      costLemn: 15,
-      trainTicks: 80,
+      costPrune: 36,
+      costLemn: 24,
+      trainTicks: 105,
       speedPercent: 115,
+      batchSize: 2,
     });
     expect(FACTIONS.tara.units.arcas).toMatchObject({
       name: 'Arcaș de curte',
-      hp: 38,
-      damage: 7,
+      hp: 34, // #4d
+      damage: 6,
       cooldown: 10,
       costPrune: 25,
       costLemn: 15,
@@ -4111,7 +4115,7 @@ describe('expanded military data definitions (#4a)', () => {
     expect(FACTIONS.ardeal.units.calaras).toMatchObject({ name: 'Husar', hp: 108, damage: 11, cooldown: 12, costPrune: 45, costLemn: 15, trainTicks: 115, speedPercent: 135 });
     expect(FACTIONS.moldova.units.calaras).toMatchObject({ name: 'Călăraș', hp: 85, damage: 10, cooldown: 9, costPrune: 38, costLemn: 15, trainTicks: 95, speedPercent: 155 });
     expect(FACTIONS.tara.units.calaras).toMatchObject({ name: 'Călăraș', hp: 85, damage: 10, cooldown: 10, costPrune: 40, costLemn: 15, trainTicks: 100, speedPercent: 150 });
-    expect(FACTIONS.oltenia.units.calaras).toMatchObject({ name: 'Haiduc călare', hp: 80, damage: 10, cooldown: 9, costPrune: 38, costLemn: 15, trainTicks: 95, speedPercent: 160 });
+    expect(FACTIONS.oltenia.units.calaras).toMatchObject({ name: 'Haiduc călare', hp: 72, damage: 10, cooldown: 9, costPrune: 64, costLemn: 24, trainTicks: 115, speedPercent: 160, batchSize: 2 } /* #4d: 2x pack */);
     expect(FACTIONS.dobrogea.units.calaras).toMatchObject({ name: 'Călăreț de stepă', hp: 88, damage: 10, cooldown: 10, costPrune: 38, costLemn: 15, trainTicks: 100, speedPercent: 150 });
     expect(FACTIONS.otomani.units.calaras).toMatchObject({ name: 'Sipahiu', hp: 95, damage: 11, cooldown: 10, costPrune: 0, costLemn: 0, trainTicks: 1, speedPercent: 145 });
 
@@ -4273,13 +4277,13 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     const mArc2Hp0 = mArcas2.hp;
     world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dCal2.id], targetId: mArcas2.id });
     world.step();
-    expect(mArc2Hp0 - mArcas2.hp).toBe(14); // 10 * 140% = 14
+    expect(mArc2Hp0 - mArcas2.hp).toBe(12); // #4d: inland floor(10*90/100)=9, then 9*140% = 12
 
     world.researched.dobrogea.push('potcoave_foc');
     dCal2.cooldown = 0;
     const mArc2Hp1 = mArcas2.hp;
     world.step();
-    expect(mArc2Hp1 - mArcas2.hp).toBe(16); // 10 * 160% = 16
+    expect(mArc2Hp1 - mArcas2.hp).toBe(14); // #4d: inland floor(10*90/100)=9, then 9*160% = 14
 
     // 4. berbec 50% ranged armor vs arcas and watchtower arrows, plus 350% vs buildings
     const mBerbec = world.spawnUnit('moldova', 30, 8, 'berbec');
@@ -4590,7 +4594,7 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dArcInland.id], targetId: fInland.id });
     world.step();
     expect(fcHp0 - fCoast.hp).toBe(7); // floor(6 * 120 / 100) = 7
-    expect(fiHp0 - fInland.hp).toBe(6); // inland base 6
+    expect(fiHp0 - fInland.hp).toBe(5); // #4d: inland -10%: floor(6*90/100) = 5
 
     const dCalFord = world.spawnUnit('dobrogea', 10, 1, 'calaras');
     const mCalFord = world.spawnUnit('moldova', 11, 1, 'calaras');

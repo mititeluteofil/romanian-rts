@@ -1,5 +1,6 @@
 import type { BuildingKind } from './buildings';
-import { FACTIONS, type FactionId, type UnitKind } from './factions';
+import { LAST_ERA } from './eras';
+import { FACTIONS, type FactionId, type UnitDef, type UnitKind } from './factions';
 
 /** Visual projectile style emitted on deterministic ranged simulation hits. */
 export type ProjectileStyle = 'arrow' | 'bullet' | 'cannonball';
@@ -13,13 +14,51 @@ export type MilitarySpeechEvent = 'select' | 'move' | 'attack';
 const TILE_SUB = 256;
 const MELEE_RANGE_SUB = TILE_SUB + (TILE_SUB >> 1);
 
+/** Oltenia's Era 4 Dacia 1300 tunată: a single car with the pre-#4d stats, not a 2× Haiduc pack. */
+export const OLTENIA_ERA4_CAR = { hp: 80, costPrune: 38, costLemn: 15, trainTicks: 95 } as const;
+
+/** The unit definition that actually applies in `era` (only Oltenia's Era 4 car differs from the data). */
+export function unitEffectiveDef(faction: FactionId, kind: UnitKind, era: number): UnitDef {
+  const def = FACTIONS[faction].units[kind];
+  if (faction === 'oltenia' && kind === 'calaras' && era >= LAST_ERA) return { ...def, ...OLTENIA_ERA4_CAR, batchSize: 1 };
+  return def;
+}
+
+/** Units spawned per queued slot of `kind` for `faction` in `era`. */
+export function unitBatchSize(faction: FactionId, kind: UnitKind, era: number): number {
+  return unitEffectiveDef(faction, kind, era).batchSize ?? 1;
+}
+
 export const OLTENIA_CHARGE_COOLDOWN = 80;
 export const OLTENIA_CHARGE_BONUS_PERCENT = 140;
 export const TARA_AVARII_INTERVAL = 180;
 export const TARA_AVARII_PAUSE_TICKS = 15;
 export const TARA_MISFIRE_ONE_IN = 8;
 export const MOLDOVA_SMOKE_INTERVAL = 140;
+export const MOLDOVA_RIFLE_PACK_FIER = 6;
+export const MOLDOVA_STUBBORN_ONE_IN = 4;
+export const MOLDOVA_STUBBORN_REFUSE_TICKS = 35;
+export const MOLDOVA_STUBBORN_UNLOCK_IMMUNITY = 200;
+export const MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY = 120;
 export const DOBROGEA_COASTAL_BONUS_PERCENT = 120;
+export const ARDEAL_COFFEE_FIRST_BASE = 200;
+export const ARDEAL_COFFEE_FIRST_SPREAD = 300;
+export const ARDEAL_COFFEE_EVERY = 500;
+export const ARDEAL_COFFEE_PAUSE = 25;
+export const TARA_CIUBUC_ONE_IN = 5;
+export const OLTENIA_BRAWL_CHECK_EVERY = 50;
+export const OLTENIA_BRAWL_MIN_IDLE = 6;
+export const OLTENIA_BRAWL_DOUBLE_AT = 12;
+export const OLTENIA_BRAWL_TICKS = 450;
+export const OLTENIA_BRAWL_ENEMY_RADIUS_SUB = 8 * TILE_SUB;
+export const OLTENIA_BRAWL_BRUISE = 15;
+export const INTIMIDATED_DAMAGE_PERCENT = 80;
+export const TARA_INTIMIDATE_RADIUS_SUB = Math.floor(3.5 * TILE_SUB);
+export const TARA_INTIMIDATE_TICKS = 40;
+export const TARA_INTIMIDATE_COOLDOWN = 120;
+export const DOBROGEA_INLAND_RADIUS_TILES = 6;
+export const DOBROGEA_INLAND_DAMAGE_PERCENT = 90;
+export const DOBROGEA_INLAND_COOLDOWN = 180;
 export const STEGAR_METAL_RADIUS_SUB = 8 * TILE_SUB;
 export const STEGAR_METAL_COOLDOWN = 180;
 export const POTCOAVE_SPEED_PERCENT = 115;
@@ -215,7 +254,9 @@ export function unitMetalBaseCost(
 ): { readonly fier: number; readonly tabla: number } {
   switch (kind) {
     case 'arcas':
-      return era >= 2 ? { fier: 4, tabla: 0 } : { fier: 0, tabla: 0 };
+      if (era < 2) return { fier: 0, tabla: 0 };
+      // Moldova's 2x Pușcaș pack buys its iron in bulk: 6, not 2 x 4.
+      return { fier: faction === 'moldova' ? MOLDOVA_RIFLE_PACK_FIER : 4, tabla: 0 };
     case 'calaras':
       if (era < 4) return { fier: 0, tabla: 0 };
       return {

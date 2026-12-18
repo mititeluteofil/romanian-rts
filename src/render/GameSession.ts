@@ -15,6 +15,7 @@ import { BRIBE_ERA, COURT_NAMES, ERAS, LAST_ERA } from '../data/eras';
 import { BLESSING_COST, CHURCHES, churchNameForEra, FAITH_VICTORY_GOAL, VEDENIE_COST } from '../data/churches';
 import {
   FACTION_IDS,
+  FACTION_QUIRK_LINES,
   FACTIONS,
   ISCOADA_LINES,
   isFighter,
@@ -1169,6 +1170,19 @@ export class GameSession {
           if (event.tag === 'misfire') this.sfx.play('misfire');
           else if (event.tag === 'metal') this.sfx.play('metal');
         }
+        break;
+      }
+      case 'factionQuirk': {
+        if (event.tag === 'brawl' && event.faction === this.player) {
+          const n = event.count ?? 1;
+          this.hud.toast(`Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-${n} ${n === 1 ? 'om' : 'oameni'})`, time, 5000);
+        }
+        const u = this.world.getUnit(event.unitId);
+        if (!u || !this.world.isUnitVisibleTo(this.player, u)) break;
+        if (event.faction !== this.player && !this.nearView(u.x / SUB, u.y / SUB)) break;
+        const text = pick(FACTION_QUIRK_LINES[event.tag]);
+        this.hud.say(`u${u.id}`, text, time);
+        this.sfx.voice({ faction: event.faction, unitKind: u.kind, kind: 'quirk', text });
         break;
       }
       case 'died': {
@@ -2588,6 +2602,7 @@ export class GameSession {
       const playerEra = world.era[player];
       for (const kind of world.trainable(building)) {
         const cost = world.unitCost(player, kind);
+        const batch = world.unitBatchSize(player, kind);
         const parts = [`${cost.prune} ${this.food}`];
         if (cost.lemn > 0) parts.push(`${cost.lemn} lemn`);
         if (cost.credinta > 0) parts.push(`${cost.credinta} 🙏`);
@@ -2595,7 +2610,7 @@ export class GameSession {
         if (cost.tabla > 0) parts.push(`${cost.tabla} tablă`);
         buttons.push({
           id: `train:${kind}`,
-          label: `${unitDisplayName(player, kind, playerEra)} nou`,
+          label: `${batch > 1 ? `${batch}× ` : ''}${unitDisplayName(player, kind, playerEra)} nou`,
           detail: parts.join(', '),
           enabled: world.canTrain(player, building, kind),
         });
