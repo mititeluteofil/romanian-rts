@@ -199,6 +199,8 @@ export const UZINA_TICKS = 80;
 export const SMELT_FIER = 3;
 export const SMELT_LEMN = 2;
 export const MAX_TABLA = 40;
+/** Shift-click waypoints a unit can have queued. */
+export const MAX_WAYPOINTS = 16;
 /** Pălincă: own units pause this long, nearby enemies longer, then the buff runs. */
 const DRINK_TICKS = 30;
 const ENEMY_DRINK_TICKS = 50;
@@ -357,6 +359,8 @@ export interface Unit {
   drunkTicks: number;
   /** Orders given to him while drunk; the 3rd sobers him up. */
   drunkNags: number;
+  /** Shift-click waypoint queue, flat triples `[tx, ty, attackMove 0|1, ...]`, taken in order whenever he goes idle. */
+  waypoints: number[];
 }
 
 export type UnitSnapshot = Omit<
@@ -376,6 +380,7 @@ export type UnitSnapshot = Omit<
   | 'factionQuirkTick'
   | 'drunkTicks'
   | 'drunkNags'
+  | 'waypoints'
 > & {
   readonly blessedTicks?: number;
   readonly scandalImmune?: number;
@@ -392,6 +397,7 @@ export type UnitSnapshot = Omit<
   readonly factionQuirkTick?: number;
   readonly drunkTicks?: number;
   readonly drunkNags?: number;
+  readonly waypoints?: readonly number[];
 };
 
 export interface FactionDebuffs {
@@ -473,11 +479,27 @@ export type BuildingSnapshot = Omit<
 
 type UnitIds = readonly number[];
 export type Command =
-  | { readonly type: 'move'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly tx: number; readonly ty: number }
+  | {
+      readonly type: 'move';
+      readonly faction: FactionId;
+      readonly unitIds: UnitIds;
+      readonly tx: number;
+      readonly ty: number;
+      /** Shift-click: append a waypoint instead of replacing the current order. */
+      readonly queue?: boolean;
+    }
   /** "Do the obvious thing here": chop, pick, help build/repair, garrison, attack, or just walk. */
   | { readonly type: 'act'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly tx: number; readonly ty: number }
   | { readonly type: 'attack'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly targetId: number }
-  | { readonly type: 'attackMove'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly tx: number; readonly ty: number }
+  | {
+      readonly type: 'attackMove';
+      readonly faction: FactionId;
+      readonly unitIds: UnitIds;
+      readonly tx: number;
+      readonly ty: number;
+      /** Shift-click: append a waypoint instead of replacing the current order. */
+      readonly queue?: boolean;
+    }
   | { readonly type: 'build'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly kind: BuildingKind; readonly tx: number; readonly ty: number }
   | { readonly type: 'buildLine'; readonly faction: FactionId; readonly unitIds: UnitIds; readonly kind: BuildingKind; readonly tiles: readonly (readonly [number, number])[] }
   /** Send peasants into a specific defensive building (`buildingId`), or the nearest one with room. */
@@ -779,6 +801,7 @@ export class World {
       units: this.units.map((u) => ({
         ...u,
         path: [...u.path],
+        waypoints: [...u.waypoints],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
             ? { ...u.order, resume: u.order.resume ? { ...u.order.resume } : null }
@@ -905,6 +928,7 @@ export class World {
         factionQuirkTick: u.factionQuirkTick ?? 0,
         drunkTicks: u.drunkTicks ?? 0,
         drunkNags: u.drunkNags ?? 0,
+        waypoints: u.waypoints ? [...u.waypoints] : [],
         path: [...u.path],
         order:
           u.order.type === 'build' || u.order.type === 'garrison'
@@ -1713,6 +1737,7 @@ export class World {
       intimidatedTicks: 0,
       drunkTicks: 0,
       drunkNags: 0,
+      waypoints: [],
       factionQuirkTick:
         faction === 'ardeal' && kind === 'taran' ? ARDEAL_COFFEE_FIRST_BASE + ((id * 37) % ARDEAL_COFFEE_FIRST_SPREAD) : 0,
     };
@@ -1973,8 +1998,17 @@ export class World {
   }
 
   private apply(command: Command): void {
+    const queued = (command.type === 'move' || command.type === 'attackMove') && command.queue === true;
+    if ('unitIds' in command && !queued) {
+      // Any direct order replaces the shift-click route.
+      for (const unit of this.ownUnits(command.faction, command.unitIds)) unit.waypoints.length = 0;
+    }
     switch (command.type) {
       case 'move':
+        if (queued) {
+          this.queueWaypoint(this.obedient(this.ownUnits(command.faction, command.unitIds)), command.tx, command.ty, false);
+          break;
+        }
         this.orderMove(this.obedient(this.ownUnits(command.faction, command.unitIds)), command.tx, command.ty);
         break;
       case 'act':
@@ -1989,6 +2023,15 @@ export class World {
         break;
       }
       case 'attackMove':
+        if (queued) {
+          this.queueWaypoint(
+            this.ownUnits(command.faction, command.unitIds).filter((u) => this.checkMoldovaDrunk(u)),
+            command.tx,
+            command.ty,
+            true,
+          );
+          break;
+        }
         this.orderAttackMove(
           this.ownUnits(command.faction, command.unitIds).filter((u) => this.checkMoldovaDrunk(u)),
           command.tx,
@@ -2757,6 +2800,25 @@ export class World {
     return taken;
   }
 
+  /**
+   * Shift-click: units already marching (move, attack-move, or a fight on the way) get the point appended to
+   * their route; everyone else sets off for it right away.
+   */
+  private queueWaypoint(units: Unit[], tx: number, ty: number, attack: boolean): void {
+    const startNow: Unit[] = [];
+    for (const unit of units) {
+      const marching =
+        unit.waypoints.length > 0 ||
+        unit.order.type === 'attack' ||
+        ((unit.order.type === 'move' || unit.order.type === 'attackMove') && unit.path.length > 0);
+      if (!marching) startNow.push(unit);
+      else if (unit.waypoints.length < MAX_WAYPOINTS * 3) unit.waypoints.push(tx, ty, attack ? 1 : 0);
+    }
+    if (startNow.length === 0) return;
+    if (attack) this.orderAttackMove(startNow, tx, ty);
+    else this.orderMove(startNow, tx, ty);
+  }
+
   private orderMove(units: Unit[], tx: number, ty: number): void {
     // Fan out around the target tile and avoid stationary bystanders.
     const moving = new Set(units.map((u) => u.id));
@@ -3166,6 +3228,13 @@ export class World {
     }
     switch (order.type) {
       case 'idle':
+        if (unit.waypoints.length >= 3) {
+          // Next leg of the shift-click route.
+          const [tx, ty, attack] = unit.waypoints.splice(0, 3) as [number, number, number];
+          if (attack === 1) this.orderAttackMove([unit], tx, ty);
+          else this.orderMove([unit], tx, ty);
+          break;
+        }
         if (unit.kind === 'preot') {
           if (unit.convertCooldown === 0 && unit.chantLeft === 0 && !this.hasFriendlyNeedingSupport(unit)) {
             const enemyId = this.nearestEnemyUnit(unit, PRIEST_CONVERT_RANGE);
@@ -4858,6 +4927,8 @@ export class World {
         u.drunkNags,
         u.order.type === 'convert' ? u.order.targetId : 0,
         ORDER_CODE[u.order.type],
+        u.waypoints.length,
+        ...u.waypoints,
       );
     }
     for (const b of this.buildings) {

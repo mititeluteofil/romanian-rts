@@ -365,9 +365,9 @@ export class GameSession {
 
     this.container.replaceChildren();
     this.renderer = new IsoRenderer(this.container, this.world, {
-      onTap: (tx, ty, hitUnit, hitBuilding) => {
+      onTap: (tx, ty, hitUnit, hitBuilding, queue) => {
         this.sfx.unlock();
-        this.handleTap(tx, ty, hitUnit, hitBuilding);
+        this.handleTap(tx, ty, hitUnit, hitBuilding, queue);
       },
       onBoxSelectUnits: (unitIds, additive) => {
         this.sfx.unlock();
@@ -1702,6 +1702,7 @@ export class GameSession {
     tyRaw: number,
     hitUnit: Unit | undefined,
     hitBuilding: Building | undefined,
+    queue = false,
   ): void {
     const now = performance.now();
     if (this.world.winner !== null || this.lost) return;
@@ -1730,8 +1731,9 @@ export class GameSession {
 
     const unitIds = [...this.selectedUnits];
     if (this.attackMoveMode && unitIds.length > 0 && this.world.map.inBounds(tx, ty)) {
-      this.issue({ type: 'attackMove', faction: this.player, unitIds, tx, ty });
-      this.attackMoveMode = false;
+      this.issue({ type: 'attackMove', faction: this.player, unitIds, tx, ty, queue });
+      // Shift keeps attack-move armed for the next waypoint.
+      this.attackMoveMode = queue;
       this.sfx.play('order');
       this.renderer.addMarker(tx + 0.5, ty + 0.5, now);
       this.speak(this.world.getUnit(unitIds[0]!), 'attack', now);
@@ -1797,8 +1799,9 @@ export class GameSession {
     }
 
     if (!this.world.map.inBounds(targetTx, targetTy)) return;
-    if (!building && (hiddenGroundBuilding || this.world.fogState(this.player, tx, ty) === 0)) {
-      this.issue({ type: 'move', faction: this.player, unitIds, tx, ty });
+    if (!building && (queue || hiddenGroundBuilding || this.world.fogState(this.player, tx, ty) === 0)) {
+      // Shift-click on open ground queues a waypoint; plain clicks into unexplored fog just walk there.
+      this.issue({ type: 'move', faction: this.player, unitIds, tx, ty, queue });
       this.sfx.play('order');
       this.renderer.addMarker(tx + 0.5, ty + 0.5, now);
       this.speak(this.world.getUnit(unitIds[0]!), 'move', now);
