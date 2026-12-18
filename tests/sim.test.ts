@@ -4277,13 +4277,13 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     const mArc2Hp0 = mArcas2.hp;
     world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dCal2.id], targetId: mArcas2.id });
     world.step();
-    expect(mArc2Hp0 - mArcas2.hp).toBe(14); // 10 * 140% = 14
+    expect(mArc2Hp0 - mArcas2.hp).toBe(12); // #4d: inland floor(10*90/100)=9, then 9*140% = 12
 
     world.researched.dobrogea.push('potcoave_foc');
     dCal2.cooldown = 0;
     const mArc2Hp1 = mArcas2.hp;
     world.step();
-    expect(mArc2Hp1 - mArcas2.hp).toBe(16); // 10 * 160% = 16
+    expect(mArc2Hp1 - mArcas2.hp).toBe(14); // #4d: inland floor(10*90/100)=9, then 9*160% = 14
 
     // 4. berbec 50% ranged armor vs arcas and watchtower arrows, plus 350% vs buildings
     const mBerbec = world.spawnUnit('moldova', 30, 8, 'berbec');
@@ -4594,7 +4594,7 @@ describe('combat triangle, ranged/splash siege, regional quirks, pop cap 72, rai
     world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [dArcInland.id], targetId: fInland.id });
     world.step();
     expect(fcHp0 - fCoast.hp).toBe(7); // floor(6 * 120 / 100) = 7
-    expect(fiHp0 - fInland.hp).toBe(6); // inland base 6
+    expect(fiHp0 - fInland.hp).toBe(5); // #4d: inland -10%: floor(6*90/100) = 5
 
     const dCalFord = world.spawnUnit('dobrogea', 10, 1, 'calaras');
     const mCalFord = world.spawnUnit('moldova', 11, 1, 'calaras');

@@ -792,3 +792,98 @@ describe('#4d Task 4: Oltenia friendly idle brawl', () => {
     expect(a.filter((e) => e.type === 'died').length).toBe(1);
   });
 });
+
+describe('#4d Task 5: Țara intimidation & Dobrogea inland homesickness', () => {
+  /** One hit from `attacker` on `target` (1 tile apart); returns the damage dealt. */
+  function oneHit(world: World, attacker: Unit, target: Unit): number {
+    const hp0 = target.hp;
+    world.issue({ type: 'attack', faction: attacker.faction, unitIds: [attacker.id], targetId: target.id });
+    for (let i = 0; i < 20 && target.hp === hp0; i++) world.step();
+    return hp0 - target.hp;
+  }
+  function frozen(u: Unit, hp = 1000): Unit {
+    u.bowPause = 100_000;
+    u.hp = u.maxHp = hp;
+    return u;
+  }
+
+  it('Țara intimidates enemies within 3.5 tiles on the first blow', () => {
+    const world = arena();
+    world.setAllied('tara', 'dobrogea', true);
+    const t = world.spawnUnit('tara', 10, 5, 'ostas');
+    const m1 = frozen(world.spawnUnit('moldova', 11, 5, 'ostas'));
+    const m2 = frozen(world.spawnUnit('moldova', 13, 5, 'ostas'));
+    const m3 = frozen(world.spawnUnit('moldova', 15, 5, 'ostas'));
+    const d = frozen(world.spawnUnit('dobrogea', 10, 6, 'ostas'));
+    world.drainEvents();
+    const events: SimEvent[] = [];
+    const hp0 = m1.hp;
+    world.issue({ type: 'attack', faction: 'tara', unitIds: [t.id], targetId: m1.id });
+    for (let i = 0; i < 20 && m1.hp === hp0; i++) {
+      world.step();
+      events.push(...world.drainEvents());
+    }
+    expect(hp0 - m1.hp).toBe(7);
+    expect(quirks(events, 'intimidate').length).toBe(1);
+    expect(quirks(events, 'intimidate')[0]!.unitId).toBe(t.id);
+    expect(m1.intimidatedTicks).toBeGreaterThanOrEqual(35);
+    expect(m1.intimidatedTicks).toBeLessThanOrEqual(40);
+    expect(m2.intimidatedTicks).toBeGreaterThanOrEqual(35);
+    expect(m3.intimidatedTicks).toBe(0);
+    expect(d.intimidatedTicks).toBe(0);
+    expect(t.factionQuirkTick).toBeGreaterThanOrEqual(110);
+    expect(t.factionQuirkTick).toBeLessThanOrEqual(120);
+    expect(t.quirkTick).toBe(0);
+    events.push(...run(world, 100));
+    expect(quirks(events, 'intimidate').length).toBe(1);
+    events.push(...run(world, 40));
+    expect(quirks(events, 'intimidate').length).toBe(2);
+  });
+
+  it('an intimidated attacker hits 20% softer', () => {
+    const world = arena();
+    const a = world.spawnUnit('moldova', 10, 5, 'ostas');
+    const b = world.spawnUnit('moldova', 10, 8, 'ostas');
+    const ta = frozen(world.spawnUnit('dobrogea', 11, 5, 'ostas'));
+    const tb = frozen(world.spawnUnit('dobrogea', 11, 8, 'ostas'));
+    a.intimidatedTicks = 40;
+    expect(oneHit(world, a, ta)).toBe(5);
+    expect(oneHit(world, b, tb)).toBe(7);
+  });
+
+  it('Dobrogean fighters far from water hit 10% softer', () => {
+    const rows = grass();
+    for (let y = 0; y < rows.length; y++) rows[y] = '~~' + rows[y]!.slice(2);
+    const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+    const d1 = world.spawnUnit('dobrogea', 4, 5, 'ostas');
+    const t1 = frozen(world.spawnUnit('moldova', 5, 5, 'ostas'));
+    const d2 = world.spawnUnit('dobrogea', 30, 5, 'ostas');
+    const t2 = frozen(world.spawnUnit('moldova', 31, 5, 'ostas'));
+    const d3 = world.spawnUnit('dobrogea', 30, 20, 'ostas');
+    const t3 = frozen(world.spawnUnit('moldova', 31, 20, 'ostas'));
+    world.map.bridge[world.map.index(30, 16)] = 1;
+    world.drainEvents();
+    expect(oneHit(world, d1, t1)).toBe(6);
+    expect(quirks(world.drainEvents(), 'inland').length).toBe(0);
+    const hp0 = t2.hp;
+    world.issue({ type: 'attack', faction: 'dobrogea', unitIds: [d2.id], targetId: t2.id });
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 20 && t2.hp === hp0; i++) {
+      world.step();
+      events.push(...world.drainEvents());
+    }
+    expect(hp0 - t2.hp).toBe(5);
+    expect(quirks(events, 'inland').length).toBe(1);
+    expect(d2.factionQuirkTick).toBeGreaterThanOrEqual(170);
+    expect(d2.factionQuirkTick).toBeLessThanOrEqual(180);
+    expect(oneHit(world, d3, t3)).toBe(6);
+  });
+
+  it('intimidation and inland stack in order: floor(floor(6*80/100)*90/100) = 3', () => {
+    const world = arena();
+    const d = world.spawnUnit('dobrogea', 30, 5, 'ostas');
+    const t = frozen(world.spawnUnit('moldova', 31, 5, 'ostas'));
+    d.intimidatedTicks = 40;
+    expect(oneHit(world, d, t)).toBe(3);
+  });
+});

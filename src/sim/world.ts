@@ -36,6 +36,10 @@ import {
   ARDEAL_COFFEE_FIRST_SPREAD,
   ARDEAL_COFFEE_PAUSE,
   DOBROGEA_COASTAL_BONUS_PERCENT,
+  DOBROGEA_INLAND_COOLDOWN,
+  DOBROGEA_INLAND_DAMAGE_PERCENT,
+  DOBROGEA_INLAND_RADIUS_TILES,
+  INTIMIDATED_DAMAGE_PERCENT,
   OLTENIA_BRAWL_BRUISE,
   OLTENIA_BRAWL_CHECK_EVERY,
   OLTENIA_BRAWL_DOUBLE_AT,
@@ -43,6 +47,9 @@ import {
   OLTENIA_BRAWL_MIN_IDLE,
   OLTENIA_BRAWL_TICKS,
   TARA_CIUBUC_ONE_IN,
+  TARA_INTIMIDATE_COOLDOWN,
+  TARA_INTIMIDATE_RADIUS_SUB,
+  TARA_INTIMIDATE_TICKS,
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
   MOLDOVA_SMOKE_INTERVAL,
@@ -3599,6 +3606,36 @@ export class World {
     const victim = (target.unit ?? target.building).faction;
     if (isRival(attacker.faction, victim)) damage = Math.floor((damage * RIVAL_DAMAGE_PERCENT) / 100);
     if (this.hasEnemySmecherNearby(attacker)) damage = Math.max(1, Math.floor((damage * 4) / 5));
+    // #4d: an intimidated attacker hits 20% softer.
+    if (attacker.intimidatedTicks > 0) damage = Math.max(1, Math.floor((damage * INTIMIDATED_DAMAGE_PERCENT) / 100));
+    // #4d Dobrogea: far from water, fords and bridges the sailors fight homesick.
+    if (
+      attacker.faction === 'dobrogea' &&
+      isFighter(attacker.kind) &&
+      !this.unitNearTerrain(
+        attacker,
+        DOBROGEA_INLAND_RADIUS_TILES,
+        (idx, t) => t === Terrain.Water || t === Terrain.Ford || this.map.bridge[idx] === 1,
+      )
+    ) {
+      damage = Math.max(1, Math.floor((damage * DOBROGEA_INLAND_DAMAGE_PERCENT) / 100));
+      if (attacker.factionQuirkTick === 0) {
+        attacker.factionQuirkTick = DOBROGEA_INLAND_COOLDOWN;
+        this.events.push({ type: 'factionQuirk', faction: 'dobrogea', unitId: attacker.id, tag: 'inland' });
+      }
+    }
+    // #4d Țara „Bagă sabia-n teacă!”: the first blow in 12s cows every enemy within 3.5 tiles for 4s.
+    if (attacker.faction === 'tara' && isFighter(attacker.kind) && attacker.factionQuirkTick === 0) {
+      attacker.factionQuirkTick = TARA_INTIMIDATE_COOLDOWN;
+      const r2 = TARA_INTIMIDATE_RADIUS_SUB * TARA_INTIMIDATE_RADIUS_SUB;
+      for (const eu of this.units) {
+        if (eu.hp <= 0 || !this.areHostile('tara', eu.faction)) continue;
+        if (distSq(attacker.x, attacker.y, eu.x, eu.y) <= r2) {
+          eu.intimidatedTicks = Math.max(eu.intimidatedTicks, TARA_INTIMIDATE_TICKS);
+        }
+      }
+      this.events.push({ type: 'factionQuirk', faction: 'tara', unitId: attacker.id, tag: 'intimidate' });
+    }
     attacker.cooldown = attacker.attackCooldown;
 
     const profile = MILITARY_CLASS_PROFILE[attacker.kind];
