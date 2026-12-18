@@ -872,3 +872,76 @@ describe('Metal industry UI: progressive HUD, radial metal costs, selection hint
     }
   });
 });
+
+describe('#4d pack labels & faction quirk bubbles', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type Internal = {
+    world: World;
+    hud: Hud;
+    selectedBuilding: number | null;
+    handleEvent: (event: SimEvent, time: number) => void;
+    actionButtons: () => Array<{ id: string; label: string; enabled: boolean }>;
+  };
+  function open(player: 'moldova' | 'ardeal' | 'oltenia', stub: ReturnType<typeof installDomStub>): Internal {
+    void stub;
+    const container = document.createElement('div') as unknown as HTMLElement;
+    const session = new GameSession(container, { player, peaceful: true, difficulty: 'normal', mapScale: 0.5 });
+    session.start();
+    return session as unknown as Internal;
+  }
+
+  it('labels packs with N× prefix and keeps train:<kind> ids', () => {
+    const stub = installDomStub();
+    try {
+      const m = open('moldova', stub);
+      const court = m.world.buildings.find((b) => b.faction === 'moldova' && b.kind === 'curte')!;
+      m.selectedBuilding = court.id;
+      const taran = m.actionButtons().find((b) => b.id === 'train:taran');
+      expect(taran?.label).toBe('3× Țăran nou');
+      const tabara = m.world.placeBuilding('tabara', 'moldova', 6, 4, true);
+      m.selectedBuilding = tabara.id;
+      expect(m.actionButtons().find((b) => b.id === 'train:ostas')?.label).toBe('3× Răzeș nou');
+      m.world.era.moldova = 2;
+      const poligon = m.world.placeBuilding('poligon', 'moldova', 10, 4, true);
+      m.selectedBuilding = poligon.id;
+      expect(m.actionButtons().find((b) => b.id === 'train:arcas')?.label).toBe('2× Pușcaș nou');
+
+      const a = open('ardeal', stub);
+      const aCourt = a.world.buildings.find((b) => b.faction === 'ardeal' && b.kind === 'curte')!;
+      a.selectedBuilding = aCourt.id;
+      expect(a.actionButtons().find((b) => b.id === 'train:taran')?.label).toBe('Gospodar nou');
+
+      const o = open('oltenia', stub);
+      o.world.era.oltenia = 4;
+      const grajd = o.world.placeBuilding('grajd', 'oltenia', 6, 4, true);
+      o.selectedBuilding = grajd.id;
+      expect(o.actionButtons().some((b) => b.label === 'Dacia 1300 tunată nou')).toBe(true);
+    } finally {
+      stub.cleanup();
+    }
+  });
+
+  it('renders stubborn bubbles and the Oltenian brawl toast', () => {
+    const stub = installDomStub();
+    try {
+      const m = open('moldova', stub);
+      const peasant = m.world.units.find((u) => u.faction === 'moldova' && u.kind === 'taran')!;
+      const say = vi.spyOn(m.hud, 'say');
+      m.handleEvent({ type: 'factionQuirk', faction: 'moldova', unitId: peasant.id, tag: 'stubborn2' }, 0);
+      expect(say).toHaveBeenCalledWith(`u${peasant.id}`, 'Și, și vrei, wăi?!', 0);
+
+      const o = open('oltenia', stub);
+      const unit = o.world.units.find((u) => u.faction === 'oltenia')!;
+      const toast = vi.spyOn(o.hud, 'toast');
+      o.handleEvent({ type: 'factionQuirk', faction: 'oltenia', unitId: unit.id, tag: 'brawl', count: 2 }, 0);
+      expect(toast).toHaveBeenCalledWith('Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-2 oameni)', 0, 5000);
+      o.handleEvent({ type: 'factionQuirk', faction: 'oltenia', unitId: unit.id, tag: 'brawl', count: 1 }, 0);
+      expect(toast).toHaveBeenLastCalledWith('Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-1 om)', 0, 5000);
+    } finally {
+      stub.cleanup();
+    }
+  });
+});

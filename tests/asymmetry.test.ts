@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { clipForLine, shouldPlayVoice } from '../src/audio/sound';
 import { FACTION_QUIRK_LINES, FACTIONS, PLAYABLE_FACTION_IDS, type FactionQuirkTag, type UnitKind } from '../src/data/factions';
 import { OLTENIA_ERA4_CAR, unitBatchSize, unitDisplayName, unitEffectiveDef } from '../src/data/military';
 import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
@@ -885,5 +888,49 @@ describe('#4d Task 5: Țara intimidation & Dobrogea inland homesickness', () => 
     const t = frozen(world.spawnUnit('moldova', 31, 5, 'ostas'));
     d.intimidatedTicks = 40;
     expect(oneHit(world, d, t)).toBe(3);
+  });
+});
+
+describe('#4d Task 6: quirk voice routing', () => {
+  const q = (faction: 'moldova' | 'ardeal' | 'oltenia' | 'tara' | 'dobrogea', text: string, avoid?: string, roll: () => number = () => 0) =>
+    clipForLine({ faction, unitKind: 'taran', kind: 'quirk', text }, avoid, roll);
+
+  it('routes stage-specific quirk lines to their clips', () => {
+    expect(q('moldova', 'Și vrei, wăi?')).toBe('moldova/si-vrei-1.mp3');
+    expect(q('moldova', 'Și, și vrei, wăi?!')).toBe('moldova/si-vrei-2.mp3');
+    expect(q('moldova', 'Și, și vrei, wăi?!', 'moldova/si-vrei-2.mp3')).toBe('moldova/si-vrei-3.mp3');
+    expect(q('moldova', 'Hai wăi, atâta mă fuți cu cursorul la cap!')).toBe('moldova/italia.mp3');
+    expect(q('ardeal', 'Poate mâine după o cafă…')).toBe('ardeal/maine-cafa.mp3');
+    expect(q('ardeal', 'Mâine ne apucăm…')).toBe('ardeal/maine-ne-apucam.mp3');
+    expect(q('oltenia', 'Cu toată lumea ne batem, vere!')).toBe('oltenia/toata-lumea.mp3');
+    expect(q('oltenia', 'Nu stăm patru ore pe câmp!')).toBe('oltenia/patru-ore.mp3');
+    expect(q('tara', 'Hai să producem ceva pentru societate!')).toBe('tara/hai-producem.mp3');
+    expect(['tara/baga-sabia.mp3', 'tara/sabia-teaca-nsfw.mp3', 'tara/natia-matii.mp3']).toContain(q('tara', 'Bagă sabia-n teacă, că te tai singur!'));
+    expect(q('tara', 'Puterea intimidării!')).toBe('common/puterea-intimidarii.mp3');
+    expect(q('dobrogea', 'Aici e modul practice, să prinzi regulile…')).toBe('dobrogea/modul-practice.mp3');
+    expect(q('dobrogea', 'Să prinzi regulile, că marea-i departe!')).toBe('dobrogea/prinzi-regulile.mp3');
+  });
+
+  it('every quirk line of every faction resolves to an existing clip', () => {
+    const owners: Record<FactionQuirkTag, 'moldova' | 'ardeal' | 'oltenia' | 'tara' | 'dobrogea'> = {
+      stubborn1: 'moldova', stubborn2: 'moldova', stubbornUnlock: 'moldova', coffee: 'ardeal',
+      brawl: 'oltenia', ciubuc: 'tara', intimidate: 'tara', inland: 'dobrogea',
+    };
+    for (const tag of Object.keys(FACTION_QUIRK_LINES) as FactionQuirkTag[]) {
+      for (const line of FACTION_QUIRK_LINES[tag]) {
+        const clip = q(owners[tag], line);
+        expect(clip, `${tag}: ${line}`).toBeDefined();
+        expect(existsSync(join(__dirname, '..', 'public', 'voices', clip!)), `${clip}`).toBe(true);
+      }
+    }
+  });
+
+  it('always plays quirk voices, while routine chatter still rotates', () => {
+    expect(shouldPlayVoice({ faction: 'moldova', unitKind: 'taran', kind: 'quirk', text: 'x' }, () => 0.99)).toBe(true);
+    const seen = new Set<string | undefined>();
+    for (const r of [0, 0.4, 0.9]) {
+      seen.add(clipForLine({ faction: 'moldova', unitKind: 'taran', kind: 'select', text: 'Și vrei, wăi?' }, undefined, () => r));
+    }
+    expect(seen.size).toBe(3);
   });
 });
