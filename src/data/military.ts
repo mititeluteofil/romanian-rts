@@ -40,6 +40,15 @@ export const MOLDOVA_STUBBORN_ONE_IN = 4;
 export const MOLDOVA_STUBBORN_REFUSE_TICKS = 35;
 export const MOLDOVA_STUBBORN_UNLOCK_IMMUNITY = 200;
 export const MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY = 120;
+/** Moldova drunk wanderers: periodic roll, gates, duration, wander distance (tiles) and orders needed to sober him. */
+export const MOLDOVA_DRUNK_EVERY = 300;
+export const MOLDOVA_DRUNK_MIN_PEASANTS = 6;
+export const MOLDOVA_DRUNK_MAX = 2;
+export const MOLDOVA_DRUNK_ONE_IN = 2;
+export const MOLDOVA_DRUNK_TICKS = 300;
+export const MOLDOVA_DRUNK_DIST_MIN = 12;
+export const MOLDOVA_DRUNK_DIST_MAX = 20;
+export const MOLDOVA_DRUNK_NAGS = 3;
 export const DOBROGEA_COASTAL_BONUS_PERCENT = 120;
 export const ARDEAL_COFFEE_FIRST_BASE = 200;
 export const ARDEAL_COFFEE_FIRST_SPREAD = 300;

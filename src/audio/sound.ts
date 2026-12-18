@@ -239,6 +239,9 @@ export function clipForLine(ctx: VoiceLineContext, avoidClip?: string, roll = Ma
   if (ctx.kind === 'quirk') {
     if (ctx.faction === 'moldova') {
       // TODO(voice): swap for moldova/cursorul-la-cap.mp3 once recorded (docs/voice-recording-checklist.md).
+      if (lower.includes('se îmbată')) return 'common/umbla-random.mp3';
+      if (lower.includes('suntem razna')) return 'common/suntem-razna.mp3';
+      if (lower.includes('mi-a trecut')) return 'moldova/munca-hai.mp3';
       if (lower.includes('atâta mă fuți') || lower.includes('cursorul la cap')) return 'moldova/italia.mp3';
       if (lower.includes('și, și vrei')) return pickDistinct(['moldova/si-vrei-2.mp3', 'moldova/si-vrei-3.mp3'], avoidClip, roll);
       if (lower.includes('și vrei')) return 'moldova/si-vrei-1.mp3';

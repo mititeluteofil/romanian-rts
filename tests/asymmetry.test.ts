@@ -8,7 +8,7 @@ import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
 import { CAMPAIGN_MISSIONS } from '../src/data/campaign';
 import { createCampaignMatch } from '../src/sim/campaign';
 import { GameMap, Terrain } from '../src/sim/map';
-import { World, type Building, type SimEvent, type Unit, type WorldSnapshot } from '../src/sim/world';
+import { SUB, World, type Building, type SimEvent, type Unit, type WorldSnapshot } from '../src/sim/world';
 
 /** '.' grass, '~' water, '=' ford, 'f' forest (20 wood), '#' mountain. */
 function mapFromRows(rows: string[]): GameMap {
@@ -69,7 +69,7 @@ describe('#4d Task 1: schema, helpers & queue plumbing', () => {
     }
     expect(FACTIONS.otomani.guide).toEqual({ strengths: '', tradeoff: '', advice: '' });
     const tags = Object.keys(FACTION_QUIRK_LINES) as FactionQuirkTag[];
-    expect(tags.length).toBe(8);
+    expect(tags.length).toBe(11);
     for (const tag of tags) {
       expect(FACTION_QUIRK_LINES[tag].length).toBeGreaterThan(0);
       for (const line of FACTION_QUIRK_LINES[tag]) expect(line.length).toBeGreaterThan(0);
@@ -915,7 +915,7 @@ describe('#4d Task 6: quirk voice routing', () => {
 
   it('every quirk line of every faction resolves to an existing clip', () => {
     const owners: Record<FactionQuirkTag, 'moldova' | 'ardeal' | 'oltenia' | 'tara' | 'dobrogea'> = {
-      stubborn1: 'moldova', stubborn2: 'moldova', stubbornUnlock: 'moldova', coffee: 'ardeal',
+      stubborn1: 'moldova', stubborn2: 'moldova', stubbornUnlock: 'moldova', drunk: 'moldova', drunkRefuse: 'moldova', drunkSober: 'moldova', coffee: 'ardeal',
       brawl: 'oltenia', ciubuc: 'tara', intimidate: 'tara', inland: 'dobrogea',
     };
     for (const tag of Object.keys(FACTION_QUIRK_LINES) as FactionQuirkTag[]) {
@@ -1025,5 +1025,280 @@ describe('#4d Task 8: determinism, save parity & campaign compatibility', () => 
       };
       expect(run(), id).toEqual(run());
     }
+  });
+});
+
+describe('Moldova drunk wanderers', () => {
+  function drunkWorld(opts: { peasants?: number; seed?: number; peaceful?: boolean; faction?: 'moldova' | 'ardeal' } = {}): World {
+    const world = new World({ seed: opts.seed ?? 1600, map: mapFromRows(grass(80, 60)), haraci: false, peaceful: opts.peaceful ?? false });
+    world.placeBuilding('curte', 'moldova', 70, 2, true);
+    for (let i = 0; i < (opts.peasants ?? 8); i++) world.spawnUnit(opts.faction ?? 'moldova', 36 + (i % 4), 28 + Math.floor(i / 4), 'taran');
+    return world;
+  }
+  const tileOf = (u: Unit): [number, number] => [Math.floor(u.x / SUB), Math.floor(u.y / SUB)];
+  /** Runs to each multiple of 300 ticks, asserts nothing drunk happened in between, returns the first drunk peasant. */
+  function firstDrunk(world: World, windows = 14): { unit: Unit; start: [number, number]; at: number } {
+    for (let k = 1; k <= windows; k++) {
+      expect(quirks(run(world, 300 * k - world.tick), 'drunk')).toEqual([]);
+      expect(world.tick).toBe(300 * k);
+      const before = new Map(world.units.map((u) => [u.id, tileOf(u)] as const));
+      const ev = quirks(run(world, 1), 'drunk');
+      if (ev.length > 0) {
+        expect(ev.length).toBe(1);
+        expect(ev[0]!.faction).toBe('moldova');
+        const unit = world.getUnit(ev[0]!.unitId)!;
+        return { unit, start: before.get(unit.id)!, at: world.tick };
+      }
+    }
+    throw new Error('nobody got drunk');
+  }
+  const cheb = (a: [number, number], b: [number, number]): number => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]));
+  const nag = (world: World, u: Unit): SimEvent[] => {
+    world.issue({ type: 'move', faction: 'moldova', unitIds: [u.id], tx: 30, ty: 30 });
+    return run(world, 1);
+  };
+
+  it('rolls every 300 ticks and sets a 30s attack-move wander', () => {
+    const world = drunkWorld();
+    const { unit, start, at } = firstDrunk(world);
+    expect(at % 300).toBe(1);
+    expect(unit.drunkTicks).toBe(300);
+    expect(unit.drunkNags).toBe(0);
+    expect(unit.order.type).toBe('attackMove');
+    expect(unit.path.length).toBeGreaterThan(0);
+    const o = unit.order as { gx: number; gy: number };
+    expect(cheb(start, [o.gx, o.gy])).toBeGreaterThanOrEqual(12);
+    expect(cheb(start, [o.gx, o.gy])).toBeLessThanOrEqual(20);
+  });
+
+  it('picks destinations 12-20 tiles away for many seeds', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const world = drunkWorld({ seed });
+      const { unit, start } = firstDrunk(world, 30);
+      const o = unit.order as { gx: number; gy: number };
+      const d = cheb(start, [o.gx, o.gy]);
+      expect(d, `seed ${seed}`).toBeGreaterThanOrEqual(12);
+      expect(d, `seed ${seed}`).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it('applies in peaceful matches too', () => {
+    const { unit } = firstDrunk(drunkWorld({ peaceful: true }), 30);
+    expect(unit.drunkTicks).toBe(300);
+  });
+
+  it('never triggers below 6 peasants, for other factions, or with two already drunk', () => {
+    const few = drunkWorld({ peasants: 5 });
+    expect(quirks(run(few, 3100))).toEqual([]);
+    for (const u of few.units) expect(u.drunkTicks).toBe(0);
+
+    const ardeal = drunkWorld({ faction: 'ardeal' });
+    expect(quirks(run(ardeal, 3100))).toEqual([]);
+    for (const u of ardeal.units) expect(u.drunkTicks).toBe(0);
+
+    const two = drunkWorld();
+    run(two, 299);
+    const [a, b] = two.units.filter((u) => u.kind === 'taran');
+    a!.drunkTicks = 50;
+    b!.drunkTicks = 50;
+    const rng = two.toSnapshot().rngState;
+    expect(quirks(run(two, 1))).toEqual([]);
+    expect(two.toSnapshot().rngState).toBe(rng);
+    expect(two.units.filter((u) => u.drunkTicks > 0).length).toBe(2);
+  });
+
+  it('only picks eligible peasants', () => {
+    const world = drunkWorld({ peasants: 6 });
+    const ps = world.units.filter((u) => u.kind === 'taran');
+    ps[0]!.stubbornLeft = 1;
+    ps[0]!.factionQuirkTick = 100_000;
+    ps[1]!.drink = 100_000;
+    ps[2]!.stun = 100_000;
+    const eligible = new Set([ps[3]!.id, ps[4]!.id, ps[5]!.id]);
+    const { unit } = firstDrunk(world, 30);
+    expect(eligible.has(unit.id)).toBe(true);
+  });
+
+  it('is deterministic: identical runs give identical checksums', () => {
+    const sums = (): number[] => {
+      const w = drunkWorld();
+      const out: number[] = [];
+      for (let i = 0; i < 1500; i++) {
+        w.step();
+        w.drainEvents();
+        if (i % 100 === 99) out.push(w.checksum());
+      }
+      return out;
+    };
+    expect(sums()).toEqual(sums());
+  });
+
+  it('fights an enemy met on the way', () => {
+    const world = drunkWorld();
+    const { unit } = firstDrunk(world);
+    const [tx, ty] = tileOf(unit);
+    const enemy = world.spawnUnit('ardeal', Math.min(tx + 2, 78), ty, 'ostas');
+    enemy.bowPause = 100_000;
+    enemy.hp = enemy.maxHp = 1000;
+    let attacked = false;
+    for (let i = 0; i < 60; i++) {
+      world.step();
+      world.drainEvents();
+      if (unit.order.type === 'attack' && unit.order.target === enemy.id) attacked = true;
+    }
+    expect(attacked).toBe(true);
+    expect(enemy.hp).toBeLessThan(1000);
+  });
+
+  describe('orders while drunk', () => {
+    function drunkOne(): { world: World; p: Unit } {
+      const world = drunkWorld();
+      const { unit } = firstDrunk(world);
+      return { world, p: unit };
+    }
+
+    it('refuses orders 1-2 and obeys the 3rd, with no stubborn roll', () => {
+      const { world, p } = drunkOne();
+      const goal = (p.order as { gx: number; gy: number }).gx;
+      const rng = world.toSnapshot().rngState;
+      let ev = nag(world, p);
+      expect(quirks(ev, 'drunkRefuse').length).toBe(1);
+      expect(p.drunkNags).toBe(1);
+      expect(p.order.type).toBe('attackMove');
+      expect((p.order as { gx: number }).gx).toBe(goal);
+      ev = nag(world, p);
+      expect(quirks(ev, 'drunkRefuse').length).toBe(1);
+      expect(p.drunkNags).toBe(2);
+      expect(p.order.type).toBe('attackMove');
+      ev = nag(world, p);
+      expect(quirks(ev, 'drunkSober').length).toBe(1);
+      expect(quirks(ev, 'drunkRefuse')).toEqual([]);
+      expect(p.drunkTicks).toBe(0);
+      expect(p.drunkNags).toBe(0);
+      expect(p.order.type).toBe('move');
+      expect(quirks(ev).filter((e) => e.tag.startsWith('stubborn'))).toEqual([]);
+      expect(world.toSnapshot().rngState).toBe(rng);
+      expect(p.stubbornLeft).toBe(0);
+    });
+
+    it('counts garrison orders as nags', () => {
+      const { world, p } = drunkOne();
+      const court = world.courtOf('moldova')!;
+      world.issue({ type: 'garrison', faction: 'moldova', unitIds: [p.id], buildingId: court.id });
+      expect(quirks(run(world, 1), 'drunkRefuse').length).toBe(1);
+      expect(p.order.type).toBe('attackMove');
+      world.issue({ type: 'act', faction: 'moldova', unitIds: [p.id], tx: court.tx, ty: court.ty });
+      expect(quirks(run(world, 1), 'drunkRefuse').length).toBe(1);
+      world.issue({ type: 'garrison', faction: 'moldova', unitIds: [p.id], buildingId: court.id });
+      expect(quirks(run(world, 1), 'drunkSober').length).toBe(1);
+      expect(p.order.type).toBe('garrison');
+      expect(p.drunkTicks).toBe(0);
+    });
+
+    it('counts attack and attackMove orders as nags', () => {
+      const { world, p } = drunkOne();
+      world.issue({ type: 'attackMove', faction: 'moldova', unitIds: [p.id], tx: 10, ty: 10 });
+      expect(quirks(run(world, 1), 'drunkRefuse').length).toBe(1);
+      expect(p.drunkNags).toBe(1);
+    });
+
+    it('sobers to idle after 300 ticks', () => {
+      const { world, p } = drunkOne();
+      run(world, 299);
+      expect(p.drunkTicks).toBe(1);
+      run(world, 1);
+      expect(p.drunkTicks).toBe(0);
+      expect(p.drunkNags).toBe(0);
+      expect(p.order.type).toBe('idle');
+      expect(p.path).toEqual([]);
+    });
+
+    it('a priest cleanse sobers him', () => {
+      const { world, p } = drunkOne();
+      const [tx, ty] = tileOf(p);
+      world.spawnUnit('moldova', tx + 1, ty, 'preot');
+      run(world, 40);
+      expect(p.drunkTicks).toBe(0);
+      expect(p.drunkNags).toBe(0);
+      expect(p.order.type).toBe('idle');
+    });
+
+    it('priest conversion clears drunk state', () => {
+      const world = drunkWorld();
+      const p = world.units.find((u) => u.kind === 'taran')!;
+      p.drunkTicks = 200;
+      p.drunkNags = 2;
+      const [tx, ty] = tileOf(p);
+      const priest = world.spawnUnit('ardeal', tx + 1, ty, 'preot');
+      world.issue({ type: 'convert', faction: 'ardeal', unitIds: [priest.id], targetId: p.id });
+      run(world, 400);
+      expect(p.faction).toBe('ardeal');
+      expect(p.drunkTicks).toBe(0);
+      expect(p.drunkNags).toBe(0);
+    });
+  });
+
+  describe('state plumbing', () => {
+    it('round-trips snapshots and defaults legacy snapshots to sober', () => {
+      const world = drunkWorld();
+      const p = world.units.find((u) => u.kind === 'taran')!;
+      p.drunkTicks = 123;
+      p.drunkNags = 2;
+      const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as WorldSnapshot;
+      const restored = World.fromSnapshot(snap);
+      const rp = restored.getUnit(p.id)!;
+      expect(rp.drunkTicks).toBe(123);
+      expect(rp.drunkNags).toBe(2);
+      expect(restored.checksum()).toBe(world.checksum());
+
+      const legacy = JSON.parse(JSON.stringify(world.toSnapshot())) as { units: Record<string, unknown>[] };
+      for (const u of legacy.units) {
+        delete u.drunkTicks;
+        delete u.drunkNags;
+      }
+      const old = World.fromSnapshot(legacy as unknown as WorldSnapshot);
+      for (const u of old.units) {
+        expect(u.drunkTicks).toBe(0);
+        expect(u.drunkNags).toBe(0);
+      }
+    });
+
+    it('checksum reacts to drunkTicks and drunkNags', () => {
+      const world = drunkWorld();
+      const p = world.units.find((u) => u.kind === 'taran')!;
+      const base = world.checksum();
+      p.drunkTicks = 5;
+      expect(world.checksum()).not.toBe(base);
+      p.drunkTicks = 0;
+      expect(world.checksum()).toBe(base);
+      p.drunkNags = 1;
+      expect(world.checksum()).not.toBe(base);
+      p.drunkNags = 0;
+      expect(world.checksum()).toBe(base);
+    });
+
+    it('spawned units start sober', () => {
+      const world = drunkWorld();
+      for (const u of world.units) {
+        expect(u.drunkTicks).toBe(0);
+        expect(u.drunkNags).toBe(0);
+      }
+    });
+  });
+
+  describe('voice routing', () => {
+    const q = (text: string): string | undefined => clipForLine({ faction: 'moldova', unitKind: 'taran', kind: 'quirk', text });
+    it('routes the drunk lines to existing clips', () => {
+      expect(q(FACTION_QUIRK_LINES.drunk[0]!)).toBe('common/umbla-random.mp3');
+      expect(q(FACTION_QUIRK_LINES.drunkRefuse[0]!)).toBe('common/suntem-razna.mp3');
+      const sober = q(FACTION_QUIRK_LINES.drunkSober[0]!);
+      expect(sober).toBeDefined();
+      for (const tag of ['drunk', 'drunkRefuse', 'drunkSober'] as const) {
+        for (const line of FACTION_QUIRK_LINES[tag]) {
+          const clip = q(line);
+          expect(existsSync(join(__dirname, '..', 'public', 'voices', clip!)), `${tag}: ${clip}`).toBe(true);
+        }
+      }
+    });
   });
 });
