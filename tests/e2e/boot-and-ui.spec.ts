@@ -31,6 +31,14 @@ interface UnireaTestState {
   perf: { fps: number; avgFrameMs: number; p95FrameMs: number; units: number; buildings: number; drawOps: number };
 }
 
+/** #4d: Moldovan peasants may refuse orders (RNG timed by wall clock in the browser); pin them obedient for tests about something else. */
+async function pinMoldovaObedience(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const api = (window as unknown as { __unirea: { world: { units: Array<{ faction: string; kind: string; factionQuirkTick: number }> } } }).__unirea;
+    for (const u of api.world.units) if (u.faction === 'moldova' && u.kind === 'taran') u.factionQuirkTick = 1_000_000_000;
+  });
+}
+
 async function getState(page: Page): Promise<UnireaTestState | null> {
   return page.evaluate(() => {
     const api = (window as unknown as { __unirea?: { getState?: () => UnireaTestState } }).__unirea;
@@ -56,6 +64,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(page.locator('#menu-difficulty button[data-difficulty="greu"]')).toHaveClass(/active/);
 
     await page.locator('#menu-factions button', { hasText: 'Ardeal' }).click();
+    await page.locator('#btn-start-solo').click();
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
 
     // Isometric canvas mounts with real dimensions.
@@ -898,6 +907,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/?faction=moldova&peace=1&perf=1');
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await pinMoldovaObedience(page);
     await expect(page.locator('#hud-title')).toContainText('Moldova');
 
     await page.evaluate(() => {
@@ -1172,6 +1182,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/?faction=moldova&peace=1&perf=1');
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await pinMoldovaObedience(page);
 
     await page.evaluate(() => {
       const api = (window as unknown as {
@@ -1309,6 +1320,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await expect(largeCheckbox).toBeChecked();
 
     await page.locator('#menu-factions button', { hasText: 'Moldova' }).click();
+    await page.locator('#btn-start-solo').click();
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
     await expect(page.locator('#game canvas').first()).toBeVisible();
 
@@ -1941,6 +1953,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/?faction=moldova&peace=1&perf=1');
     await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    await pinMoldovaObedience(page);
     await expect(page.locator('#hud-title')).toContainText('Moldova');
 
     await expect
@@ -2344,6 +2357,9 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
       const s2 = adjacentPassable(church.tx, church.ty);
       const b1 = api.world.spawnUnit('moldova', s1.tx, s1.ty, 'taran');
       const b2 = api.world.spawnUnit('moldova', s2.tx, s2.ty, 'taran');
+      // #4d: builders are not about the Moldovan stubborn quirk; pin them obedient.
+      (b1 as unknown as { factionQuirkTick: number }).factionQuirkTick = 1_000_000_000;
+      (b2 as unknown as { factionQuirkTick: number }).factionQuirkTick = 1_000_000_000;
       api.world.issue({ type: 'act', faction: 'moldova', unitIds: [b1.id], tx: mon.tx, ty: mon.ty });
       api.world.issue({ type: 'act', faction: 'moldova', unitIds: [b2.id], tx: church.tx, ty: church.ty });
       return { monId: mon.id, churchId: church.id, b1Id: b1.id, b2Id: b2.id };
@@ -2436,6 +2452,90 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
     expect(errors).toEqual([]);
   });
 
+  test('faction accordion selects, expands, collapses and starts Moldova with pack labels and stubborn bubbles', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/voices/')) {
+        errors.push(`HTTP ${res.status()}: ${res.url()}`);
+      }
+    });
+
+    await page.goto('/?perf=1');
+    await expect(page.locator('#menu')).toBeVisible();
+    const heads = page.locator('#menu-factions button');
+    await expect(heads).toHaveCount(5);
+    const head = (id: string) => page.locator(`#menu-factions button[data-faction="${id}"]`);
+    const details = (id: string) => page.locator(`#faction-details-${id}`);
+    const start = page.locator('#btn-start-solo');
+
+    await expect(head('ardeal')).toHaveAttribute('aria-pressed', 'true');
+    for (const h of await heads.all()) await expect(h).toHaveAttribute('aria-expanded', 'false');
+    for (const d of await page.locator('#menu-factions .faction-details').all()) await expect(d).toBeHidden();
+    await expect(start).toHaveText('Începe partida (Ardeal)');
+
+    await head('moldova').click();
+    await expect(head('moldova')).toHaveAttribute('aria-pressed', 'true');
+    await expect(head('moldova')).toHaveAttribute('aria-expanded', 'true');
+    await expect(details('moldova')).toBeVisible();
+    await expect(details('moldova')).toContainText('3× Țăran');
+    await expect(head('ardeal')).toHaveAttribute('aria-pressed', 'false');
+    await expect(start).toHaveText('Începe partida (Moldova)');
+
+    await head('moldova').click();
+    await expect(head('moldova')).toHaveAttribute('aria-expanded', 'false');
+    await expect(details('moldova')).toBeHidden();
+    await expect(head('moldova')).toHaveAttribute('aria-pressed', 'true');
+    await expect(start).toHaveText('Începe partida (Moldova)');
+
+    await head('ardeal').click();
+    await expect(head('ardeal')).toHaveAttribute('aria-pressed', 'true');
+    await expect(head('ardeal')).toHaveAttribute('aria-expanded', 'true');
+    await expect(head('moldova')).toHaveAttribute('aria-expanded', 'false');
+    await expect(head('moldova')).toHaveAttribute('aria-pressed', 'false');
+
+    await head('moldova').click();
+    await start.click();
+    await expect(page.locator('#menu')).toHaveClass(/hidden/);
+    expect((await getState(page))?.player).toBe('moldova');
+
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: { world: { courtOf: (f: string) => { id: number }; paused?: boolean }; session: { selectedBuilding: number | null } };
+      }).__unirea;
+      api.session.selectedBuilding = api.world.courtOf('moldova').id;
+    });
+    await expect(page.locator('#actions button[data-action="train:taran"]')).toContainText('3× Țăran nou');
+
+    const tile = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __unirea: {
+          world: { units: Array<{ id: number; faction: string; kind: string; x: number; y: number; stubbornLeft: number; factionQuirkTick: number }>; issue: (c: unknown) => void };
+          renderer: { controls: { centerOnTile: (x: number, y: number, z?: number) => void } };
+        };
+      }).__unirea;
+      const u = api.world.units.find((v) => v.faction === 'moldova' && v.kind === 'taran')!;
+      const tx = Math.floor(u.x / 256);
+      const ty = Math.floor(u.y / 256);
+      api.renderer.controls.centerOnTile(tx, ty, 1.1);
+      u.stubbornLeft = 2;
+      u.factionQuirkTick = 35;
+      api.world.issue({ type: 'move', faction: 'moldova', unitIds: [u.id], tx: tx + 3, ty });
+      return { id: u.id, tx, ty };
+    });
+    await expect(page.locator('#bubbles')).toContainText('Și, și vrei, wăi?!');
+    await page.evaluate((t) => {
+      const api = (window as unknown as { __unirea: { world: { issue: (c: unknown) => void } } }).__unirea;
+      api.world.issue({ type: 'move', faction: 'moldova', unitIds: [t.id], tx: t.tx + 4, ty: t.ty });
+    }, tile);
+    await expect(page.locator('#bubbles')).toContainText('cursorul la cap');
+
+    expect(errors).toEqual([]);
+  });
+
   test('Campaign drawer lists all 7 unlocked missions and launches M1 from menu', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
@@ -2453,6 +2553,7 @@ test.describe('Unirea browser boot, UI flow & isometric renderer', () => {
 
     await page.locator('#btn-campaign-open').click();
     await expect(page.locator('#campaign-panel')).toBeVisible();
+    await expect(page.locator('#btn-start-solo')).toBeHidden();
 
     const cards = page.locator('#campaign-list .campaign-card');
     await expect(cards).toHaveCount(7);
