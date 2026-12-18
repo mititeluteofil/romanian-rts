@@ -58,6 +58,8 @@ export interface UnitDef {
   readonly trainTicks: number;
   /** Walking speed in percent, if not the faction's usual. */
   readonly speedPercent?: number;
+  /** Units trained per queued slot (AoE3-style packs). Default 1. */
+  readonly batchSize?: number;
 }
 
 export type AbilityId = 'palinca' | 'taunt' | 'rezolva' | 'plaja' | 'iures' | 'none';
@@ -84,6 +86,16 @@ export type LineKind =
   | 'taunt'
   /** What an onlooker says when a scandal breaks out next to him. */
   | 'scandal';
+
+/** Main-menu accordion copy for a playable faction. */
+export interface FactionGuide {
+  readonly strengths: string;
+  readonly tradeoff: string;
+  readonly advice: string;
+}
+
+/** Identifier of a #4d regional quirk line. */
+export type FactionQuirkTag = 'stubborn1' | 'stubborn2' | 'stubbornUnlock' | 'coffee' | 'brawl' | 'ciubuc' | 'intimidate' | 'inland';
 
 export interface FactionDef {
   readonly id: FactionId;
@@ -115,6 +127,12 @@ export interface FactionDef {
   readonly ability: AbilityDef;
   /** One line shown on the faction picker. */
   readonly motto: string;
+  /** Villager work rate in percent (default 100). */
+  readonly gatherRatePercent?: number;
+  /** Extra load a villager carries per trip (default 0). */
+  readonly carryBonus?: number;
+  /** Main-menu accordion copy. */
+  readonly guide: FactionGuide;
   readonly builtLine: string;
   readonly winLine: string;
   readonly loseLine: string;
@@ -275,6 +293,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
         'Toți ai tăi stau la un pahar, iar dușmanii din preajmă stau și mai mult. După aia ai tăi lucrează și dau mai tare.',
     },
     motto: '„No, om face noi și casa aceea, da’ amu’ stai să bem un pic de pălincă.”',
+    guide: {
+      strengths: 'Gospodari de elită: 22 prune, 45 viață, muncesc cu 35% mai repede și cară 7 (9 cu toporul).',
+      tradeoff: 'Pauza de cafea: din când în când un gospodar lasă unealta 2,5s — „Poate mâine după o cafă…”.',
+      advice: 'Fă mai puțini țărani, dar ține-i la treabă: un gospodar trage cât doi.',
+    },
     builtLine: 'No, vezi că s-o făcut.',
     winLine: 'No, vezi că s-o putut. Am rămas numa’ noi. Amu’ putem sta.',
     loseLine: 'No, asta-i: ne-or luat curtea. Om face alta, da’ mai încet.',
@@ -376,6 +399,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
         'Un răzeș îi ia la întrebări pe dușmanii din preajmă: toți sar pe el, iar el încasează doar pe jumătate.',
     },
     motto: '„Și vrei, wăi? Și vrei, wăi?”',
+    guide: {
+      strengths: 'Pachete ieftine: 3× Țăran pe 36 perje, 3× Răzeș, 2× Arcaș / Pușcaș dintr-o singură comandă.',
+      tradeoff: 'Țărani încăpățânați: uneori refuză ordinul — „Și vrei, wăi?”. Mai insistă de două ori și pornesc.',
+      advice: 'Umple harta cu oameni, dar ridică repede case: pachetele umplu populația de trei ori mai repede.',
+    },
     builtLine: 'Gata-i, wăi!',
     winLine: 'Și mai vrei, wăi? Nimica nu mai vrei! Am rămas numa’ noi.',
     loseLine: 'Of, wăi… ne-o luat curtea. De la Ștefan n-am mai pățit așa ceva.',
@@ -485,6 +513,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
         'Tot ce e în lucru — șantiere, oameni la rând, schimbarea vremurilor — se termină pe loc. O dată din patru nu se rezolvă nimic și te costă 30 de prune.',
     },
     motto: '„Lasă, bă, că se rezolvă.”',
+    guide: {
+      strengths: 'Ciubuc la depozit: 1 din 5 transporturi aduce +1 în plus. „Bagă sabia-n teacă!” — prima lovitură sperie dușmanii din jur: −20% putere timp de 4s.',
+      tradeoff: 'Dorobanți și arcași de curte ceva mai firavi (54 și 34 viață, lovesc mai încet).',
+      advice: 'Intră tu primul în luptă: o lovitură de dorobanț moaie tot pâlcul dușman.',
+    },
     builtLine: 'S-a rezolvat, șefu’.',
     winLine: 'Ați văzut, bă? S-a rezolvat. Toată țara-i a noastră.',
     loseLine: 'Nu s-a mai rezolvat, bă. Ne-au luat curtea.',
@@ -572,6 +605,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
         'Oștenii dușmani din preajma curții lasă armele și se duc la plajă. Cât stau acolo, plătesc: 5 pești de căciulă.',
     },
     motto: '„Hai la mare, că-i păcat de vreme.”',
+    guide: {
+      strengths: 'Marinari în perechi: 2× Marinar pe 20 pește, plus Cherhana și bonusurile de pe coastă.',
+      tradeoff: 'Dor de mare: departe de apă, vaduri și poduri (peste 6 pătrățele) lovesc cu −10%.',
+      advice: 'Luptă pe lângă Dunăre și mare; pe uscat adu și arbaletieri.',
+    },
     builtLine: 'Gata, a ieșit la țanc.',
     winLine: 'Au plecat toți acasă. A rămas marea, și noi cu ea.',
     loseLine: 'Ne-au luat curtea. Măcar marea n-o pot lua.',
@@ -667,6 +705,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
         'Iureș oltenesc: toți ai tăi prind putere și iuțeală la mânie, fără să mai stea la discuții.',
     },
     motto: '„Oltenii cu toată lumea — nu stăm patru ore pe câmp!”',
+    guide: {
+      strengths: 'Pâlcuri iuți: 2× Pandur, 2× Haiduc călare (în Prezent Dacia vine singură), olteni harnici la 15 praz.',
+      tradeoff: 'Bătaie între ai tăi: 6+ ostași care stau degeaba 45s se iau la harță și pică unul (doi, de la 12 în sus).',
+      advice: 'Nu-i ține la poartă: trimite-i la atac sau pune-i la treabă — oltenii nu stau patru ore pe câmp.',
+    },
     builtLine: 'Făcurăm și asta, vere!',
     winLine: 'Băturăm pe toată lumea, vere! De la Craiova până la mare!',
     loseLine: 'Ne luară curtea, vere… da’ ne întoarcem noi!',
@@ -741,6 +784,11 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     },
     ability: { id: 'none', name: '', costPalinca: 0, cooldownTicks: 0, description: '' },
     motto: '',
+    guide: {
+      strengths: '',
+      tradeoff: '',
+      advice: '',
+    },
     builtLine: '',
     winLine: '',
     loseLine: '',
@@ -831,4 +879,16 @@ export const PRIEST_SPECIAL_LINES: Readonly<{
   chant: ['Miluiește, Doamne…', 'Wololo, fiule, vino la noi!', 'Lasă rătăcirea și treci încoa’!'],
   convert: ['De azi ții cu noi, amin!', 'Bine ai venit în strană!', 'S-a spovedit și s-a întors!'],
   blessing: ['Doamne miluiește…', 'Slujbă de protecție peste oaste!', 'Să fie cu pace și armură!'],
+};
+
+/** What a unit says when its #4d regional quirk fires (rendered as a bubble + matched voice clip). */
+export const FACTION_QUIRK_LINES: Readonly<Record<FactionQuirkTag, readonly string[]>> = {
+  stubborn1: ['Și vrei, wăi?'],
+  stubborn2: ['Și, și vrei, wăi?!'],
+  stubbornUnlock: ['Hai wăi, atâta mă fuți cu cursorul la cap!'],
+  coffee: ['Poate mâine după o cafă…', 'Mâine ne apucăm…'],
+  brawl: ['Cu toată lumea ne batem, vere!', 'Nu stăm patru ore pe câmp!'],
+  ciubuc: ['Hai să producem ceva pentru societate!'],
+  intimidate: ['Bagă sabia-n teacă, că te tai singur!', 'Puterea intimidării!'],
+  inland: ['Aici e modul practice, să prinzi regulile…', 'Să prinzi regulile, că marea-i departe!'],
 };

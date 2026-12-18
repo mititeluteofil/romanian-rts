@@ -1,5 +1,6 @@
 import type { BuildingKind } from './buildings';
-import { FACTIONS, type FactionId, type UnitKind } from './factions';
+import { LAST_ERA } from './eras';
+import { FACTIONS, type FactionId, type UnitDef, type UnitKind } from './factions';
 
 /** Visual projectile style emitted on deterministic ranged simulation hits. */
 export type ProjectileStyle = 'arrow' | 'bullet' | 'cannonball';
@@ -12,6 +13,21 @@ export type MilitarySpeechEvent = 'select' | 'move' | 'attack';
 /** Matches `SUB = 256` in `src/sim/world.ts` without introducing a circular import. */
 const TILE_SUB = 256;
 const MELEE_RANGE_SUB = TILE_SUB + (TILE_SUB >> 1);
+
+/** Oltenia's Era 4 Dacia 1300 tunată: a single car with the pre-#4d stats, not a 2× Haiduc pack. */
+export const OLTENIA_ERA4_CAR = { hp: 80, costPrune: 38, costLemn: 15, trainTicks: 95 } as const;
+
+/** The unit definition that actually applies in `era` (only Oltenia's Era 4 car differs from the data). */
+export function unitEffectiveDef(faction: FactionId, kind: UnitKind, era: number): UnitDef {
+  const def = FACTIONS[faction].units[kind];
+  if (faction === 'oltenia' && kind === 'calaras' && era >= LAST_ERA) return { ...def, ...OLTENIA_ERA4_CAR, batchSize: 1 };
+  return def;
+}
+
+/** Units spawned per queued slot of `kind` for `faction` in `era`. */
+export function unitBatchSize(faction: FactionId, kind: UnitKind, era: number): number {
+  return unitEffectiveDef(faction, kind, era).batchSize ?? 1;
+}
 
 export const OLTENIA_CHARGE_COOLDOWN = 80;
 export const OLTENIA_CHARGE_BONUS_PERCENT = 140;
