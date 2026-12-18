@@ -35,6 +35,10 @@ import {
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
   MOLDOVA_SMOKE_INTERVAL,
+  MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY,
+  MOLDOVA_STUBBORN_ONE_IN,
+  MOLDOVA_STUBBORN_REFUSE_TICKS,
+  MOLDOVA_STUBBORN_UNLOCK_IMMUNITY,
   OLTENIA_CHARGE_BONUS_PERCENT,
   OLTENIA_CHARGE_COOLDOWN,
   POTCOAVE_SPEED_PERCENT,
@@ -1624,7 +1628,7 @@ export class World {
     kind: UnitKind = 'taran',
     back?: { readonly id: number; readonly hp: number; readonly maxHp: number },
   ): Unit {
-    const def = FACTIONS[faction].units[kind];
+    const def = unitEffectiveDef(faction, kind, this.era[faction]);
     const x = tx * SUB + HALF;
     const y = ty * SUB + HALF;
     let maxHp = back?.maxHp ?? def.hp;
@@ -1929,7 +1933,7 @@ export class World {
   private apply(command: Command): void {
     switch (command.type) {
       case 'move':
-        this.orderMove(this.ownUnits(command.faction, command.unitIds), command.tx, command.ty);
+        this.orderMove(this.obedient(this.ownUnits(command.faction, command.unitIds)), command.tx, command.ty);
         break;
       case 'act':
         this.applyAct(command);
@@ -2037,9 +2041,42 @@ export class World {
     }
   }
 
-  private applyAct(command: Extract<Command, { type: 'act' }>): void {
-    const units = this.ownUnits(command.faction, command.unitIds);
+  /**
+   * #4d Moldova „Și vrei, wăi?”: a direct order to a Moldovan peasant may be refused twice before he gives in.
+   * Rolls `this.rng` only while applying commands (like bribe/rezolva), in ownUnits() id order, so lockstep peers agree.
+   * Returns whether the peasant obeys this order.
+   */
+  private checkMoldovaStubborn(unit: Unit): boolean {
+    if (unit.faction !== 'moldova' || unit.kind !== 'taran' || unit.hp <= 0) return true;
+    if (unit.stubbornLeft === 2) {
+      unit.stubbornLeft = 1;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_REFUSE_TICKS;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubborn2' });
+      return false;
+    }
+    if (unit.stubbornLeft === 1) {
+      unit.stubbornLeft = 0;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_UNLOCK_IMMUNITY;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubbornUnlock' });
+      return true;
+    }
+    if (unit.factionQuirkTick === 0 && this.tick > 0 && this.rng.int(MOLDOVA_STUBBORN_ONE_IN) === 0) {
+      unit.stubbornLeft = 2;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_REFUSE_TICKS;
+      this.events.push({ type: 'factionQuirk', faction: 'moldova', unitId: unit.id, tag: 'stubborn1' });
+      return false;
+    }
+    return true;
+  }
+
+  private obedient(units: Unit[]): Unit[] {
+    return units.filter((u) => this.checkMoldovaStubborn(u));
+  }
+
+  private applyAct(command: Extract<Command, { type: 'act' }>, fromRally = false): void {
     const kind = this.describeTarget(command.faction, command.tx, command.ty);
+    const all = this.ownUnits(command.faction, command.unitIds);
+    const units = fromRally || kind === 'garrison' ? all : this.obedient(all);
     const building = this.buildingAt(command.tx, command.ty);
     if (kind === 'attack' && building) {
       for (const unit of units) this.orderAttack(unit, building.id);
@@ -2164,7 +2201,7 @@ export class World {
         });
       }
     }
-    for (const unit of this.ownUnits(command.faction, command.unitIds)) this.orderBuild(unit, building);
+    for (const unit of this.obedient(this.ownUnits(command.faction, command.unitIds))) this.orderBuild(unit, building);
   }
 
   private isTileReachable(unit: Unit, goalIdx: number): boolean {
@@ -2192,7 +2229,7 @@ export class World {
     if (placed.length > 0) {
       const candidates =
         placed.length > 1 ? [placed[0]!, placed[placed.length - 1]!, ...placed.slice(1, -1)] : placed;
-      for (const unit of this.ownUnits(command.faction, command.unitIds)) {
+      for (const unit of this.obedient(this.ownUnits(command.faction, command.unitIds))) {
         const taken = this.unitDestinations(unit.id);
         let chosen: Building | undefined;
         for (const b of candidates) {
@@ -2872,6 +2909,11 @@ export class World {
     // #4d faction-quirk timers keep ticking while drinking, stunned or bowing.
     if (unit.factionQuirkTick > 0) unit.factionQuirkTick--;
     if (unit.intimidatedTicks > 0) unit.intimidatedTicks--;
+    if (unit.stubbornLeft > 0 && unit.factionQuirkTick === 0) {
+      // Nobody nagged him again within 3.5s: he calms down by himself (keeps SkirmishAi economies moving).
+      unit.stubbornLeft = 0;
+      unit.factionQuirkTick = MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY;
+    }
     if (unit.chargeCooldown > 0) unit.chargeCooldown--;
     if (unit.kind === 'stegar' && unit.quirkTick > 0) unit.quirkTick--;
     if (unit.convertCooldown > 0) unit.convertCooldown--;
@@ -3841,10 +3883,13 @@ export class World {
       if (this.hasTech(unit.faction, 'acatist_recolta')) rate = Math.floor((rate * 120) / 100);
       const gatherBonus = this.monumentSum(unit.faction, (p) => p.gatherBonusPercent);
       if (gatherBonus > 0) rate = Math.floor((rate * (100 + gatherBonus)) / 100);
+      const factionRate = FACTIONS[unit.faction].gatherRatePercent ?? 100;
+      if (factionRate !== 100) rate = Math.floor((rate * factionRate) / 100);
       order.work -= rate;
       if (order.work > 0) return;
       const carry =
         CARRY +
+        (FACTIONS[unit.faction].carryBonus ?? 0) +
         (this.hasTech(unit.faction, 'topor') ? 2 : 0) +
         this.monumentSum(unit.faction, (p) => p.carryBonus);
       let amount = carry;
@@ -4091,7 +4136,7 @@ export class World {
         }
         if (building.rally) {
           const { tx, ty } = building.rally;
-          if (peasantIds.length > 0) this.applyAct({ type: 'act', faction: building.faction, unitIds: peasantIds, tx, ty });
+          if (peasantIds.length > 0) this.applyAct({ type: 'act', faction: building.faction, unitIds: peasantIds, tx, ty }, true);
           if (fighters.length > 0) this.orderAttackMove(fighters, tx, ty);
         }
         const next = building.queue[0];

@@ -35,6 +35,11 @@ export const TARA_AVARII_INTERVAL = 180;
 export const TARA_AVARII_PAUSE_TICKS = 15;
 export const TARA_MISFIRE_ONE_IN = 8;
 export const MOLDOVA_SMOKE_INTERVAL = 140;
+export const MOLDOVA_RIFLE_PACK_FIER = 6;
+export const MOLDOVA_STUBBORN_ONE_IN = 4;
+export const MOLDOVA_STUBBORN_REFUSE_TICKS = 35;
+export const MOLDOVA_STUBBORN_UNLOCK_IMMUNITY = 200;
+export const MOLDOVA_STUBBORN_AUTOCLEAR_IMMUNITY = 120;
 export const DOBROGEA_COASTAL_BONUS_PERCENT = 120;
 export const STEGAR_METAL_RADIUS_SUB = 8 * TILE_SUB;
 export const STEGAR_METAL_COOLDOWN = 180;
@@ -231,7 +236,9 @@ export function unitMetalBaseCost(
 ): { readonly fier: number; readonly tabla: number } {
   switch (kind) {
     case 'arcas':
-      return era >= 2 ? { fier: 4, tabla: 0 } : { fier: 0, tabla: 0 };
+      if (era < 2) return { fier: 0, tabla: 0 };
+      // Moldova's 2x Pușcaș pack buys its iron in bulk: 6, not 2 x 4.
+      return { fier: faction === 'moldova' ? MOLDOVA_RIFLE_PACK_FIER : 4, tabla: 0 };
     case 'calaras':
       if (era < 4) return { fier: 0, tabla: 0 };
       return {

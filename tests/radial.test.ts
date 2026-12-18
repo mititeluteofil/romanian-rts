@@ -761,7 +761,7 @@ describe('Metal industry UI: progressive HUD, radial metal costs, selection hint
       const poligon = world.placeBuilding('poligon', 'moldova', 6, 7, true);
       internal.selectedBuilding = poligon.id;
       const arcasBtn = internal.actionButtons().find((b) => b.id === 'train:arcas');
-      expect(arcasBtn?.detail).toContain('4 fier');
+      expect(arcasBtn?.detail).toBe('36 perje, 24 lemn, 6 fier'); // #4d: Moldova 2x Pușcaș pack
 
       world.era.moldova = 3;
       const uzina = world.placeBuilding('uzina', 'moldova', 10, 4, true);

@@ -292,7 +292,8 @@ describe('#4c Metal Data, Resources & Deterministic World Engine', () => {
 
     // Raw unitMetalBaseCost checks
     expect(unitMetalBaseCost('moldova', 'arcas', 1)).toEqual({ fier: 0, tabla: 0 });
-    expect(unitMetalBaseCost('moldova', 'arcas', 2)).toEqual({ fier: 4, tabla: 0 });
+    expect(unitMetalBaseCost('moldova', 'arcas', 2)).toEqual({ fier: 6, tabla: 0 }); // #4d: 2x Pușcaș pack buys iron in bulk
+    expect(unitMetalBaseCost('tara', 'arcas', 2)).toEqual({ fier: 4, tabla: 0 });
     expect(unitMetalBaseCost('moldova', 'calaras', 3)).toEqual({ fier: 0, tabla: 0 });
     expect(unitMetalBaseCost('moldova', 'calaras', 4)).toEqual({ fier: 0, tabla: 3 });
     expect(unitMetalBaseCost('tara', 'calaras', 4)).toEqual({ fier: 0, tabla: 2 });
@@ -307,9 +308,12 @@ describe('#4c Metal Data, Resources & Deterministic World Engine', () => {
       expect({ fier: c.fier, tabla: c.tabla }).toEqual({ fier, tabla });
     };
     checkUnitMetal('moldova', 1, 'arcas', 0, 0);
-    checkUnitMetal('moldova', 2, 'arcas', 4, 0);
-    checkUnitMetal('moldova', 3, 'arcas', 2, 0);
-    checkUnitMetal('moldova', 4, 'arcas', 6, 0);
+    checkUnitMetal('moldova', 2, 'arcas', 6, 0); // #4d: pack of 2 (was 4)
+    checkUnitMetal('moldova', 3, 'arcas', 3, 0);
+    checkUnitMetal('moldova', 4, 'arcas', 9, 0);
+    checkUnitMetal('tara', 2, 'arcas', 4, 0);
+    checkUnitMetal('tara', 3, 'arcas', 2, 0);
+    checkUnitMetal('tara', 4, 'arcas', 6, 0);
 
     checkUnitMetal('moldova', 3, 'calaras', 0, 0);
     checkUnitMetal('moldova', 4, 'calaras', 0, 5);

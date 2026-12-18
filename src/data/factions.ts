@@ -224,6 +224,8 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     speedPercent: 80,
     buildTimePercent: 130,
     buildingHpPercent: 150,
+    gatherRatePercent: 135,
+    carryBonus: 2,
     foodName: 'Prune',
     paysHaraci: true,
     traffic: false,
@@ -235,7 +237,8 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       oltenia: 'No, cu voi tot timpu’ îi grabă și harță.',
     },
     units: {
-      taran: { name: 'Țăran', hp: 30, damage: 2, cooldown: 10, costPrune: 15, costLemn: 0, trainTicks: 80 },
+      // #4d: Gospodar: dear, sturdy and a faster worker (see gatherRatePercent / carryBonus).
+      taran: { name: 'Gospodar', hp: 45, damage: 3, cooldown: 10, costPrune: 22, costLemn: 0, trainTicks: 100 },
       // Mountain guard with an axe: slow, dear, hard to put down.
       ostas: { name: 'Plăieș', hp: 80, damage: 10, cooldown: 12, costPrune: 25, costLemn: 10, trainTicks: 120 },
       // Not from around here: dear, and he does not slow down for anybody.
@@ -360,22 +363,24 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       oltenia: 'Băi oltenilor, cu toată lumea vă certați?!',
     },
     units: {
-      taran: { name: 'Țăran', hp: 25, damage: 2, cooldown: 10, costPrune: 15, costLemn: 0, trainTicks: 80 },
+      // #4d: peasants come in packs of 3.
+      taran: { name: 'Țăran', hp: 20, damage: 2, cooldown: 10, costPrune: 36, costLemn: 0, trainTicks: 110, batchSize: 3 },
       // Free peasant with a sabre: cheap, quick, comes in numbers.
-      ostas: { name: 'Răzeș', hp: 50, damage: 7, cooldown: 8, costPrune: 15, costLemn: 5, trainTicks: 70 },
+      ostas: { name: 'Răzeș', hp: 40, damage: 7, cooldown: 8, costPrune: 36, costLemn: 12, trainTicks: 100, batchSize: 3 },
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
       preot: PREOT,
       arcas: {
         name: 'Arcaș de codru',
-        hp: 34,
+        hp: 28,
         damage: 7,
         cooldown: 11,
-        costPrune: 22,
-        costLemn: 15,
-        trainTicks: 80,
+        costPrune: 36,
+        costLemn: 24,
+        trainTicks: 105,
         speedPercent: 115,
+        batchSize: 2,
       },
       calaras: {
         name: 'Călăraș',
@@ -476,7 +481,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     units: {
       taran: { name: 'Țăran', hp: 25, damage: 2, cooldown: 10, costPrune: 15, costLemn: 0, trainTicks: 80 },
       // Hired foot soldier: nothing special, always available.
-      ostas: { name: 'Dorobanț', hp: 60, damage: 8, cooldown: 9, costPrune: 20, costLemn: 5, trainTicks: 90 },
+      ostas: { name: 'Dorobanț', hp: 54, damage: 7, cooldown: 9, costPrune: 20, costLemn: 5, trainTicks: 90 },
       // At home in the malls of the capital: cheaper, and quicker to turn up.
       smecher: { ...SMECHER, costPrune: 45, trainTicks: 90 },
       stegar: STEGAR,
@@ -484,8 +489,8 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       preot: PREOT,
       arcas: {
         name: 'Arcaș de curte',
-        hp: 38,
-        damage: 7,
+        hp: 34,
+        damage: 6,
         cooldown: 10,
         costPrune: 25,
         costLemn: 15,
@@ -569,7 +574,7 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
     units: {
       taran: { name: 'Țăran', hp: 25, damage: 2, cooldown: 10, costPrune: 15, costLemn: 0, trainTicks: 80 },
       // A sailor with a harpoon: the weakest soldier on the map, and the cheapest.
-      ostas: { name: 'Marinar', hp: 40, damage: 6, cooldown: 9, costPrune: 12, costLemn: 4, trainTicks: 70 },
+      ostas: { name: 'Marinar', hp: 36, damage: 6, cooldown: 9, costPrune: 20, costLemn: 6, trainTicks: 85, batchSize: 2 },
       smecher: SMECHER,
       stegar: STEGAR,
       iscoada: ISCOADA,
@@ -649,8 +654,8 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       dobrogea: 'Venim peste Dunăre, vere!',
     },
     units: {
-      taran: { name: 'Oltean', hp: 25, damage: 3, cooldown: 9, costPrune: 15, costLemn: 0, trainTicks: 75 },
-      ostas: { name: 'Pandur', hp: 55, damage: 8, cooldown: 8, costPrune: 18, costLemn: 5, trainTicks: 75 },
+      taran: { name: 'Oltean', hp: 25, damage: 4, cooldown: 9, costPrune: 15, costLemn: 0, trainTicks: 70 },
+      ostas: { name: 'Pandur', hp: 48, damage: 8, cooldown: 8, costPrune: 30, costLemn: 8, trainTicks: 95, batchSize: 2 },
       smecher: { ...SMECHER, costPrune: 55, trainTicks: 100 },
       stegar: STEGAR,
       iscoada: ISCOADA,
@@ -667,13 +672,14 @@ export const FACTIONS: Readonly<Record<FactionId, FactionDef>> = {
       },
       calaras: {
         name: 'Haiduc călare',
-        hp: 80,
+        hp: 72,
         damage: 10,
         cooldown: 9,
-        costPrune: 38,
-        costLemn: 15,
-        trainTicks: 95,
+        costPrune: 64,
+        costLemn: 24,
+        trainTicks: 115,
         speedPercent: 160,
+        batchSize: 2,
       },
       berbec: {
         name: 'Berbec iute',

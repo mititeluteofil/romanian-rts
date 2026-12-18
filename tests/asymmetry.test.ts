@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { FACTION_QUIRK_LINES, FACTIONS, PLAYABLE_FACTION_IDS, type FactionQuirkTag, type UnitKind } from '../src/data/factions';
-import { OLTENIA_ERA4_CAR, unitBatchSize, unitEffectiveDef } from '../src/data/military';
+import { OLTENIA_ERA4_CAR, unitBatchSize, unitDisplayName, unitEffectiveDef } from '../src/data/military';
+import { AI_THINK_EVERY, SkirmishAi } from '../src/ai/skirmish';
 import { GameMap, Terrain } from '../src/sim/map';
-import { World, type WorldSnapshot } from '../src/sim/world';
+import { World, type Building, type SimEvent, type Unit, type WorldSnapshot } from '../src/sim/world';
 
 /** '.' grass, '~' water, '=' ford, 'f' forest (20 wood), '#' mountain. */
 function mapFromRows(rows: string[]): GameMap {
@@ -29,6 +30,20 @@ function campArena() {
   world.stock.ardeal.prune = 100;
   world.stock.ardeal.lemn = 100;
   return { world, camp };
+}
+/** Steps `n` ticks and returns every event emitted. */
+function run(world: World, n: number): SimEvent[] {
+  const events: SimEvent[] = [];
+  for (let i = 0; i < n; i++) {
+    world.step();
+    events.push(...world.drainEvents());
+  }
+  return events;
+}
+function quirks(events: SimEvent[], tag?: string): Extract<SimEvent, { type: 'factionQuirk' }>[] {
+  return events.filter(
+    (e): e is Extract<SimEvent, { type: 'factionQuirk' }> => e.type === 'factionQuirk' && (tag === undefined || e.tag === tag),
+  );
 }
 function train(world: World, camp: { id: number }, kind: UnitKind = 'ostas'): void {
   world.issue({ type: 'train', faction: 'ardeal', buildingId: camp.id, kind });
@@ -190,5 +205,390 @@ describe('#4d Task 1: schema, helpers & queue plumbing', () => {
     expect(world.canTrain('ardeal', court, 'taran')).toBe(true);
     world.spawnUnit('ardeal', 30, 15, 'ostas');
     expect(world.canTrain('ardeal', court, 'taran')).toBe(false);
+  });
+});
+
+/** Queues `kind` at `b` and steps until the first unit of the faction appears; returns the new units and the events of that tick. */
+function finishPack(world: World, b: Building, kind: UnitKind): { fresh: Unit[]; events: SimEvent[]; ticks: number } {
+  const before = new Set(world.units.map((u) => u.id));
+  world.issue({ type: 'train', faction: b.faction, buildingId: b.id, kind });
+  let events: SimEvent[] = [];
+  let ticks = 0;
+  for (; ticks < 600; ticks++) {
+    world.step();
+    events = world.drainEvents();
+    if (world.units.some((u) => !before.has(u.id))) break;
+  }
+  return { fresh: world.units.filter((u) => !before.has(u.id)), events, ticks: ticks + 1 };
+}
+function rich(world: World, f: 'moldova' | 'ardeal' | 'oltenia' | 'tara' | 'dobrogea'): void {
+  world.stock[f].prune = 500;
+  world.stock[f].lemn = 500;
+  world.stock[f].fier = 500;
+  world.stock[f].tabla = 500;
+}
+function peasantAt(world: World, i: number, faction: 'moldova' | 'ardeal' = 'moldova'): Unit {
+  return world.spawnUnit(faction, 4 + (i % 30), 10 + Math.floor(i / 30), 'taran');
+}
+
+describe('#4d Task 2: packs, profiles, Gospodari, stubborn peasants & AI arithmetic', () => {
+  it('applies the regional unit profiles', () => {
+    expect(FACTIONS.moldova.units.taran).toMatchObject({ hp: 20, costPrune: 36, trainTicks: 110, batchSize: 3 });
+    expect(FACTIONS.moldova.units.ostas).toMatchObject({ hp: 40, damage: 7, costPrune: 36, costLemn: 12, trainTicks: 100, batchSize: 3 });
+    expect(FACTIONS.moldova.units.arcas).toMatchObject({ hp: 28, damage: 7, costPrune: 36, costLemn: 24, trainTicks: 105, batchSize: 2 });
+    expect(FACTIONS.ardeal.units.taran).toMatchObject({ name: 'Gospodar', hp: 45, damage: 3, costPrune: 22, trainTicks: 100 });
+    expect(FACTIONS.ardeal.gatherRatePercent).toBe(135);
+    expect(FACTIONS.ardeal.carryBonus).toBe(2);
+    expect(FACTIONS.oltenia.units.taran).toMatchObject({ hp: 25, damage: 4, costPrune: 15, trainTicks: 70 });
+    expect(FACTIONS.oltenia.units.ostas).toMatchObject({ hp: 48, damage: 8, costPrune: 30, costLemn: 8, trainTicks: 95, batchSize: 2 });
+    expect(FACTIONS.oltenia.units.calaras).toMatchObject({ hp: 72, damage: 10, costPrune: 64, costLemn: 24, trainTicks: 115, speedPercent: 160, batchSize: 2 });
+    expect(FACTIONS.tara.units.ostas).toMatchObject({ hp: 54, damage: 7 });
+    expect(FACTIONS.tara.units.arcas).toMatchObject({ hp: 34, damage: 6 });
+    expect(FACTIONS.dobrogea.units.ostas).toMatchObject({ hp: 36, damage: 6, costPrune: 20, costLemn: 6, trainTicks: 85, batchSize: 2 });
+  });
+
+  it('Moldova peasants come out as a pack of 3 in one tick', () => {
+    const world = arena();
+    const court = world.placeBuilding('curte', 'moldova', 34, 2, true);
+    rich(world, 'moldova');
+    expect(world.unitCost('moldova', 'taran')).toMatchObject({ prune: 36, lemn: 0 });
+    expect(world.trainTime('moldova', 'taran')).toBe(110);
+    const { fresh, events, ticks } = finishPack(world, court, 'taran');
+    expect(ticks).toBe(110);
+    expect(fresh.length).toBe(3);
+    expect(events.filter((e) => e.type === 'trained').length).toBe(3);
+    expect(new Set(fresh.map((u) => world.map.index(Math.floor(u.x / 256), Math.floor(u.y / 256)))).size).toBe(3);
+    for (const u of fresh) expect(u.hp).toBe(20);
+  });
+
+  it('other regional packs', () => {
+    const cases: { f: 'moldova' | 'dobrogea' | 'oltenia'; b: 'tabara' | 'poligon' | 'grajd'; kind: UnitKind; era: number; n: number; hp?: number }[] = [
+      { f: 'moldova', b: 'tabara', kind: 'ostas', era: 0, n: 3 },
+      { f: 'moldova', b: 'poligon', kind: 'arcas', era: 2, n: 2 },
+      { f: 'dobrogea', b: 'tabara', kind: 'ostas', era: 0, n: 2 },
+      { f: 'oltenia', b: 'tabara', kind: 'ostas', era: 0, n: 2 },
+      { f: 'oltenia', b: 'grajd', kind: 'calaras', era: 1, n: 2, hp: 72 },
+    ];
+    for (const c of cases) {
+      const world = arena();
+      world.placeBuilding('curte', c.f, 34, 2, true);
+      const b = world.placeBuilding(c.b, c.f, 28, 8, true);
+      world.era[c.f] = c.era;
+      rich(world, c.f);
+      const { fresh } = finishPack(world, b, c.kind);
+      expect(fresh.length, `${c.f} ${c.kind}`).toBe(c.n);
+      if (c.hp) for (const u of fresh) expect(u.hp).toBe(c.hp);
+    }
+    const world = arena();
+    world.placeBuilding('curte', 'moldova', 34, 2, true);
+    world.era.moldova = 2;
+    expect(world.unitCost('moldova', 'arcas')).toMatchObject({ prune: 36, lemn: 24, fier: 6 });
+    expect(unitDisplayName('moldova', 'arcas', 2)).toBe('Pușcaș');
+    world.era.moldova = 3;
+    expect(world.unitCost('moldova', 'arcas')).toMatchObject({ prune: 18, lemn: 12, fier: 3 });
+    world.era.moldova = 4;
+    expect(world.unitCost('moldova', 'arcas')).toMatchObject({ prune: 54, lemn: 36, fier: 9 });
+  });
+
+  it('Oltenia Era 4 car is a single unit with the old stats', () => {
+    const world = arena();
+    world.placeBuilding('curte', 'oltenia', 34, 2, true);
+    const stable = world.placeBuilding('grajd', 'oltenia', 28, 8, true);
+    world.era.oltenia = 4;
+    rich(world, 'oltenia');
+    expect(world.unitBatchSize('oltenia', 'calaras')).toBe(1);
+    expect(world.unitCost('oltenia', 'calaras')).toMatchObject({ prune: 57, lemn: 23, fier: 0, tabla: 5 });
+    expect(world.trainTime('oltenia', 'calaras')).toBe(95);
+    const { fresh } = finishPack(world, stable, 'calaras');
+    expect(fresh.length).toBe(1);
+    expect(fresh[0]!.hp).toBe(80);
+  });
+
+  it('a pack bought in Era 3 refunds and spawns exactly what it paid for after Era 4', () => {
+    const make = (): { world: World; stable: Building } => {
+      const world = arena();
+      world.placeBuilding('curte', 'oltenia', 34, 2, true);
+      const stable = world.placeBuilding('grajd', 'oltenia', 28, 8, true);
+      world.era.oltenia = 3;
+      world.stock.oltenia.prune = 100;
+      world.stock.oltenia.lemn = 100;
+      expect(world.unitCost('oltenia', 'calaras')).toMatchObject({ prune: 32, lemn: 12 });
+      world.issue({ type: 'train', faction: 'oltenia', buildingId: stable.id, kind: 'calaras' });
+      world.step();
+      expect(world.stock.oltenia.prune).toBe(68);
+      expect(world.stock.oltenia.lemn).toBe(88);
+      world.era.oltenia = 4;
+      return { world, stable };
+    };
+    const a = make();
+    a.world.issue({ type: 'cancelQueue', faction: 'oltenia', buildingId: a.stable.id });
+    a.world.step();
+    expect(a.world.stock.oltenia.prune).toBe(100);
+    expect(a.world.stock.oltenia.lemn).toBe(100);
+
+    const b = make();
+    run(b.world, 260);
+    const cars = b.world.units.filter((u) => u.kind === 'calaras');
+    expect(cars.length).toBe(2);
+    for (const u of cars) expect(u.hp).toBe(80);
+  });
+
+  it('gates training by pack size against the unit cap', () => {
+    const world = arena();
+    const court = world.placeBuilding('curte', 'moldova', 34, 2, true);
+    rich(world, 'moldova');
+    const fill = (n: number): void => {
+      let i = 0;
+      while (world.unitCount('moldova') < n) {
+        world.spawnUnit('moldova', 2 + (i % 30), 8 + Math.floor(i / 30), 'ostas');
+        i++;
+      }
+    };
+    expect(world.unitCap('moldova')).toBe(24);
+    fill(21);
+    expect(world.canTrain('moldova', court, 'taran')).toBe(true);
+    fill(22);
+    expect(world.canTrain('moldova', court, 'taran')).toBe(false);
+
+    const w2 = arena();
+    const court2 = w2.placeBuilding('curte', 'moldova', 34, 2, true);
+    rich(w2, 'moldova');
+    for (let i = 0; i < 18; i++) w2.spawnUnit('moldova', 2 + i, 8, 'ostas');
+    w2.issue({ type: 'train', faction: 'moldova', buildingId: court2.id });
+    w2.step();
+    expect(w2.queuedUnits('moldova')).toBe(3);
+    expect(w2.canTrain('moldova', court2, 'taran')).toBe(true);
+    w2.spawnUnit('moldova', 2, 9, 'ostas');
+    expect(w2.canTrain('moldova', court2, 'taran')).toBe(false);
+
+    const w3 = arena();
+    const court3 = w3.placeBuilding('curte', 'ardeal', 34, 2, true);
+    rich(w3, 'ardeal');
+    for (let i = 0; i < 23; i++) w3.spawnUnit('ardeal', 2 + i, 8, 'ostas');
+    expect(w3.canTrain('ardeal', court3, 'taran')).toBe(true);
+  });
+
+  it('a legacy Moldova slot without queueBatch finishes as exactly one peasant', () => {
+    const world = arena();
+    const court = world.placeBuilding('curte', 'moldova', 34, 2, true);
+    rich(world, 'moldova');
+    world.issue({ type: 'train', faction: 'moldova', buildingId: court.id });
+    world.step();
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as { buildings: Record<string, unknown>[] };
+    for (const b of snap.buildings) delete b.queueBatch;
+    const restored = World.fromSnapshot(snap as unknown as WorldSnapshot);
+    run(restored, 200);
+    expect(restored.unitCount('moldova', 'taran')).toBe(1);
+  });
+
+  it('Ardeal Gospodari work 35% faster and carry 7 (9 with the axe)', () => {
+    const rows = grass();
+    rows[10] = rows[10]!.slice(0, 20) + 'f' + rows[10]!.slice(21);
+    const workTicks = (faction: 'ardeal' | 'dobrogea', topor = false): { ticks: number; carry: number } => {
+      const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+      world.placeBuilding('curte', faction, 2, 2, true);
+      if (topor) world.researched[faction].push('topor');
+      const u = world.spawnUnit(faction, 19, 10, 'taran');
+      world.issue({ type: 'act', faction, unitIds: [u.id], tx: 20, ty: 10 });
+      let ticks = 0;
+      for (let i = 0; i < 200 && u.carryAmount === 0; i++) {
+        if (u.order.type === 'gather' && u.order.phase === 'working') ticks++;
+        world.step();
+      }
+      return { ticks, carry: u.carryAmount };
+    };
+    expect(workTicks('ardeal')).toEqual({ ticks: 31, carry: 7 });
+    expect(workTicks('dobrogea')).toEqual({ ticks: 40, carry: 5 });
+    expect(workTicks('ardeal', true).carry).toBe(9);
+  });
+
+  describe('Moldova stubborn peasants', () => {
+    function moldovaWorld(): World {
+      const world = arena();
+      world.placeBuilding('curte', 'moldova', 34, 2, true);
+      world.step();
+      world.drainEvents();
+      return world;
+    }
+    /** Nags fresh peasants until one refuses for the first time. */
+    function findStubborn(world: World): Unit {
+      for (let i = 0; i < 60; i++) {
+        const p = peasantAt(world, i);
+        world.issue({ type: 'move', faction: 'moldova', unitIds: [p.id], tx: 20, ty: 18 });
+        world.step();
+        const ev = quirks(world.drainEvents(), 'stubborn1');
+        if (ev.length > 0) return p;
+      }
+      throw new Error('no peasant refused in 60 tries');
+    }
+
+    it('refuses, nags, unlocks, then stays obedient without touching the RNG', () => {
+      const world = moldovaWorld();
+      const p = findStubborn(world);
+      expect(p.order.type).toBe('idle');
+      expect(p.path).toEqual([]);
+      expect(p.stubbornLeft).toBe(2);
+      expect(p.factionQuirkTick).toBe(34);
+
+      world.issue({ type: 'move', faction: 'moldova', unitIds: [p.id], tx: 20, ty: 18 });
+      world.step();
+      expect(quirks(world.drainEvents(), 'stubborn2').length).toBe(1);
+      expect(p.order.type).toBe('idle');
+      expect(p.stubbornLeft).toBe(1);
+
+      world.issue({ type: 'move', faction: 'moldova', unitIds: [p.id], tx: 20, ty: 18 });
+      world.step();
+      expect(quirks(world.drainEvents(), 'stubbornUnlock').length).toBe(1);
+      expect(p.order.type).toBe('move');
+      expect(p.path.length).toBeGreaterThan(0);
+      expect(p.stubbornLeft).toBe(0);
+      expect(p.factionQuirkTick).toBe(199);
+
+      for (let i = 0; i < 150; i++) {
+        const rng = world.toSnapshot().rngState;
+        world.issue({ type: 'move', faction: 'moldova', unitIds: [p.id], tx: 6 + (i % 2), ty: 20 });
+        world.step();
+        expect(quirks(world.drainEvents()).filter((e) => e.unitId === p.id)).toEqual([]);
+        expect(world.toSnapshot().rngState).toBe(rng);
+        expect(p.order.type).toBe('move');
+      }
+    });
+
+    it('calms down by himself after 35 ticks', () => {
+      const world = moldovaWorld();
+      const p = peasantAt(world, 0);
+      p.stubbornLeft = 2;
+      p.factionQuirkTick = 35;
+      run(world, 34);
+      expect(p.stubbornLeft).toBe(2);
+      expect(p.factionQuirkTick).toBe(1);
+      run(world, 1);
+      expect(p.stubbornLeft).toBe(0);
+      expect(p.factionQuirkTick).toBe(120);
+    });
+
+    it('never refuses at tick 0', () => {
+      const world = arena();
+      world.placeBuilding('curte', 'moldova', 34, 2, true);
+      const ids = Array.from({ length: 30 }, (_, i) => peasantAt(world, i).id);
+      const rng = world.toSnapshot().rngState;
+      world.issue({ type: 'move', faction: 'moldova', unitIds: ids, tx: 20, ty: 18 });
+      world.step();
+      expect(quirks(world.drainEvents())).toEqual([]);
+      expect(world.toSnapshot().rngState).toBe(rng);
+      for (const id of ids) expect(world.units.find((u) => u.id === id)!.order.type).toBe('move');
+    });
+
+    it('garrison commands and acts that resolve to garrison are exempt', () => {
+      const world = moldovaWorld();
+      const court = world.courtOf('moldova')!;
+      const tower = world.placeBuilding('turn', 'moldova', 30, 8, true);
+      const a = peasantAt(world, 0);
+      const b = peasantAt(world, 1);
+      a.stubbornLeft = 2;
+      a.factionQuirkTick = 35;
+      b.stubbornLeft = 2;
+      b.factionQuirkTick = 35;
+      world.issue({ type: 'garrison', faction: 'moldova', unitIds: [a.id], buildingId: court.id });
+      world.issue({ type: 'act', faction: 'moldova', unitIds: [b.id], tx: tower.tx, ty: tower.ty });
+      world.step();
+      expect(quirks(world.drainEvents())).toEqual([]);
+      expect(a.order.type).toBe('garrison');
+      expect(b.order.type).toBe('garrison');
+      expect(a.stubbornLeft).toBe(2);
+      expect(b.stubbornLeft).toBe(2);
+    });
+
+    it('rally orders are exempt', () => {
+      const rows = grass();
+      rows[12] = rows[12]!.slice(0, 20) + 'fff' + rows[12]!.slice(23);
+      const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+      const court = world.placeBuilding('curte', 'moldova', 34, 2, true);
+      rich(world, 'moldova');
+      world.step();
+      world.drainEvents();
+      world.issue({ type: 'rally', faction: 'moldova', buildingId: court.id, tx: 21, ty: 12 });
+      world.issue({ type: 'train', faction: 'moldova', buildingId: court.id });
+      world.step();
+      const rng = world.toSnapshot().rngState;
+      const events = run(world, 112);
+      const fresh = world.units.filter((u) => u.kind === 'taran');
+      expect(fresh.length).toBe(3);
+      for (const u of fresh) expect(u.order.type).toBe('gather');
+      expect(quirks(events)).toEqual([]);
+      expect(world.toSnapshot().rngState).toBe(rng);
+    });
+
+    it('a refusing builder still places and pays the blueprint, then gives in on the next act', () => {
+      const world = moldovaWorld();
+      rich(world, 'moldova');
+      const p = peasantAt(world, 0);
+      p.stubbornLeft = 2;
+      p.factionQuirkTick = 35;
+      const lemn = world.stock.moldova.lemn;
+      const before = world.buildings.length;
+      world.issue({ type: 'build', faction: 'moldova', unitIds: [p.id], kind: 'casa', tx: 30, ty: 6 });
+      world.step();
+      expect(quirks(world.drainEvents(), 'stubborn2').length).toBe(1);
+      expect(world.buildings.length).toBe(before + 1);
+      expect(world.stock.moldova.lemn).toBeLessThan(lemn);
+      expect(p.order.type).toBe('idle');
+      const site = world.buildings[world.buildings.length - 1]!;
+      world.issue({ type: 'act', faction: 'moldova', unitIds: [p.id], tx: site.tx, ty: site.ty });
+      world.step();
+      expect(quirks(world.drainEvents(), 'stubbornUnlock').length).toBe(1);
+      expect(p.order.type).toBe('build');
+    });
+
+    it('never refuses for other factions or non-peasants', () => {
+      const world = arena();
+      world.placeBuilding('curte', 'ardeal', 34, 2, true);
+      world.step();
+      const p = peasantAt(world, 0, 'ardeal');
+      const rng = world.toSnapshot().rngState;
+      for (let i = 0; i < 40; i++) {
+        world.issue({ type: 'move', faction: 'ardeal', unitIds: [p.id], tx: 6 + (i % 2), ty: 20 });
+        world.step();
+      }
+      expect(quirks(world.drainEvents())).toEqual([]);
+      expect(world.toSnapshot().rngState).toBe(rng);
+    });
+  });
+
+  describe('SkirmishAi pack arithmetic', () => {
+    it('does not over-train peasants by counting slots', () => {
+      const world = new World({ seed: 1600, haraci: false });
+      const ai = new SkirmishAi('moldova');
+      world.stock.moldova.prune = 500;
+      let max = 0;
+      for (let t = 0; t < 400; t++) {
+        if (t % AI_THINK_EVERY === 0) ai.think(world);
+        world.step();
+        const court = world.courtOf('moldova')!;
+        max = Math.max(max, world.unitCount('moldova', 'taran') + world.queuedUnitsAt(court, 'taran'));
+      }
+      expect(max).toBeLessThanOrEqual(6);
+      expect(world.unitCount('moldova', 'taran')).toBe(6);
+    });
+
+    it('does not overshoot the army cap with a pack and still trains cavalry', () => {
+      const world = arena();
+      world.placeBuilding('curte', 'moldova', 34, 2, true);
+      world.placeBuilding('tabara', 'moldova', 28, 8, true);
+      world.placeBuilding('poligon', 'moldova', 22, 8, true);
+      world.placeBuilding('grajd', 'moldova', 16, 8, true);
+      world.era.moldova = 1;
+      for (let i = 0; i < 6; i++) peasantAt(world, i);
+      world.stock.moldova.prune = 900;
+      world.stock.moldova.lemn = 900;
+      const ai = new SkirmishAi('moldova', { attacks: false });
+      for (let t = 0; t < 600; t++) {
+        if (t % AI_THINK_EVERY === 0) ai.think(world);
+        world.step();
+      }
+      const army = world.units.filter((u) => u.faction === 'moldova' && u.kind !== 'taran' && u.kind !== 'preot');
+      expect(army.length).toBeLessThanOrEqual(6);
+      expect(world.unitCount('moldova', 'calaras')).toBeGreaterThanOrEqual(1);
+    });
   });
 });
