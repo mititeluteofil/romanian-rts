@@ -592,3 +592,116 @@ describe('#4d Task 2: packs, profiles, Gospodari, stubborn peasants & AI arithme
     });
   });
 });
+
+describe('#4d Task 3: Ardeal coffee breaks & Țara ciubuc', () => {
+  it('staggers the first coffee by id for Ardeal peasants only', () => {
+    const world = arena();
+    for (let i = 0; i < 5; i++) {
+      const u = peasantAt(world, i, 'ardeal');
+      expect(u.factionQuirkTick).toBe(200 + ((u.id * 37) % 300));
+    }
+    const back = world.spawnUnit('ardeal', 10, 10, 'taran', { id: 777, hp: 10, maxHp: 10 });
+    expect(back.factionQuirkTick).toBe(200 + ((777 * 37) % 300));
+    expect(world.spawnUnit('ardeal', 11, 10, 'ostas').factionQuirkTick).toBe(0);
+    expect(world.spawnUnit('dobrogea', 12, 10, 'taran').factionQuirkTick).toBe(0);
+  });
+
+  it('takes a coffee break only while working', () => {
+    const rows = grass();
+    rows[10] = rows[10]!.slice(0, 20) + 'f' + rows[10]!.slice(21);
+    const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+    world.placeBuilding('curte', 'ardeal', 2, 2, true);
+    const u = world.spawnUnit('ardeal', 19, 10, 'taran');
+    world.issue({ type: 'act', faction: 'ardeal', unitIds: [u.id], tx: 20, ty: 10 });
+    for (let i = 0; i < 40 && !(u.order.type === 'gather' && u.order.phase === 'working'); i++) world.step();
+    world.drainEvents();
+    expect(u.order.type === 'gather' && u.order.phase).toBe('working');
+    u.factionQuirkTick = 1;
+    const events = run(world, 1);
+    const ev = quirks(events, 'coffee');
+    expect(ev.length).toBe(1);
+    expect(ev[0]!.unitId).toBe(u.id);
+    expect(u.bowPause).toBe(25);
+    expect(u.factionQuirkTick).toBe(500);
+    const order = u.order as Extract<Unit['order'], { type: 'gather' }>;
+    const w0 = order.work;
+    run(world, 24);
+    expect(order.work).toBe(w0);
+
+    // build site
+    const site = world.placeBuilding('tabara', 'ardeal', 10, 15, false);
+    const b = world.spawnUnit('ardeal', 9, 15, 'taran');
+    b.order = { type: 'build', buildingId: site.id, phase: 'working', resume: null };
+    b.factionQuirkTick = 1;
+    const left0 = site.buildLeft;
+    const evB = quirks(run(world, 1), 'coffee').filter((e) => e.unitId === b.id);
+    expect(evB.length).toBe(1);
+    expect(b.bowPause).toBe(25);
+    run(world, 24);
+    expect(site.buildLeft).toBe(left0);
+  });
+
+  it('an idle Ardeal peasant gets no coffee', () => {
+    const world = arena();
+    const u = peasantAt(world, 0, 'ardeal');
+    u.factionQuirkTick = 0;
+    const events = run(world, 100);
+    expect(quirks(events, 'coffee').length).toBe(0);
+    expect(u.factionQuirkTick).toBe(0);
+  });
+
+  it('Ardeal still out-gathers Dobrogea despite coffee', () => {
+    const gained = (faction: 'ardeal' | 'dobrogea'): number => {
+      const rows = grass();
+      const forest = (y: number) => {
+        rows[y] = rows[y]!.slice(0, 5) + 'ffff' + rows[y]!.slice(9);
+      };
+      for (let y = 4; y <= 8; y++) forest(y);
+      const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+      for (const t of world.map.tiles.keys()) if (world.map.tiles[t] === Terrain.Forest) world.map.wood[t] = 100000;
+      world.placeBuilding('curte', faction, 2, 2, true);
+      const u = world.spawnUnit(faction, 4, 5, 'taran');
+      world.issue({ type: 'act', faction, unitIds: [u.id], tx: 5, ty: 5 });
+      const start = world.stock[faction].lemn;
+      run(world, 2000);
+      return world.stock[faction].lemn - start;
+    };
+    const a = gained('ardeal');
+    const d = gained('dobrogea');
+    expect(d).toBeGreaterThan(0);
+    expect(a).toBeGreaterThan(d * 1.15);
+  });
+
+  it('Țara ciubuc adds one extra wood per lucky delivery', () => {
+    const chop = (faction: 'tara' | 'dobrogea') => {
+      const rows = grass();
+      for (let y = 4; y <= 8; y++) rows[y] = rows[y]!.slice(0, 5) + 'ffff' + rows[y]!.slice(9);
+      const world = new World({ seed: 1600, map: mapFromRows(rows), haraci: false });
+      for (const t of world.map.tiles.keys()) if (world.map.tiles[t] === Terrain.Forest) world.map.wood[t] = 100000;
+      world.placeBuilding('curte', faction, 2, 2, true);
+      const u = world.spawnUnit(faction, 4, 5, 'taran');
+      world.issue({ type: 'act', faction, unitIds: [u.id], tx: 5, ty: 5 });
+      const start = world.stock[faction].lemn;
+      let deliveries = 0;
+      let prev = 0;
+      const events: SimEvent[] = [];
+      for (let i = 0; i < 3000; i++) {
+        world.step();
+        events.push(...world.drainEvents());
+        if (prev > 0 && u.carryAmount === 0 && u.order.type === 'gather') deliveries++;
+        prev = u.carryAmount;
+      }
+      return { gained: world.stock[faction].lemn - start, deliveries, ciubuc: quirks(events, 'ciubuc'), id: u.id };
+    };
+    const t = chop('tara');
+    expect(t.deliveries).toBeGreaterThan(3);
+    expect(t.ciubuc.length).toBeGreaterThanOrEqual(1);
+    expect(t.ciubuc.length).toBeLessThan(t.deliveries);
+    expect(t.gained).toBe(5 * t.deliveries + t.ciubuc.length);
+    for (const e of t.ciubuc) {
+      expect(e.faction).toBe('tara');
+      expect(e.unitId).toBe(t.id);
+    }
+    expect(chop('dobrogea').ciubuc.length).toBe(0);
+  });
+});

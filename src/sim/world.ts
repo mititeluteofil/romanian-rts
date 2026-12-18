@@ -31,7 +31,12 @@ import {
   baseRangeSubFor,
   buildingMultiplierPercent,
   counterMultiplierPercent,
+  ARDEAL_COFFEE_EVERY,
+  ARDEAL_COFFEE_FIRST_BASE,
+  ARDEAL_COFFEE_FIRST_SPREAD,
+  ARDEAL_COFFEE_PAUSE,
   DOBROGEA_COASTAL_BONUS_PERCENT,
+  TARA_CIUBUC_ONE_IN,
   FARA_AUTORIZATIE_HP_PERCENT,
   MILITARY_CLASS_PROFILE,
   MOLDOVA_SMOKE_INTERVAL,
@@ -1638,8 +1643,9 @@ export class World {
       maxHp += gain;
       hp += gain;
     }
+    const id = back?.id ?? this.nextId++;
     const unit: Unit = {
-      id: back?.id ?? this.nextId++,
+      id,
       faction,
       kind,
       x,
@@ -1674,7 +1680,8 @@ export class World {
       quirkTick: 0,
       stubbornLeft: 0,
       intimidatedTicks: 0,
-      factionQuirkTick: 0,
+      factionQuirkTick:
+        faction === 'ardeal' && kind === 'taran' ? ARDEAL_COFFEE_FIRST_BASE + ((id * 37) % ARDEAL_COFFEE_FIRST_SPREAD) : 0,
     };
     this.units.push(unit);
     this.markFogDirty(faction);
@@ -2945,6 +2952,19 @@ export class World {
       unit.chantTargetId = 0;
       return;
     }
+    if (
+      unit.faction === 'ardeal' &&
+      unit.kind === 'taran' &&
+      unit.factionQuirkTick === 0 &&
+      (unit.order.type === 'gather' || unit.order.type === 'build') &&
+      unit.order.phase === 'working'
+    ) {
+      // „Poate mâine după o cafă…” — a 2.5s breather every 50s of work.
+      unit.bowPause = ARDEAL_COFFEE_PAUSE;
+      unit.factionQuirkTick = ARDEAL_COFFEE_EVERY;
+      this.events.push({ type: 'factionQuirk', faction: 'ardeal', unitId: unit.id, tag: 'coffee' });
+      return;
+    }
     if (unit.kind === 'calaras' && this.era[unit.faction] >= LAST_ERA) {
       if (unit.faction === 'moldova') {
         if (unit.path.length > 0) {
@@ -3915,6 +3935,10 @@ export class World {
     if (!depot || !this.isAdjacent(depot, this.tileOf(unit))) {
       unit.order = { type: 'idle' };
       return;
+    }
+    if (unit.carryAmount > 0 && unit.faction === 'tara' && this.rng.int(TARA_CIUBUC_ONE_IN) === 0) {
+      this.stock.tara[unit.carryKind] += 1; // „Hai să producem ceva pentru societate!”
+      this.events.push({ type: 'factionQuirk', faction: 'tara', unitId: unit.id, tag: 'ciubuc' });
     }
     this.stock[unit.faction][unit.carryKind] += unit.carryAmount;
     unit.carryAmount = 0;
