@@ -75,7 +75,7 @@ Ghid complet pentru înregistrările vocale ale jocului *Unirea* — ce am extra
 
 ### D. Lipsuri punctuale pe cele 3 facțiuni clasice + epocile 2–4
 - **`ardeal/`:** `die.mp3` (*„No, apăi am fost…”*), `lose.mp3` (*„Ne-or luat curtea… om face alta, mai încet.”*), `era.mp3` (*„No, amu’ am ajuns și-n lumea modernă… tot fără grabă.”*)
-- **`moldova/`:** `era.mp3` (*„Uăi, avem și cetăți acuma!”*), `bribe.mp3` (*„Pune două perje sub masă și s-o rezolvat, bre.”*), `lose.mp3` (*„Of, wăi, de la Ștefan n-am mai pățit așa rușine!”*)
+- **`moldova/`:** `era.mp3` (*„Uăi, avem și cetăți acuma!”*), `bribe.mp3` (*„Pune două perje sub masă și s-o rezolvat, bre.”*), `lose.mp3` (*„Of, wăi, de la Ștefan n-am mai pățit așa rușine!”*), `cursorul-la-cap.mp3` (*„Hai wăi, atâta mă fuți cu cursorul la cap!”* — deblocare țăran încăpățânat din `#4d`, momentan folosește fallback `moldova/italia.mp3`)
 - **`tara/`:** `die.mp3` (*„M-au rezolvat, bă…”*), `win.mp3` (*„Ați văzut, bă? S-a rezolvat toată țara!”*), `lose.mp3` (*„Nu s-a mai rezolvat, șefu’… ne-au luat curtea.”*)
 - **Unități & quirk-uri Epoca 2–4 (`common/`):**
   - `tun-fire.mp3` / `misfire.mp3`: *„S-a blocat prafu’ de pușcă, șefu’!”*
