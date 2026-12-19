@@ -17,6 +17,7 @@ import {
 } from './save';
 import { initCampaign } from './ui/campaign';
 import { armTwoTap } from './ui/confirm';
+import { initGuide } from './ui/guide';
 import { initMultiplayer } from './ui/multiplayer';
 import './ui/hud.css';
 
@@ -331,6 +332,7 @@ const campaignUi = initCampaign({
   returnToMenu,
 });
 
+initGuide();
 wireNicknameInput();
 
 // "?mission=m1_dobrogea" launches a campaign mission directly;

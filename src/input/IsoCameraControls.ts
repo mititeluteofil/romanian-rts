@@ -29,7 +29,8 @@ export interface ScreenRect {
 }
 
 export interface IsoCameraCallbacks {
-  readonly onTapScreen: (sx: number, sy: number) => void;
+  /** `queue`: Shift was held (shift-click waypoint). */
+  readonly onTapScreen: (sx: number, sy: number, queue: boolean) => void;
   readonly onBoxSelectScreen: (rect: ScreenRect, additive: boolean) => void;
   readonly onBoxModeChange?: (active: boolean) => void;
   readonly onTouched?: () => void;
@@ -410,7 +411,7 @@ export class IsoCameraControls {
       const isPrimary = e.pointerType === 'touch' || e.button === 0;
       const quick = performance.now() - this.startTime <= TAP_MAX_MS;
       if (wasOnly && !this.dragging && !this.multiTouch && quick && isPrimary) {
-        this.callbacks.onTapScreen(x, y);
+        this.callbacks.onTapScreen(x, y, e.shiftKey);
       } else if (wasOnly && this.dragging && this.boxDrag && !this.multiTouch) {
         this.callbacks.onBoxSelectScreen(
           {

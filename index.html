@@ -68,6 +68,10 @@
       <div id="menu-box">
         <h1>Unirea</h1>
         <p id="menu-sub">no, las’ că vedem · anul 1600</p>
+        <div id="menu-info-links">
+          <button type="button" id="btn-guide-open">Cum se joacă</button>
+          <button type="button" id="btn-patches-open">Jurnal de patch-uri</button>
+        </div>
         <div id="menu-continue" class="hidden"></div>
         <label id="menu-nick-row" for="menu-nickname">
           <span>Poreclă / Nume:</span>
@@ -149,6 +153,19 @@
         </div>
         <div id="menu-factions"></div>
         <button type="button" id="btn-start-solo" class="primary">Începe partida (Ardeal)</button>
+      </div>
+    </div>
+    <div id="info-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="info-title">
+      <div id="info-card">
+        <div id="info-head">
+          <h2 id="info-title">Unirea: ghid</h2>
+          <button type="button" id="btn-info-close" aria-label="Închide">✕</button>
+        </div>
+        <div id="info-tabs" role="tablist">
+          <button type="button" role="tab" id="info-tab-guide" aria-selected="true" class="active">Cum se joacă</button>
+          <button type="button" role="tab" id="info-tab-patches" aria-selected="false">Jurnal de patch-uri</button>
+        </div>
+        <div id="info-body" role="tabpanel" tabindex="0"></div>
       </div>
     </div>
     <div id="net-banner" class="hidden" role="alertdialog" aria-labelledby="net-banner-text">

@@ -87,7 +87,13 @@ export interface IsoFrameState {
 }
 
 export interface IsoRendererCallbacks {
-  readonly onTap: (tx: number, ty: number, hitUnit: Unit | undefined, hitBuilding: Building | undefined) => void;
+  readonly onTap: (
+    tx: number,
+    ty: number,
+    hitUnit: Unit | undefined,
+    hitBuilding: Building | undefined,
+    queue: boolean,
+  ) => void;
   readonly onBoxSelectUnits: (unitIds: number[], additive: boolean) => void;
   readonly onBoxModeChange: (active: boolean) => void;
   readonly onCameraTouched: () => void;
@@ -222,11 +228,11 @@ export class IsoRenderer {
     this.ctx = ctx;
 
     this.controls = new IsoCameraControls(this.canvas, this.map.width, this.map.height, this.elev, {
-      onTapScreen: (sx, sy) => {
+      onTapScreen: (sx, sy, queue) => {
         const hitUnit = this.pickUnitAtScreen(sx, sy);
         const hitBuilding = hitUnit ? undefined : this.pickBuildingAtScreen(sx, sy);
         const tile = this.controls.screenToTile(sx, sy);
-        callbacks.onTap(tile.tx, tile.ty, hitUnit, hitBuilding);
+        callbacks.onTap(tile.tx, tile.ty, hitUnit, hitBuilding, queue);
       },
       onBoxSelectScreen: (rect, additive) => {
         callbacks.onBoxSelectUnits(this.unitsInScreenRect(rect), additive);
@@ -1484,6 +1490,41 @@ export class IsoRenderer {
     this.lastDrawOps = drawOps;
   }
 
+  /** Shift-click route of a selected unit: dashed legs (green move, red attack-move) with a dot per waypoint. */
+  private drawRoute(u: Unit, sx: number, sy: number): void {
+    const ctx = this.ctx;
+    const w = this.map.width;
+    let x = sx;
+    let y = sy;
+    const goal = u.path.length > 0 ? u.path[u.path.length - 1]! : -1;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    if (goal !== -1) {
+      const p = this.tileToScreen((goal % w) + 0.5, Math.floor(goal / w) + 0.5, 0.1);
+      ctx.strokeStyle = u.order.type === 'move' ? 'rgba(126, 224, 129, 0.8)' : 'rgba(224, 90, 74, 0.8)';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      x = p.x;
+      y = p.y;
+    }
+    for (let i = 0; i + 2 < u.waypoints.length; i += 3) {
+      const p = this.tileToScreen(u.waypoints[i]! + 0.5, u.waypoints[i + 1]! + 0.5, 0.1);
+      const color = u.waypoints[i + 2] === 1 ? 'rgba(224, 90, 74, 0.9)' : 'rgba(126, 224, 129, 0.9)';
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(p.x) - 3, Math.round(p.y) - 3, 6, 6);
+      x = p.x;
+      y = p.y;
+    }
+    ctx.setLineDash([]);
+  }
+
   private drawScreenOverlay(state: IsoFrameState): void {
     const ctx = this.ctx;
     const { world, player, fogViewer, selectedUnits, selectedBuilding } = state;
@@ -1501,6 +1542,7 @@ export class IsoRenderer {
     for (const item of this.lastUnits) {
       const u = item.unit;
       const sel = selectedUnits.has(u.id);
+      if (sel && u.faction === player && u.waypoints.length > 0) this.drawRoute(u, item.sx, item.sy);
       if (sel || u.hp < u.maxHp) {
         drawBar(item.sx, item.sy - 32 * zoom, 22, u.hp / u.maxHp, u.faction === player ? '#7ee081' : '#e05a4a');
       }

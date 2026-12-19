@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILDING_CATEGORIES, buildingsInCategory } from '../src/data/buildings';
 import { eraBuildingName } from '../src/data/military';
 import { formatRadialCost, GameSession } from '../src/render/GameSession';
-import { MAX_TABLA, World, type SimEvent } from '../src/sim/world';
+import { MAX_TABLA, SUB, World, type SimEvent } from '../src/sim/world';
 import { Hud } from '../src/ui/hud';
 import {
   computeRadialLayout,
@@ -940,6 +940,51 @@ describe('#4d pack labels & faction quirk bubbles', () => {
       expect(toast).toHaveBeenCalledWith('Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-2 oameni)', 0, 5000);
       o.handleEvent({ type: 'factionQuirk', faction: 'oltenia', unitId: unit.id, tag: 'brawl', count: 1 }, 0);
       expect(toast).toHaveBeenLastCalledWith('Iar s-au luat oltenii la bătaie între ei că stau degeaba! (-1 om)', 0, 5000);
+    } finally {
+      stub.cleanup();
+    }
+  });
+});
+
+describe('Traseu (route) toggle: touch-friendly waypoint queue', () => {
+  type Internal = {
+    world: World;
+    selectedUnits: Set<number>;
+    routeMode: boolean;
+    handleAction: (id: string) => void;
+    handleTap: (tx: number, ty: number, hitUnit: undefined, hitBuilding: undefined, shift?: boolean) => void;
+    actionButtons: () => Array<{ id: string; label: string; enabled: boolean; primary?: boolean }>;
+  };
+
+  it('queues taps as waypoints while on, and turns off with Lasă-i în pace', () => {
+    const stub = installDomStub();
+    try {
+      const container = document.createElement('div') as unknown as HTMLElement;
+      const session = new GameSession(container, { player: 'ardeal', peaceful: true, difficulty: 'normal', mapScale: 0.5 });
+      session.start();
+      const s = session as unknown as Internal;
+      const unit = s.world.units.find((u) => u.faction === 'ardeal')!;
+      const tile = (u: typeof unit) => ({ tx: Math.floor(u.x / SUB), ty: Math.floor(u.y / SUB) });
+      const { tx, ty } = tile(unit);
+      s.selectedUnits.add(unit.id);
+
+      expect(s.actionButtons().find((b) => b.id === 'mode:route')?.label).toBe('Traseu');
+      s.handleAction('mode:route');
+      expect(s.routeMode).toBe(true);
+      expect(s.actionButtons().find((b) => b.id === 'mode:route')).toMatchObject({ label: 'Traseu (atinge harta)', primary: true });
+
+      // Open ground below the court (units spawn south of it).
+      expect(s.world.buildingAt(tx + 4, ty + 3)).toBeUndefined();
+      s.handleTap(tx + 4, ty + 3, undefined, undefined);
+      s.handleTap(tx + 4, ty + 6, undefined, undefined);
+      s.handleTap(tx, ty + 6, undefined, undefined);
+      s.world.step();
+      expect(unit.order.type).toBe('move');
+      expect(unit.waypoints).toEqual([tx + 4, ty + 6, 0, tx, ty + 6, 0]);
+
+      s.handleAction('deselect');
+      expect(s.routeMode).toBe(false);
+      expect(s.actionButtons().some((b) => b.id === 'mode:route')).toBe(false);
     } finally {
       stub.cleanup();
     }

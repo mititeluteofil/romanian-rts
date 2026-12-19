@@ -175,6 +175,8 @@ export class GameSession {
   private placing: Placement | null = null;
   private rallyMode = false;
   private attackMoveMode = false;
+  /** Touch-friendly Shift: while on, map taps queue waypoints instead of replacing orders. */
+  private routeMode = false;
   private radialOpen = false;
   private radialCategory: BuildingCategory | null = null;
   private goalReached = false;
@@ -365,9 +367,9 @@ export class GameSession {
 
     this.container.replaceChildren();
     this.renderer = new IsoRenderer(this.container, this.world, {
-      onTap: (tx, ty, hitUnit, hitBuilding) => {
+      onTap: (tx, ty, hitUnit, hitBuilding, queue) => {
         this.sfx.unlock();
-        this.handleTap(tx, ty, hitUnit, hitBuilding);
+        this.handleTap(tx, ty, hitUnit, hitBuilding, queue);
       },
       onBoxSelectUnits: (unitIds, additive) => {
         this.sfx.unlock();
@@ -459,9 +461,10 @@ export class GameSession {
           } else if (this.placing) {
             this.placing = null;
             this.hud.hideToast();
-          } else if (this.attackMoveMode || this.rallyMode) {
+          } else if (this.attackMoveMode || this.rallyMode || this.routeMode) {
             this.attackMoveMode = false;
             this.rallyMode = false;
+            this.routeMode = false;
             this.hud.hideToast();
           }
         } else if (e.code === 'Tab' || e.code === 'KeyI') {
@@ -1583,9 +1586,10 @@ export class GameSession {
     } else {
       this.radialOpen = true;
       this.radialCategory = null;
-      if (this.attackMoveMode || this.rallyMode) {
+      if (this.attackMoveMode || this.rallyMode || this.routeMode) {
         this.attackMoveMode = false;
         this.rallyMode = false;
+        this.routeMode = false;
         this.hud.hideToast();
       }
     }
@@ -1702,9 +1706,12 @@ export class GameSession {
     tyRaw: number,
     hitUnit: Unit | undefined,
     hitBuilding: Building | undefined,
+    shift = false,
   ): void {
     const now = performance.now();
     if (this.world.winner !== null || this.lost) return;
+    if (this.selectedUnits.size === 0) this.routeMode = false;
+    const queue = shift || this.routeMode;
     const tx = Math.floor(txRaw);
     const ty = Math.floor(tyRaw);
 
@@ -1730,8 +1737,9 @@ export class GameSession {
 
     const unitIds = [...this.selectedUnits];
     if (this.attackMoveMode && unitIds.length > 0 && this.world.map.inBounds(tx, ty)) {
-      this.issue({ type: 'attackMove', faction: this.player, unitIds, tx, ty });
-      this.attackMoveMode = false;
+      this.issue({ type: 'attackMove', faction: this.player, unitIds, tx, ty, queue });
+      // Shift keeps attack-move armed for the next waypoint.
+      this.attackMoveMode = queue;
       this.sfx.play('order');
       this.renderer.addMarker(tx + 0.5, ty + 0.5, now);
       this.speak(this.world.getUnit(unitIds[0]!), 'attack', now);
@@ -1797,8 +1805,9 @@ export class GameSession {
     }
 
     if (!this.world.map.inBounds(targetTx, targetTy)) return;
-    if (!building && (hiddenGroundBuilding || this.world.fogState(this.player, tx, ty) === 0)) {
-      this.issue({ type: 'move', faction: this.player, unitIds, tx, ty });
+    if (!building && (queue || hiddenGroundBuilding || this.world.fogState(this.player, tx, ty) === 0)) {
+      // Shift-click on open ground queues a waypoint; plain clicks into unexplored fog just walk there.
+      this.issue({ type: 'move', faction: this.player, unitIds, tx, ty, queue });
       this.sfx.play('order');
       this.renderer.addMarker(tx + 0.5, ty + 0.5, now);
       this.speak(this.world.getUnit(unitIds[0]!), 'move', now);
@@ -2002,6 +2011,13 @@ export class GameSession {
       this.selectedUnits.clear();
       this.closeRadial();
       this.attackMoveMode = false;
+      this.routeMode = false;
+    } else if (id === 'mode:route') {
+      this.closeRadial();
+      this.routeMode = !this.routeMode;
+      this.rallyMode = false;
+      if (this.routeMode) this.hud.toast('Atinge pe hartă punctele traseului, pe rând.', now);
+      else this.hud.hideToast();
     }
   }
 
@@ -2723,7 +2739,16 @@ export class GameSession {
       buttons.push({ id: 'filter:taran', label: 'Doar țărani', detail: `${peasantsSelected}`, enabled: true });
       buttons.push({ id: 'filter:fighters', label: 'Doar oșteni', detail: `${fightersSelected}`, enabled: true });
     }
-    if (units.length > 0) buttons.push({ id: 'deselect', label: 'Lasă-i în pace', enabled: true });
+    if (units.length > 0) {
+      buttons.push({
+        id: 'mode:route',
+        label: this.routeMode ? 'Traseu (atinge harta)' : 'Traseu',
+        detail: 'mai multe puncte · Shift+clic',
+        enabled: true,
+        primary: this.routeMode,
+      });
+      buttons.push({ id: 'deselect', label: 'Lasă-i în pace', enabled: true });
+    }
     return buttons;
   }
 }
